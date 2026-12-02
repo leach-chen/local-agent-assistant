@@ -1,0 +1,1959 @@
+'use strict';
+
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { URL } = require('node:url');
+const { ConfigStore } = require('./config-store');
+const { DingTalkListener } = require('./dingtalk-listener');
+const { DingTalkResponder } = require('./dingtalk-responder');
+const { DingTalkSessions } = require('./dingtalk-sessions');
+const { ExecutionStore } = require('./execution-store');
+const { ExecutionEngine } = require('./execution-engine');
+const { DingTalkMediaStore } = require('./dingtalk-media');
+const { AGENTS, listAgents, listAgentModels } = require('./agent-runner');
+const {
+  DEFAULT_API_BASE_URLS,
+  normalizeApiBaseUrl,
+  testModelApi,
+  validateModelApiConfig,
+} = require('./model-api-runner');
+const { MessageHub } = require('./message-hub');
+const { createMessageProcessor } = require('./message-processor');
+const { attachTerminal } = require('./terminal');
+const { WorkerClient } = require('./worker-client');
+const { WorkerBroker } = require('./worker-broker');
+const { WorkerConfigStore } = require('./worker-config-store');
+const { UpdateChecker } = require('./update-checker');
+const { BUILTIN_MCP_IDS, listBuiltinMcps } = require('./builtin-mcp-registry');
+const { normalizeHttpAction, restoreHttpSecrets, sanitizeHttpSecrets } = require('./http-action');
+const { normalizeNetworkRequest, sendNetworkRequest } = require('./network-request');
+const { normalizeNavigationLink } = require('./navigation-links');
+const { normalizeSmartFavorite, normalizeSmartExperience, searchItems } = require('./smart-knowledge');
+const { normalizeMarkdownDocument } = require('./markdown-documents');
+const {
+  scanAssistantProject,
+  prepareDevelopmentContext,
+  prepareStandingKnowledge,
+  extractDevelopmentKnowledgeCandidate,
+  extractDevelopmentKnowledgeProposal,
+  extractExplicitDevelopmentMemory,
+  createDevelopmentKnowledgeOutputFilter,
+  getTaskDevelopmentMemory,
+  saveDevelopmentMemoryCandidate,
+} = require('./development-knowledge');
+const { AiCardTaskRegistry } = require('./ai-card-tasks');
+const { generateQrCodeDataUrl, normalizeQrCodeItem } = require('./qr-code');
+const {
+  MAX_BACKUP_BYTES,
+  createDataBackup,
+  normalizeBrowserStorage,
+  parseDataBackup,
+  restoreDataBackup,
+  saveAutomaticBackup,
+} = require('./data-backup');
+const {
+  normalizeCustomMcps,
+  normalizeCustomSkills,
+  publicCustomMcps,
+} = require('./agent-extensions');
+const {
+  AssistantAttachmentStore,
+  MAX_ATTACHMENT_BYTES,
+  PREVIEWABLE_IMAGES,
+} = require('./assistant-attachments');
+const { AssistantGeneratedFileStore } = require('./assistant-generated-files');
+const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = require('./output-files');
+const packageInfo = require('../package.json');
+
+const execFileAsync = promisify(execFile);
+
+const WEB_ROOT = path.join(__dirname, '..', 'web');
+const MAX_BODY_BYTES = 1024 * 1024 + 32 * 1024;
+const VENDOR_ASSETS = new Map([
+  ['/vendor/xterm.js', require.resolve('@xterm/xterm')],
+  ['/vendor/xterm.css', path.join(path.dirname(require.resolve('@xterm/xterm')), '../css/xterm.css')],
+  ['/vendor/addon-fit.js', require.resolve('@xterm/addon-fit')],
+  ['/vendor/marked.js', path.join(path.dirname(require.resolve('marked/package.json')), 'lib/marked.umd.js')],
+  ['/vendor/purify.js', path.join(path.dirname(require.resolve('dompurify')), 'purify.min.js')],
+  ['/vendor/mermaid.js', path.join(path.dirname(require.resolve('mermaid/package.json')), 'dist/mermaid.min.js')],
+]);
+
+function sendJson(response, status, data) {
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(JSON.stringify(data));
+}
+
+function readJson(request) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+      if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error('请求内容过大'), { statusCode: 413 }));
+        request.destroy();
+      }
+    });
+    request.on('end', () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch {
+        reject(Object.assign(new Error('请求 JSON 格式无效'), { statusCode: 400 }));
+      }
+    });
+    request.on('error', reject);
+  });
+}
+
+function readBuffer(request, maxBytes, tooLargeMessage = '单个附件不能超过 10 MB') {
+  return new Promise((resolve, reject) => {
+    const declaredLength = Number(request.headers['content-length']) || 0;
+    if (declaredLength > maxBytes) {
+      reject(Object.assign(new Error(tooLargeMessage), { statusCode: 413 }));
+      request.resume();
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let failed = false;
+    request.on('data', (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        failed = true;
+        chunks.length = 0;
+        reject(Object.assign(new Error(tooLargeMessage), { statusCode: 413 }));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      if (!failed) resolve(Buffer.concat(chunks, size));
+    });
+    request.on('error', reject);
+  });
+}
+
+function validLocalRequest(request, allowNetwork = false) {
+  const host = request.headers.host || '';
+  const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+  if (!host || /[\s,]/.test(host) || (!allowNetwork && !localHost)) return false;
+  const origin = request.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === host && (allowNetwork || localHost);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeKnowledgeBasePath(value) {
+  if (typeof value !== 'string') throw new Error('知识库路径格式无效');
+  const input = value.trim();
+  if (!input) return '';
+  if (input.length > 2048 || input.includes('\0')) throw new Error('知识库路径无效或过长');
+  const expanded = input === '~' ? os.homedir() : (input.startsWith(`~${path.sep}`) ? path.join(os.homedir(), input.slice(2)) : input);
+  const resolved = path.resolve(expanded);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error('知识库目录不存在或无法访问');
+  }
+  if (!stat.isDirectory()) throw new Error('知识库路径必须是一个目录');
+  return fs.realpathSync(resolved);
+}
+
+function normalizeKnowledgeBases(value) {
+  if (!Array.isArray(value) || value.length > 20) throw new Error('知识库配置无效，最多添加 20 个');
+  const paths = new Set();
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('知识库配置格式无效');
+    const directory = normalizeKnowledgeBasePath(item.path);
+    const description = typeof item.description === 'string' ? item.description.trim() : '';
+    if (!directory) throw new Error('每个知识库都必须填写本地目录');
+    if (!description || description.length > 500) throw new Error('每个知识库都必须填写用途描述，且不能超过 500 个字符');
+    if (paths.has(directory)) throw new Error('知识库目录不能重复添加');
+    paths.add(directory);
+    return { path: directory, description };
+  });
+}
+
+function normalizeAssistantProjectDirectory(value) {
+  if (typeof value !== 'string') throw new Error('项目代码路径格式无效');
+  const input = value.trim();
+  if (!input || input.length > 2048 || /[\u0000-\u001f\u007f]/.test(input)) throw new Error('请输入有效的项目代码路径');
+  const expanded = input === '~' ? os.homedir() : (input.startsWith(`~${path.sep}`) ? path.join(os.homedir(), input.slice(2)) : input);
+  const resolved = path.resolve(expanded);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error('项目代码目录不存在或无法访问');
+  }
+  if (!stat.isDirectory()) throw new Error('项目代码路径必须是一个目录');
+  return fs.realpathSync(resolved);
+}
+
+async function assistantProjectStatus(project) {
+  const repositories = Array.isArray(project.repositories) && project.repositories.length
+    ? project.repositories
+    : [{ path: project.directory, name: path.basename(project.directory) }];
+  const repositoryStatuses = await Promise.all(repositories.map(async (repository) => {
+    const repositoryPath = repository.path || repository.directory;
+    let repositoryBranch = '';
+    let repositoryIsGit = false;
+    try {
+      const result = await execFileAsync('git', ['-C', repositoryPath, 'branch', '--show-current'], {
+        timeout: 3000, maxBuffer: 64 * 1024, windowsHide: true,
+      });
+      repositoryBranch = result.stdout.trim();
+      repositoryIsGit = true;
+      if (!repositoryBranch) {
+        const detached = await execFileAsync('git', ['-C', repositoryPath, 'rev-parse', '--short', 'HEAD'], {
+          timeout: 3000, maxBuffer: 64 * 1024, windowsHide: true,
+        });
+        repositoryBranch = `detached@${detached.stdout.trim()}`;
+      }
+    } catch {}
+    return { ...repository, path: repositoryPath, name: repository.name || path.basename(repositoryPath), branch: repositoryBranch, isGitRepository: repositoryIsGit };
+  }));
+  const { developmentContext: _developmentContext, ...publicProject } = project;
+  return {
+    ...publicProject,
+    branch: repositoryStatuses[0]?.branch || '',
+    isGitRepository: repositoryStatuses[0]?.isGitRepository || false,
+    repositories: repositoryStatuses,
+  };
+}
+
+function saveAssistantKnowledgeCandidate(store, text, project, proposal = null, taskId = '') {
+  const saved = getTaskDevelopmentMemory(store, taskId);
+  if (saved) return saved;
+  return saveDevelopmentMemoryCandidate(store, proposal || extractDevelopmentKnowledgeCandidate(text), project);
+}
+
+async function scanAssistantMemoryProject(store, project) {
+  const linked = store.listAssistantProjects().filter((item) => item.memoryProjectId === project.id);
+  const paths = [...new Set(linked.flatMap((item) => [item.directory, ...item.repositories.map((repository) => repository.path)]))];
+  return scanAssistantProject({ id: project.id, name: project.name, memoryProjectId: project.id,
+    directory: paths[0] || '', repositories: paths.map((directory) => ({ path: directory })) });
+}
+
+function publicAutomationSettings(settings) {
+  const apiKeyConfigured = Boolean(String(settings.apiKey || '').trim());
+  const { apiKey: _apiKey, ...publicSettings } = settings;
+  return { ...publicSettings, customMcps: publicCustomMcps(settings.customMcps), apiKeyConfigured };
+}
+
+function configuredAgentMetadata(settings) {
+  if (settings.agentMode === 'api') {
+    const protocolLabel = settings.apiProtocol === 'anthropic' ? 'Anthropic API' : 'OpenAI 兼容 API';
+    return { agent: 'api', agentLabel: protocolLabel, model: settings.apiModel || '' };
+  }
+  return {
+    agent: settings.agent,
+    agentLabel: AGENTS[settings.agent]?.label || settings.agent,
+    model: settings.model || '',
+  };
+}
+
+function createApp({
+  mode = 'worker', workerConfig, store, listener, hub, sessions = new DingTalkSessions(), responder,
+  executionStore, updateChecker, agentRunner, modelApiTester = testModelApi,
+} = {}) {
+  if (!['central', 'worker'].includes(mode)) throw new Error('运行模式无效');
+  const configStore = store || new ConfigStore(undefined, {
+    profile: mode === 'central' ? 'central' : 'client',
+  });
+  responder ||= new DingTalkResponder({ getCredentials: () => configStore.read() });
+  const startedAt = new Date().toISOString();
+  let listenerState = { connected: false, error: '' };
+  const automation = executionStore || new ExecutionStore(configStore.directory);
+  const mediaStore = new DingTalkMediaStore(configStore.directory);
+  const assistantAttachments = new AssistantAttachmentStore(configStore.directory);
+  const assistantGeneratedFiles = new AssistantGeneratedFileStore(configStore.directory, {
+    getMarkdownDocument: (id) => automation.getMarkdownDocument(id),
+  });
+  const messageHub = hub || new MessageHub({ store: automation, scope: mode === 'central' ? 'central' : 'client' });
+  const updater = updateChecker || new UpdateChecker({ name: packageInfo.name, version: packageInfo.version });
+  const sessionProfile = mode === 'central' ? 'central' : 'client';
+  const aiCardTasks = new AiCardTaskRegistry();
+  const executionEngine = new ExecutionEngine({ store: automation, responder, sessionProfile, agentRunner });
+  const assistantTasks = new Map();
+  let workerBroker;
+  const processMessage = createMessageProcessor({
+    hub: messageHub,
+    mediaStore,
+    sessions,
+    executionEngine,
+    responder,
+    aiCardTasks,
+    getAiCardOptions: () => automation.getSettings(),
+    dispatchMessage: mode === 'central' ? async (input, message) => {
+      const dispatch = workerBroker.dispatch(input, message);
+      if (dispatch.dispatched || dispatch.reason !== 'no-device') return dispatch;
+      message.result = `没有工号 ${input.senderStaffId || '未知'} 对应的在线执行器，正在使用中央服务处理。`;
+      try {
+        message.result = await executionEngine.process(input, {
+          allowAllStaffIds: automation.getSettings().centralAllowAllStaff === true,
+          runtimeContext: { mode: 'central', robotName: automation.getSettings().centralRobotName },
+          ...(input.abortSignal ? { signal: input.abortSignal } : {}),
+          onReplyStatus: (status, error) => messageHub.updateReply(message.id, status, error),
+          onProgress: (text, detail) => messageHub.updateTaskProgress(message.id, text, detail),
+          onActivity: () => messageHub.updateTaskProgress(message.id, '', { activity: true }),
+          onOutput: () => messageHub.updateTaskProgress(message.id, '智能体正在输出…', { activity: true, phase: 'running' }),
+          onExecutionError: (status) => { message.executionOutcome = status; },
+        });
+      } catch (error) {
+        message.result = `中央服务执行失败：${error instanceof Error ? error.message : String(error || '未知错误')}`;
+      }
+      return { ...dispatch, fallback: true };
+    } : undefined,
+    getExecutionOptions: mode === 'worker'
+      ? () => connectionMode === 'direct'
+        ? {
+          authorizedStaffId: activeWorkerConfig.directAccessMode === 'all' ? '' : activeWorkerConfig.directStaffId,
+          allowAnyStaff: activeWorkerConfig.directAccessMode === 'all',
+          runtimeContext: { mode: 'direct', robotName: '' },
+        }
+        : undefined
+      : undefined,
+  });
+  const stream = listener || new DingTalkListener({
+    onMessage: processMessage,
+    onCardAction: ({ action, actionCandidates = [], outTrackId }) => {
+      const task = action ? aiCardTasks.cancel(outTrackId) : null;
+      if (task) {
+        console.info(`[DingTalk AI card] cancellation accepted: ${outTrackId}`);
+        if (typeof responder.updateAiCard === 'function') {
+          void responder.updateAiCard(task.card, '任务已取消。', { isFinalize: true, isError: false })
+            .catch((error) => console.warn(`[DingTalk AI card] cancellation status update failed: ${error.message}`));
+        }
+      }
+      else console.warn(`[DingTalk AI card] cancellation ignored: action=${action || 'unknown'}, candidates=${JSON.stringify(actionCandidates)}, outTrackId=${outTrackId || 'missing'}, task=${outTrackId ? 'not-running' : 'unmatched'}`);
+      return Boolean(task);
+    },
+    mediaStore,
+    onStatus: (state) => { listenerState = state; },
+  });
+  const workerConfigStore = mode === 'worker' ? new WorkerConfigStore(configStore.directory) : null;
+  let activeWorkerConfig = mode === 'worker' ? (workerConfig || workerConfigStore.read()) : null;
+  let connectionMode = mode === 'worker' ? activeWorkerConfig.connectionMode : 'central';
+  let workerState = { connected: false, error: '请配置中央服务地址和工号' };
+  let workerClient = null;
+  const createWorkerClient = (config) => new WorkerClient({
+    config,
+    executionEngine,
+    hub: messageHub,
+    mediaStore,
+    onStatus: (state) => { workerState = state; },
+  });
+  if (mode === 'worker' && connectionMode === 'central' && activeWorkerConfig.centralUrl && activeWorkerConfig.staffId) {
+    try {
+      workerClient = createWorkerClient(activeWorkerConfig);
+      workerState = { connected: false, error: '正在连接中央服务' };
+    } catch (error) {
+      workerState = { connected: false, error: error.message };
+    }
+  }
+
+  async function stopRuntimeConnections() {
+    await workerClient?.stop();
+    workerClient = null;
+    await stream.stop();
+  }
+
+  function startRuntimeConnections() {
+    if (mode === 'worker') {
+      activeWorkerConfig = workerConfigStore.read();
+      connectionMode = activeWorkerConfig.connectionMode;
+      if (connectionMode === 'central') {
+        listenerState = { connected: false, error: '' };
+        workerState = {
+          connected: false,
+          error: activeWorkerConfig.centralUrl && activeWorkerConfig.staffId ? '正在连接中央服务' : '请填写中央服务地址和工号',
+        };
+        if (activeWorkerConfig.centralUrl && activeWorkerConfig.staffId) {
+          try {
+            workerClient = createWorkerClient(activeWorkerConfig);
+            void workerClient.start();
+          } catch (error) {
+            workerState = { connected: false, error: error.message };
+          }
+        }
+        return;
+      }
+    }
+
+    const credentials = configStore.read();
+    const directWorkerReady = mode !== 'worker'
+      || activeWorkerConfig.directAccessMode === 'all'
+      || Boolean(activeWorkerConfig.directStaffId);
+    listenerState = {
+      connected: false,
+      error: credentials.clientId && credentials.clientSecret && directWorkerReady ? '' : '请完成机器人直连配置',
+    };
+    if (credentials.clientId && credentials.clientSecret && directWorkerReady) {
+      void stream.start(credentials).catch((error) => {
+        listenerState = { connected: false, error: error.message };
+      });
+    }
+  }
+
+  async function serve(request, response) {
+    if (!validLocalRequest(request, mode === 'central')) {
+      return sendJson(response, 403, { error: '仅允许从本机网页访问' });
+    }
+
+    const url = new URL(request.url, 'http://localhost');
+    if (request.method === 'GET' && url.pathname === '/api/task-status') {
+      response.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      });
+      const writeStatus = (state) => {
+        if (response.destroyed) return;
+        response.write(`event: task-status\ndata: ${JSON.stringify(state)}\n\n`);
+      };
+      writeStatus({ activeTaskCount: messageHub.getActiveTaskCount?.() || 0 });
+      const unsubscribe = messageHub.subscribeTaskStatus?.(writeStatus) || (() => {});
+      response.on('close', unsubscribe);
+      return;
+    }
+    if (request.method === 'GET' && url.pathname === '/api/update-status') {
+      const force = url.searchParams.get('refresh') === '1';
+      return sendJson(response, 200, { ...await updater.check({ force }), packageName: packageInfo.name });
+    }
+    if (request.method === 'GET' && url.pathname === '/api/dingtalk/receipts') {
+      return sendJson(response, 200, stream.getRecentReceipts?.() || []);
+    }
+    if (request.method === 'GET' && url.pathname === '/api/status') {
+      const config = configStore.read();
+      const connected = mode === 'worker' && connectionMode === 'central'
+        ? workerState.connected
+        : Boolean(stream.client && stream.client.connected);
+      const configured = mode === 'worker' && connectionMode === 'central'
+        ? Boolean(activeWorkerConfig?.centralUrl && activeWorkerConfig?.staffId)
+        : mode === 'worker'
+          ? Boolean(config.clientId && config.clientSecret && (activeWorkerConfig?.directAccessMode === 'all' || activeWorkerConfig?.directStaffId))
+          : Boolean(config.clientId && config.clientSecret);
+      return sendJson(response, 200, {
+        startedAt,
+        mode,
+        connectionMode,
+        configured,
+        clientId: mode !== 'worker' || connectionMode === 'direct' ? config.clientId : '',
+        connected,
+        error: connected ? '' : (mode === 'worker' && connectionMode === 'central'
+          ? workerState.error
+          : mode === 'worker' && (!(activeWorkerConfig?.directAccessMode === 'all' || activeWorkerConfig?.directStaffId) || !config.clientId || !config.clientSecret)
+            ? '请在机器人直连配置中填写 Client ID、Client Secret 和有效的消息响应范围'
+            : listenerState.error),
+        worker: activeWorkerConfig ? {
+          staffId: activeWorkerConfig.staffId,
+          directStaffId: activeWorkerConfig.directStaffId,
+          directAccessMode: activeWorkerConfig.directAccessMode,
+          name: activeWorkerConfig.name,
+          centralUrl: activeWorkerConfig.centralUrl,
+        } : null,
+        messageCount: messageHub.list().length,
+        activeTaskCount: messageHub.getActiveTaskCount?.() || 0,
+      });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/data-backup/export') {
+      const backup = createDataBackup({
+        store: automation,
+        directory: configStore.directory,
+        appVersion: packageInfo.version,
+        mode,
+      });
+      const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="dingrobot-backup-${stamp}.dingbackup.json"`,
+        'content-length': backup.length,
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      return response.end(backup);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/data-backup/import') {
+      if ((messageHub.getActiveTaskCount?.() || 0) > 0) {
+        return sendJson(response, 409, { error: '有任务正在执行，请等待任务完成后再导入备份' });
+      }
+      const incoming = await readBuffer(request, MAX_BACKUP_BYTES, '备份文件不能超过 64 MB');
+      let backup;
+      let currentBrowserStorage;
+      let backupBeforeRestore = false;
+      try {
+        let backupBuffer = incoming;
+        const submitted = JSON.parse(incoming.toString('utf8'));
+        if (submitted && typeof submitted === 'object' && submitted.backup && submitted.currentBrowserStorage) {
+          currentBrowserStorage = normalizeBrowserStorage(submitted.currentBrowserStorage);
+          backupBeforeRestore = submitted.backupBeforeRestore === true;
+          backupBuffer = Buffer.from(JSON.stringify(submitted.backup));
+        }
+        backup = parseDataBackup(backupBuffer, automation);
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+
+      // Keep an in-memory rollback snapshot; persist it only when the user requests a backup.
+      const safetyBuffer = createDataBackup({
+        store: automation,
+        directory: configStore.directory,
+        appVersion: packageInfo.version,
+        mode,
+        ...(currentBrowserStorage === undefined ? {} : { browserStorage: currentBrowserStorage }),
+      });
+      const preRestoreBackup = backupBeforeRestore
+        ? saveAutomaticBackup(configStore.directory, safetyBuffer)
+        : null;
+      const safetyBackup = parseDataBackup(safetyBuffer, automation);
+      await stopRuntimeConnections();
+      try {
+        restoreDataBackup({
+          store: automation,
+          directory: configStore.directory,
+          backup,
+          safetyBackup,
+        });
+        messageHub.reload();
+        startRuntimeConnections();
+        return sendJson(response, 200, {
+          ok: true,
+          backupFilename: preRestoreBackup?.filename || null,
+          browserStorage: backup.browserStorage || null,
+        });
+      } catch (error) {
+        messageHub.reload();
+        startRuntimeConnections();
+        return sendJson(response, 500, {
+          error: `导入失败，已恢复导入前的数据：${error.message}`,
+          backupFilename: preRestoreBackup?.filename || null,
+        });
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/worker/mode') {
+      if (!workerConfigStore) return sendJson(response, 404, { error: '当前模式不提供客户端连接方式切换' });
+      const body = await readJson(request);
+      if (!['central', 'direct'].includes(body.connectionMode)) return sendJson(response, 400, { error: '请选择中央服务或机器人直连模式' });
+      const nextMode = body.connectionMode;
+      await workerClient?.stop();
+      workerClient = null;
+      connectionMode = nextMode;
+      activeWorkerConfig = workerConfigStore.write({ ...activeWorkerConfig, connectionMode });
+      if (connectionMode === 'central') {
+        await stream.stop();
+        workerState = { connected: false, error: activeWorkerConfig.centralUrl && activeWorkerConfig.staffId ? '正在连接中央服务' : '请填写中央服务地址和工号' };
+        if (activeWorkerConfig.centralUrl && activeWorkerConfig.staffId) {
+          try {
+            workerClient = createWorkerClient(activeWorkerConfig);
+            void workerClient.start();
+          } catch (error) {
+            workerState = { connected: false, error: error.message };
+          }
+        }
+      } else {
+        listenerState = {
+          connected: false,
+          error: (activeWorkerConfig.directAccessMode === 'all' || activeWorkerConfig.directStaffId) ? '' : '请填写授权工号，并配置机器人凭证',
+        };
+        const credentials = configStore.read();
+        if (credentials.clientId && credentials.clientSecret && (activeWorkerConfig.directAccessMode === 'all' || activeWorkerConfig.directStaffId)) {
+          void stream.start(credentials).catch((error) => { listenerState = { connected: false, error: error.message }; });
+        }
+      }
+      return sendJson(response, 200, { ok: true, connectionMode });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/worker/config') {
+      if (!workerConfigStore) return sendJson(response, 404, { error: '当前模式不提供执行器配置' });
+      const body = await readJson(request);
+      const centralUrl = typeof body.centralUrl === 'string' ? body.centralUrl.trim() : '';
+      const staffId = typeof body.staffId === 'string' ? body.staffId.trim() : '';
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!centralUrl || centralUrl.length > 2048) return sendJson(response, 400, { error: '请填写有效的中央服务地址' });
+      if (!staffId || staffId.length > 128) return sendJson(response, 400, { error: '请填写工号（最多 128 个字符）' });
+      if (!name || name.length > 120) return sendJson(response, 400, { error: '请填写设备名称（最多 120 个字符）' });
+      const nextConfig = { ...activeWorkerConfig, centralUrl, staffId, name, connectionMode: 'central' };
+      let nextClient;
+      try {
+        nextClient = createWorkerClient(nextConfig);
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+      await workerClient?.stop();
+      await stream.stop();
+      connectionMode = 'central';
+      activeWorkerConfig = workerConfigStore.write(nextConfig);
+      workerClient = nextClient;
+      workerState = { connected: false, error: '正在连接中央服务' };
+      void workerClient.start();
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/devices') {
+      if (!workerBroker) return sendJson(response, 404, { error: '当前模式不提供设备管理' });
+      return sendJson(response, 200, { devices: workerBroker.listDevices() });
+    }
+
+    const deviceEnabled = url.pathname.match(/^\/api\/devices\/([\w-]+)\/enabled$/);
+    if (request.method === 'POST' && deviceEnabled) {
+      if (!workerBroker) return sendJson(response, 404, { error: '当前模式不提供设备管理' });
+      const body = await readJson(request);
+      if (typeof body.enabled !== 'boolean') return sendJson(response, 400, { error: '设备状态无效' });
+      const changed = workerBroker.setEnabled(deviceEnabled[1], body.enabled);
+      if (!changed) return sendJson(response, 404, { error: '设备不存在' });
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/messages') {
+      const messages = messageHub.list().map(({ ...message }) => message);
+      return sendJson(response, 200, { messages });
+    }
+
+    const messageTaskStop = url.pathname.match(/^\/api\/messages\/([A-Za-z0-9_-]{1,100})\/stop$/);
+    if (request.method === 'POST' && messageTaskStop) {
+      if (!messageHub.cancelTask(messageTaskStop[1])) {
+        return sendJson(response, 404, { error: '运行中的任务不存在或已结束' });
+      }
+      return sendJson(response, 200, { ok: true });
+    }
+
+    const messageMedia = url.pathname.match(/^\/api\/message-media\/([0-9a-f-]{36})$/i);
+    if (request.method === 'GET' && messageMedia) {
+      const media = mediaStore.read(messageMedia[1]);
+      if (!media) return sendJson(response, 404, { error: '附件不存在或已清理' });
+      const inline = !media.kind || (media.kind === 'audio' && media.mimeType.startsWith('audio/'))
+        || (media.kind === 'video' && media.mimeType.startsWith('video/'));
+      const size = fs.statSync(media.path).size;
+      let start = 0;
+      let end = size - 1;
+      let status = 200;
+      if (request.headers.range) {
+        const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range);
+        if (range && (range[1] || range[2])) {
+          start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+          end = range[1] && range[2] ? Math.min(size - 1, Number(range[2])) : size - 1;
+          if (start >= size || start > end) {
+            response.writeHead(416, { 'content-range': `bytes */${size}` });
+            return response.end();
+          }
+          status = 206;
+        }
+      }
+      response.writeHead(status, {
+        'content-type': media.mimeType,
+        'content-length': end - start + 1,
+        'accept-ranges': 'bytes',
+        ...(status === 206 ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
+        ...(media.filename ? { 'content-disposition': `${inline && url.searchParams.get('download') !== '1' ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(media.filename)}` } : {}),
+        'cache-control': 'private, max-age=3600',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
+      });
+      return fs.createReadStream(media.path, { start, end }).pipe(response);
+    }
+
+    if (request.method === 'DELETE' && url.pathname === '/api/messages') {
+      messageHub.clear();
+      mediaStore.prune(messageHub.mediaIds());
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/conversations') {
+      return sendJson(response, 200, { conversations: sessions.list() });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/qrcode') {
+      const body = await readJson(request);
+      try {
+        const imageDataUrl = await generateQrCodeDataUrl(body.content);
+        return sendJson(response, 200, { imageDataUrl });
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+    }
+
+    if (url.pathname.startsWith('/api/qrcode-items')) {
+      if (request.method === 'GET' && url.pathname === '/api/qrcode-items') {
+        return sendJson(response, 200, { items: automation.listQrCodes() });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/qrcode-items') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        if (id && !automation.getQrCode(id)) return sendJson(response, 404, { error: '要更新的二维码不存在' });
+        if (!id && automation.listQrCodes().length >= 10) return sendJson(response, 409, { error: '最多同时保存 10 个二维码' });
+        try {
+          const item = automation.saveQrCode({ ...normalizeQrCodeItem(body), id });
+          return sendJson(response, 200, { item });
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message });
+        }
+      }
+      const qrCodeMatch = url.pathname.match(/^\/api\/qrcode-items\/([\w-]+)$/);
+      if (request.method === 'DELETE' && qrCodeMatch) {
+        const deleted = automation.deleteQrCode(qrCodeMatch[1]);
+        return deleted ? sendJson(response, 200, { ok: true }) : sendJson(response, 404, { error: '二维码不存在' });
+      }
+      return sendJson(response, 404, { error: '未找到二维码数据接口' });
+    }
+
+    if (url.pathname === '/api/markdown-categories') {
+      if (request.method === 'GET') return sendJson(response, 200, { categories: automation.listMarkdownCategories() });
+      if (request.method === 'POST') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 80 || name.includes('\0')) return sendJson(response, 400, { error: '分类名称必填且不能超过 80 个字符' });
+        if (id && !automation.listMarkdownCategories().some((category) => category.id === id)) return sendJson(response, 404, { error: '要修改的 MD文档分类不存在' });
+        try {
+          return sendJson(response, 200, { category: automation.saveMarkdownCategory({ id, name }) });
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message });
+        }
+      }
+    }
+    const markdownCategoryMatch = url.pathname.match(/^\/api\/markdown-categories\/([\w-]+)$/);
+    if (request.method === 'DELETE' && markdownCategoryMatch) {
+      try {
+        const deleted = automation.deleteMarkdownCategory(markdownCategoryMatch[1]);
+        return deleted ? sendJson(response, 200, { ok: true }) : sendJson(response, 404, { error: 'MD文档分类不存在' });
+      } catch (error) {
+        return sendJson(response, 409, { error: error.message });
+      }
+    }
+
+    if (url.pathname.startsWith('/api/markdown-documents')) {
+      if (request.method === 'GET' && url.pathname === '/api/markdown-documents') {
+        const query = (url.searchParams.get('q') || '').trim().slice(0, 200);
+        return sendJson(response, 200, {
+          documents: query ? automation.searchMarkdownDocuments(query) : automation.listMarkdownDocuments(),
+          categories: automation.listMarkdownCategories(),
+        });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/markdown-documents') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        if (id && !automation.getMarkdownDocument(id)) return sendJson(response, 404, { error: '要更新的 MD文档不存在' });
+        try {
+          const document = automation.saveMarkdownDocument({ ...normalizeMarkdownDocument(body), id });
+          return sendJson(response, 200, { document });
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message });
+        }
+      }
+      const documentMatch = url.pathname.match(/^\/api\/markdown-documents\/([\w-]+)$/);
+      if (request.method === 'GET' && documentMatch) {
+        const document = automation.getMarkdownDocument(documentMatch[1]);
+        return document ? sendJson(response, 200, { document }) : sendJson(response, 404, { error: 'MD文档不存在' });
+      }
+      if (request.method === 'DELETE' && documentMatch) {
+        const deleted = automation.deleteMarkdownDocument(documentMatch[1]);
+        return deleted ? sendJson(response, 200, { ok: true }) : sendJson(response, 404, { error: 'MD文档不存在' });
+      }
+      return sendJson(response, 404, { error: '未找到 MD文档接口' });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/automation') {
+      const publicAction = (action) => action?.type === 'http'
+        ? { ...action, ...sanitizeHttpSecrets({ headers: action.headers, query: action.query, body: action.body }) }
+        : action;
+      return sendJson(response, 200, {
+        mode,
+        connectionMode,
+        settings: publicAutomationSettings(automation.getSettings()),
+        sessionSettings: automation.getSessionSettings(sessionProfile),
+        builtinMcps: listBuiltinMcps(automation.getSettings().enabledMcps),
+        rules: automation.list('rules').map((rule) => ({ ...rule, action: publicAction(rule.action) })),
+        workflows: automation.list('workflows').map((workflow) => ({
+          ...workflow,
+          steps: workflow.steps.map((step) => step.type === 'http' ? publicAction(step) : step),
+        })),
+        agents: listAgents(),
+        schemaVersion: automation.db.pragma('user_version', { simple: true }),
+      });
+    }
+
+    if (url.pathname === '/api/navigation-categories') {
+      if (request.method === 'GET') return sendJson(response, 200, { categories: automation.listNavigationCategories() });
+      if (request.method === 'POST') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const parentId = typeof body.parentId === 'string' ? body.parentId.trim() : '';
+        if (!name || name.length > 80 || name.includes('\0')) return sendJson(response, 400, { error: '分类名称必填且不能超过 80 个字符' });
+        if (id && !automation.listNavigationCategories().some((category) => category.id === id)) return sendJson(response, 404, { error: '要修改的导航分类不存在' });
+        try {
+          return sendJson(response, 200, { category: automation.saveNavigationCategory({ id, name, parentId }) });
+        } catch (error) {
+          if (/UNIQUE constraint failed/i.test(error.message)) return sendJson(response, 409, { error: '已存在同名导航分类' });
+          return sendJson(response, 400, { error: error.message });
+        }
+      }
+    }
+    const navigationCategory = url.pathname.match(/^\/api\/navigation-categories\/([\w-]+)$/);
+    if (request.method === 'DELETE' && navigationCategory) {
+      try {
+        return sendJson(response, 200, { ok: automation.deleteNavigationCategory(navigationCategory[1]) });
+      } catch (error) {
+        return sendJson(response, 409, { error: error.message });
+      }
+    }
+
+    if (url.pathname.startsWith('/api/navigation-links')) {
+      if (request.method === 'GET' && url.pathname === '/api/navigation-links') {
+        const links = automation.listNavigationLinks();
+        return sendJson(response, 200, { links, categories: automation.listNavigationCategories() });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/navigation-links') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        const current = id ? automation.getNavigationLink(id) : null;
+        if (id && !current) return sendJson(response, 404, { error: '要更新的导航链接不存在' });
+        const candidate = body.category === undefined && body.categoryId === undefined && current
+          ? { ...body, categoryId: current.categoryId }
+          : body;
+        let normalized;
+        try { normalized = normalizeNavigationLink(candidate); }
+        catch (error) { return sendJson(response, 400, { error: error.message }); }
+        try {
+          const link = automation.saveNavigationLink({ ...normalized, id });
+          return sendJson(response, 200, { link });
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message });
+        }
+      }
+      const navigationLink = url.pathname.match(/^\/api\/navigation-links\/([\w-]+)$/);
+      if (request.method === 'GET' && navigationLink) {
+        const link = automation.getNavigationLink(navigationLink[1]);
+        return link ? sendJson(response, 200, { link }) : sendJson(response, 404, { error: '导航链接不存在' });
+      }
+      if (request.method === 'DELETE' && navigationLink) {
+        return sendJson(response, 200, { ok: automation.deleteNavigationLink(navigationLink[1]) });
+      }
+      return sendJson(response, 404, { error: '未找到网址导航接口' });
+    }
+
+    if (url.pathname.startsWith('/api/smart-favorites')) {
+      if (request.method === 'GET' && url.pathname === '/api/smart-favorites') {
+        const favorites = searchItems(automation.listSmartFavorites(), url.searchParams.get('q'), ['title', 'content', 'description', 'tags']);
+        return sendJson(response, 200, { favorites });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/smart-favorites') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        if (id && !automation.getSmartFavorite(id)) return sendJson(response, 404, { error: '要更新的收藏不存在' });
+        try {
+          const favorite = automation.saveSmartFavorite({ ...normalizeSmartFavorite(body), id });
+          return sendJson(response, 200, { favorite });
+        } catch (error) { return sendJson(response, 400, { error: error.message }); }
+      }
+      const favoriteMatch = url.pathname.match(/^\/api\/smart-favorites\/([\w-]+)$/);
+      if (request.method === 'GET' && favoriteMatch) {
+        const favorite = automation.getSmartFavorite(favoriteMatch[1]);
+        return favorite ? sendJson(response, 200, { favorite }) : sendJson(response, 404, { error: '收藏不存在' });
+      }
+      if (request.method === 'DELETE' && favoriteMatch) {
+        return sendJson(response, 200, { ok: automation.deleteSmartFavorite(favoriteMatch[1]) });
+      }
+      return sendJson(response, 404, { error: '未找到用户收藏接口' });
+    }
+
+    if (url.pathname.startsWith('/api/smart-experiences')) {
+      if (request.method === 'GET' && url.pathname === '/api/smart-experiences') {
+        const experiences = searchItems(automation.listSmartExperiences(), url.searchParams.get('q'), ['title', 'problem', 'cause', 'solution', 'tags']);
+        return sendJson(response, 200, { experiences });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/smart-experiences') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        if (id && !automation.getSmartExperience(id)) return sendJson(response, 404, { error: '要更新的经验不存在' });
+        try {
+          const experience = automation.saveSmartExperience({ ...normalizeSmartExperience(body), id });
+          return sendJson(response, 200, { experience });
+        } catch (error) { return sendJson(response, 400, { error: error.message }); }
+      }
+      const experienceMatch = url.pathname.match(/^\/api\/smart-experiences\/([\w-]+)$/);
+      if (request.method === 'GET' && experienceMatch) {
+        const experience = automation.getSmartExperience(experienceMatch[1]);
+        return experience ? sendJson(response, 200, { experience }) : sendJson(response, 404, { error: '经验不存在' });
+      }
+      if (request.method === 'DELETE' && experienceMatch) {
+        return sendJson(response, 200, { ok: automation.deleteSmartExperience(experienceMatch[1]) });
+      }
+      return sendJson(response, 404, { error: '未找到问题沉淀接口' });
+    }
+
+    if (url.pathname.startsWith('/api/network-requests')) {
+      if (request.method === 'GET' && url.pathname === '/api/network-requests') {
+        return sendJson(response, 200, {
+          categories: automation.listRequestCategories(),
+          requests: automation.listSavedRequests(),
+        });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/network-requests/categories') {
+        const body = await readJson(request);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 80 || name.includes('\0')) return sendJson(response, 400, { error: '分类名称必填且不能超过 80 个字符' });
+        if (typeof body.id === 'string' && !automation.listRequestCategories().some((category) => category.id === body.id)) {
+          return sendJson(response, 404, { error: '要修改的接口分类不存在' });
+        }
+        try {
+          return sendJson(response, 200, { category: automation.saveRequestCategory({ id: body.id, name }) });
+        } catch (error) {
+          if (/UNIQUE constraint failed/i.test(error.message)) return sendJson(response, 409, { error: '已存在同名分类' });
+          throw error;
+        }
+      }
+      const categoryDelete = url.pathname.match(/^\/api\/network-requests\/categories\/([\w-]+)$/);
+      if (request.method === 'DELETE' && categoryDelete) {
+        try {
+          return sendJson(response, 200, { ok: automation.deleteRequestCategory(categoryDelete[1]) });
+        } catch (error) {
+          return sendJson(response, 409, { error: error.message });
+        }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/network-requests/save') {
+        const body = await readJson(request);
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 120 || name.includes('\0')) return sendJson(response, 400, { error: '请求名称必填且不能超过 120 个字符' });
+        const description = typeof body.description === 'string' ? body.description.trim() : '';
+        if (description.length > 2000 || description.includes('\0')) return sendJson(response, 400, { error: '接口备注不能超过 2000 个字符' });
+        if (typeof body.categoryId !== 'string' || !automation.listRequestCategories().some((item) => item.id === body.categoryId)) {
+          return sendJson(response, 400, { error: '请选择有效的本地分类' });
+        }
+        let savedRequest;
+        try {
+          savedRequest = normalizeNetworkRequest(body);
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message });
+        }
+        const saved = automation.saveSavedRequest({
+          id: typeof body.id === 'string' ? body.id : undefined,
+          categoryId: body.categoryId,
+          name,
+          description,
+          ...savedRequest,
+        });
+        return sendJson(response, 200, { request: saved });
+      }
+      const requestDelete = url.pathname.match(/^\/api\/network-requests\/([\w-]+)$/);
+      if (request.method === 'DELETE' && requestDelete) {
+        return sendJson(response, 200, { ok: automation.deleteSavedRequest(requestDelete[1]) });
+      }
+      if (request.method === 'POST' && url.pathname === '/api/network-requests/send') {
+        const body = await readJson(request);
+        try {
+          const result = await sendNetworkRequest(body);
+          return sendJson(response, 200, { result });
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message || '网络请求失败' });
+        }
+      }
+      return sendJson(response, 404, { error: '未找到网络请求接口' });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/automation/models') {
+      const agent = url.searchParams.get('agent') || '';
+      if (!['opencode', 'tddc'].includes(agent)) {
+        return sendJson(response, 400, { error: '请选择支持模型列表读取的智能体' });
+      }
+      try {
+        return sendJson(response, 200, { agent, models: await listAgentModels(agent) });
+      } catch (error) {
+        return sendJson(response, 502, { error: error.message });
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/api-model/test') {
+      const body = await readJson(request);
+      const current = automation.getSettings();
+      try {
+        const config = validateModelApiConfig({
+          protocol: body.apiProtocol,
+          baseUrl: body.apiBaseUrl,
+          apiKey: typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey : current.apiKey,
+          model: body.apiModel,
+        });
+        const output = await modelApiTester(config, { timeoutMs: 30000 });
+        return sendJson(response, 200, { ok: true, output: String(output || '').slice(0, 200) });
+      } catch (error) {
+        return sendJson(response, 502, { error: error.message || '模型 API 连接测试失败' });
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/settings') {
+      const body = await readJson(request);
+      const current = automation.getSettings();
+      const hasAllowedStaffIds = Object.hasOwn(body, 'allowedStaffIds');
+      const allowedStaffIds = Array.isArray(body.allowedStaffIds)
+        ? body.allowedStaffIds
+        : (typeof body.allowedStaffIds === 'string' ? body.allowedStaffIds.split(/[\s,，]+/) : []);
+      const ids = hasAllowedStaffIds
+        ? [...new Set(allowedStaffIds.map((item) => String(item).trim()).filter(Boolean))]
+        : current.allowedStaffIds;
+      if (hasAllowedStaffIds && (ids.length > 200 || ids.some((item) => item.length > 128))) {
+        return sendJson(response, 400, { error: '工号名单最多 200 个，每个工号不能超过 128 个字符' });
+      }
+      const botAgentInstructions = typeof body.botAgentInstructions === 'string'
+        ? body.botAgentInstructions.trim()
+        : typeof body.agentInstructions === 'string'
+          ? body.agentInstructions.trim()
+          : current.botAgentInstructions;
+      const assistantAgentInstructions = typeof body.assistantAgentInstructions === 'string'
+        ? body.assistantAgentInstructions.trim()
+        : current.assistantAgentInstructions;
+      if (botAgentInstructions.length > 5000 || assistantAgentInstructions.length > 5000) {
+        return sendJson(response, 400, { error: '每项场景提示词不能超过 5000 个字符' });
+      }
+      const centralRobotName = typeof body.centralRobotName === 'string'
+        ? body.centralRobotName.trim()
+        : current.centralRobotName;
+      if (centralRobotName.length > 120) {
+        return sendJson(response, 400, { error: '中央服务机器人名称不能超过 120 个字符' });
+      }
+      let knowledgeBases = current.knowledgeBases || [];
+      if (Object.hasOwn(body, 'knowledgeBases')) {
+        try {
+          knowledgeBases = normalizeKnowledgeBases(body.knowledgeBases);
+        } catch (error) {
+          return sendJson(response, 400, { error: error.message });
+        }
+      }
+      let enabledMcps = current.enabledMcps || [];
+      if (Object.hasOwn(body, 'enabledMcps')) {
+        if (!Array.isArray(body.enabledMcps) || body.enabledMcps.length > 20
+          || body.enabledMcps.some((item) => typeof item !== 'string' || !BUILTIN_MCP_IDS.has(item))) {
+          return sendJson(response, 400, { error: '内置 MCP 配置无效' });
+        }
+        enabledMcps = [...new Set(body.enabledMcps)];
+      }
+      let customSkills = current.customSkills || [];
+      let customMcps = current.customMcps || [];
+      try {
+        if (Object.hasOwn(body, 'customSkills')) customSkills = normalizeCustomSkills(body.customSkills);
+        if (Object.hasOwn(body, 'customMcps')) {
+          customMcps = normalizeCustomMcps(body.customMcps, current.customMcps || [], BUILTIN_MCP_IDS);
+        }
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+      const agentMode = body.agentMode === 'api' ? 'api' : body.agentMode === 'local' ? 'local' : current.agentMode || 'local';
+      const apiProtocol = body.apiProtocol === 'anthropic'
+        ? 'anthropic'
+        : body.apiProtocol === 'openai'
+          ? 'openai'
+          : current.apiProtocol || 'openai';
+      let apiBaseUrl = typeof body.apiBaseUrl === 'string'
+        ? body.apiBaseUrl.trim()
+        : current.apiBaseUrl || DEFAULT_API_BASE_URLS[apiProtocol];
+      let apiKey = current.apiKey || '';
+      if (body.clearApiKey === true) apiKey = '';
+      else if (typeof body.apiKey === 'string' && body.apiKey.trim()) apiKey = body.apiKey.trim();
+      const apiModel = typeof body.apiModel === 'string' ? body.apiModel.trim() : current.apiModel || '';
+      try {
+        apiBaseUrl = normalizeApiBaseUrl(apiProtocol, apiBaseUrl || DEFAULT_API_BASE_URLS[apiProtocol]);
+        if (agentMode === 'api') validateModelApiConfig({ protocol: apiProtocol, baseUrl: apiBaseUrl, apiKey, model: apiModel });
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+      const settings = {
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
+        allowedStaffIds: ids,
+        centralAllowAllStaff: typeof body.centralAllowAllStaff === 'boolean' ? body.centralAllowAllStaff : current.centralAllowAllStaff === true,
+        agentMode,
+        agent: typeof body.agent === 'string' && AGENTS[body.agent] ? body.agent : current.agent,
+        model: typeof body.model === 'string' ? body.model.trim().slice(0, 128) : current.model,
+        apiProtocol,
+        apiBaseUrl,
+        apiKey,
+        apiModel,
+        enabledMcps,
+        customSkills,
+        customMcps,
+        knowledgeBases,
+        botAgentInstructions,
+        assistantAgentInstructions,
+        centralRobotName,
+        replyEnabled: typeof body.replyEnabled === 'boolean' ? body.replyEnabled : current.replyEnabled,
+        aiCardEnabled: typeof body.aiCardEnabled === 'boolean' ? body.aiCardEnabled : current.aiCardEnabled === true,
+        aiCardTemplateId: typeof body.aiCardTemplateId === 'string'
+          ? body.aiCardTemplateId.trim()
+          : current.aiCardTemplateId,
+        aiCardContentKey: typeof body.aiCardContentKey === 'string'
+          ? body.aiCardContentKey.trim()
+          : current.aiCardContentKey,
+      };
+      if (settings.aiCardTemplateId.length > 200 || settings.aiCardTemplateId.includes('\0')) {
+        return sendJson(response, 400, { error: 'AI 卡片模板 ID 无效或过长' });
+      }
+      if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(settings.aiCardContentKey || '')) {
+        return sendJson(response, 400, { error: 'AI 卡片内容变量名需以字母开头，仅支持字母、数字、点、下划线和短横线' });
+      }
+      if (settings.aiCardEnabled && !settings.aiCardTemplateId) {
+        return sendJson(response, 400, { error: '启用 AI 卡片前请填写卡片模板 ID' });
+      }
+      let sessionSettings = automation.getSessionSettings(sessionProfile);
+      if (Object.hasOwn(body, 'expirationMode') || Object.hasOwn(body, 'groupSessionMode') || Object.hasOwn(body, 'customExpirationDays')) {
+        const expirationMode = Object.hasOwn(body, 'expirationMode') ? body.expirationMode : sessionSettings.expirationMode;
+        const groupSessionMode = Object.hasOwn(body, 'groupSessionMode') ? body.groupSessionMode : sessionSettings.groupSessionMode;
+        const customExpirationDays = Object.hasOwn(body, 'customExpirationDays')
+          ? Number(body.customExpirationDays)
+          : sessionSettings.customExpirationDays;
+        if (!['never', '7d', 'custom'].includes(expirationMode)) {
+          return sendJson(response, 400, { error: '请选择有效的 session 过期时间' });
+        }
+        if (!['shared', 'per-user'].includes(groupSessionMode)) {
+          return sendJson(response, 400, { error: '请选择有效的群聊 session 方式' });
+        }
+        if (expirationMode === 'custom' && (!Number.isInteger(customExpirationDays) || customExpirationDays < 1 || customExpirationDays > 3650)) {
+          return sendJson(response, 400, { error: '自定义过期时间需为 1 到 3650 天的整数' });
+        }
+        sessionSettings = automation.saveSessionSettings(sessionProfile, {
+          expirationMode,
+          customExpirationDays,
+          groupSessionMode,
+        });
+      }
+      const savedSettings = automation.saveSettings(settings);
+      return sendJson(response, 200, {
+        settings: publicAutomationSettings(savedSettings),
+        sessionSettings,
+        builtinMcps: listBuiltinMcps(savedSettings.enabledMcps),
+      });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/automation/sessions') {
+      const sessionSettings = automation.getSessionSettings(sessionProfile);
+      const maxAgeMs = sessionSettings.expirationMode === '7d'
+        ? 7 * 24 * 60 * 60 * 1000
+        : sessionSettings.expirationMode === 'custom'
+          ? sessionSettings.customExpirationDays * 24 * 60 * 60 * 1000
+          : 0;
+      const records = automation.listScopedAgentSessions(sessionProfile, maxAgeMs);
+      const groups = new Map();
+      const users = new Map();
+      for (const record of records) {
+        if (record.conversationType === '2' && record.conversation) {
+          const existing = groups.get(record.conversation);
+          if (!existing || existing.updatedAt < record.updatedAt) groups.set(record.conversation, record);
+        }
+        if (record.conversationType !== 'web-assistant' && record.senderStaffId) {
+          const existing = users.get(record.senderStaffId);
+          if (!existing || existing.updatedAt < record.updatedAt) users.set(record.senderStaffId, record);
+        }
+      }
+      return sendJson(response, 200, {
+        groups: [...groups.values()].map((item) => ({
+          conversation: item.conversation,
+          conversationTitle: item.conversationTitle,
+          updatedAt: item.updatedAt,
+        })),
+        users: [...users.values()].map((item) => ({ staffId: item.senderStaffId, sender: item.sender, updatedAt: item.updatedAt })),
+      });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/sessions/reset') {
+      const body = await readJson(request);
+      let deleted = 0;
+      if (body.targetType === 'group') {
+        const conversation = typeof body.conversation === 'string' ? body.conversation.trim() : '';
+        if (!conversation || conversation.length > 512) return sendJson(response, 400, { error: '请选择有效的最近群聊' });
+        deleted = automation.resetScopedAgentSessionsByGroup(sessionProfile, '2', conversation);
+      } else if (body.targetType === 'user') {
+        const staffId = typeof body.staffId === 'string' ? body.staffId.trim() : '';
+        if (!staffId || staffId.length > 128) return sendJson(response, 400, { error: '请选择有效的用户' });
+        deleted = automation.resetScopedAgentSessionsByStaff(sessionProfile, staffId);
+      } else {
+        return sendJson(response, 400, { error: '请选择群聊或用户作为重置对象' });
+      }
+      return sendJson(response, 200, { ok: true, deleted });
+    }
+
+    const assistantProject = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})$/);
+    const assistantProjectUse = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/use$/);
+    const assistantProjectScan = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/scan$/);
+    const memoryProjectRoute = url.pathname.match(/^\/api\/assistant\/memory-projects\/([A-Za-z0-9_-]{8,80})$/);
+    const memoryProjectScan = url.pathname.match(/^\/api\/assistant\/memory-projects\/([A-Za-z0-9_-]{8,80})\/scan$/);
+    if (request.method === 'GET' && url.pathname === '/api/assistant/memory-projects') {
+      return sendJson(response, 200, { projects: automation.listAssistantMemoryProjects() });
+    }
+    if ((request.method === 'POST' && url.pathname === '/api/assistant/memory-projects') || (request.method === 'PATCH' && memoryProjectRoute)) {
+      const current = memoryProjectRoute ? automation.getAssistantMemoryProject(memoryProjectRoute[1]) : null;
+      if (memoryProjectRoute && !current) return sendJson(response, 404, { error: '记忆项目不存在' });
+      const body = await readJson(request);
+      const name = typeof body.name === 'string' ? body.name.trim() : current?.name || '';
+      const description = typeof body.description === 'string' ? body.description.trim() : current?.description || '';
+      if (!name || name.length > 80 || description.length > 1000 || /[\u0000-\u001f\u007f]/.test(name)) return sendJson(response, 400, { error: '请填写有效名称（最多 80 字），说明最多 1000 字' });
+      const project = automation.saveAssistantMemoryProject({ ...(current ? { id: current.id } : {}), name, description });
+      return sendJson(response, 200, { project });
+    }
+    if (request.method === 'DELETE' && memoryProjectRoute) {
+      try {
+        return automation.deleteAssistantMemoryProject(memoryProjectRoute[1])
+          ? sendJson(response, 200, { ok: true }) : sendJson(response, 404, { error: '记忆项目不存在' });
+      } catch (error) { return sendJson(response, 409, { error: error.message }); }
+    }
+    if (request.method === 'POST' && memoryProjectScan) {
+      const project = automation.getAssistantMemoryProject(memoryProjectScan[1]);
+      if (!project) return sendJson(response, 404, { error: '记忆项目不存在' });
+      return sendJson(response, 200, { scan: await scanAssistantMemoryProject(automation, project) });
+    }
+    if (request.method === 'GET' && url.pathname === '/api/assistant/development-knowledge') {
+      const projectId = url.searchParams.get('projectId') || '';
+      const project = projectId ? automation.getAssistantMemoryProject(projectId) : null;
+      if (projectId && !project) return sendJson(response, 404, { error: '记忆项目不存在' });
+      const repositoryPath = url.searchParams.get('repositoryPath') || '';
+      const knowledge = automation.listAssistantDevelopmentKnowledge({
+        projectId, repositoryPath, query: url.searchParams.get('q') || '',
+      });
+      let scan = null;
+      if (projectId && url.searchParams.get('scan') !== '0') {
+        scan = await scanAssistantMemoryProject(automation, project);
+      }
+      const { text: standingText, ...standing } = prepareStandingKnowledge(automation.listAssistantDevelopmentKnowledge({ projectId }), {
+        projectId, repositoryPaths: (project?.repositories || []).map((repository) => repository.path), developmentTask: true,
+      });
+      return sendJson(response, 200, { knowledge, scan, standing });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/assistant/development-knowledge/usage') {
+      const body = await readJson(request);
+      if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > 500
+        || body.ids.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(id))
+        || !['always', 'retrieval'].includes(body.usageMode)) return sendJson(response, 400, { error: '请选择 1 至 500 条已确认记忆及有效的使用方式' });
+      try { return sendJson(response, 200, { knowledge: automation.setAssistantKnowledgeUsage(body.ids, body.usageMode) }); }
+      catch (error) { return sendJson(response, 400, { error: error.message }); }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/assistant/development-knowledge') {
+      const body = await readJson(request);
+      const scope = ['global', 'project', 'repository'].includes(body.scope) ? body.scope : '';
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const content = typeof body.content === 'string' ? body.content.trim() : '';
+      const kind = ['preference', 'convention', 'decision', 'pitfall', 'workflow'].includes(body.kind) ? body.kind : '';
+      if (!scope || !kind || !title || title.length > 160 || !content || content.length > 8000) {
+        return sendJson(response, 400, { error: '知识范围、类型、标题和内容均需有效填写' });
+      }
+      if (body.usageMode !== undefined && !['always', 'retrieval'].includes(body.usageMode)) return sendJson(response, 400, { error: '记忆使用方式无效' });
+      let projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      let repositoryPath = '';
+      if (scope !== 'global') {
+        const project = automation.getAssistantMemoryProject(projectId);
+        if (!project) return sendJson(response, 400, { error: '请选择有效的记忆项目' });
+        if (scope === 'repository') {
+          if (typeof body.repositoryPath !== 'string' || !body.repositoryPath.trim()) return sendJson(response, 400, { error: '请选择仓库' });
+          repositoryPath = path.resolve(body.repositoryPath.trim());
+          try { repositoryPath = fs.realpathSync(repositoryPath); } catch {}
+          const allowed = project.repositories.map((repository) => repository.path);
+          if (!allowed.includes(repositoryPath)) return sendJson(response, 400, { error: '知识仓库必须属于所选项目' });
+        }
+      } else {
+        projectId = '';
+      }
+      const knowledge = automation.saveAssistantDevelopmentKnowledge({
+        id: typeof body.id === 'string' ? body.id : undefined,
+        scope, projectId, repositoryPath, kind, title, content,
+        usageMode: body.usageMode ?? (body.id ? undefined : kind === 'convention' ? 'always' : 'retrieval'),
+        source: ['assistant-suggestion', 'user-request'].includes(body.source) ? body.source : 'manual',
+        status: body.status === 'pending' ? 'pending' : 'active',
+      });
+      return sendJson(response, 200, { knowledge });
+    }
+
+    const developmentKnowledgeItem = url.pathname.match(/^\/api\/assistant\/development-knowledge\/([A-Za-z0-9_-]{8,80})$/);
+    if (request.method === 'GET' && developmentKnowledgeItem) {
+      const knowledge = automation.getAssistantDevelopmentKnowledge(developmentKnowledgeItem[1]);
+      return knowledge ? sendJson(response, 200, { knowledge }) : sendJson(response, 404, { error: '记忆条目不存在' });
+    }
+    if (request.method === 'DELETE' && developmentKnowledgeItem) {
+      return automation.deleteAssistantDevelopmentKnowledge(developmentKnowledgeItem[1])
+        ? sendJson(response, 200, { ok: true })
+        : sendJson(response, 404, { error: '记忆条目不存在' });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/assistant/projects') {
+      const projects = await Promise.all(automation.listAssistantProjects().map(assistantProjectStatus));
+      return sendJson(response, 200, { projects });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/assistant/projects') {
+      const body = await readJson(request);
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) return sendJson(response, 400, { error: '项目名称必填且不能超过 80 个字符' });
+      try {
+        const requestedRepositories = Array.isArray(body.repositories) ? body.repositories : [];
+        if (requestedRepositories.length > 10) return sendJson(response, 400, { error: '每个项目最多关联 10 个代码仓库' });
+        const requestedPrimary = typeof body.directory === 'string' && body.directory.trim()
+          ? body.directory
+          : requestedRepositories[0]?.path;
+        const directory = normalizeAssistantProjectDirectory(requestedPrimary);
+        const repositories = [...new Set([directory, ...requestedRepositories.map((repository) => normalizeAssistantProjectDirectory(repository.path))])]
+          .map((repositoryPath) => ({ path: repositoryPath, name: path.basename(repositoryPath) }));
+        if (body.memoryProjectId !== undefined && typeof body.memoryProjectId !== 'string') throw new Error('记忆项目配置无效');
+        const project = automation.saveAssistantProject({ name, directory, repositories, memoryProjectId: body.memoryProjectId || '' });
+        return sendJson(response, 200, { project: await assistantProjectStatus(project) });
+      } catch (error) {
+        const message = /UNIQUE constraint failed: assistant_projects\.directory/i.test(error.message)
+          ? '该代码目录已经添加为项目'
+          : error.message;
+        return sendJson(response, 400, { error: message });
+      }
+    }
+
+    if (request.method === 'PATCH' && assistantProject) {
+      const current = automation.getAssistantProject(assistantProject[1]);
+      if (!current) return sendJson(response, 404, { error: '项目不存在' });
+      const body = await readJson(request);
+      const name = typeof body.name === 'string' ? body.name.trim() : current.name;
+      if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) return sendJson(response, 400, { error: '项目名称必填且不能超过 80 个字符' });
+      try {
+        const directory = Object.hasOwn(body, 'directory')
+          ? normalizeAssistantProjectDirectory(body.directory)
+          : current.directory;
+        const requestedRepositories = Array.isArray(body.repositories)
+          ? body.repositories
+          : current.repositories;
+        if (requestedRepositories.length > 10) return sendJson(response, 400, { error: '每个项目最多关联 10 个代码仓库' });
+        const repositories = [...new Set([directory, ...requestedRepositories.map((repository) => normalizeAssistantProjectDirectory(repository.path))])]
+          .map((repositoryPath) => ({ path: repositoryPath, name: path.basename(repositoryPath) }));
+        if (body.memoryProjectId !== undefined && typeof body.memoryProjectId !== 'string') throw new Error('记忆项目配置无效');
+        const project = automation.saveAssistantProject({ id: current.id, name, directory, repositories,
+          memoryProjectId: body.memoryProjectId ?? current.memoryProjectId });
+        return sendJson(response, 200, { project: await assistantProjectStatus(project) });
+      } catch (error) {
+        const message = /UNIQUE constraint failed: assistant_projects\.directory/i.test(error.message)
+          ? '该代码目录已经添加为项目'
+          : error.message;
+        return sendJson(response, 400, { error: message });
+      }
+    }
+
+    if (request.method === 'POST' && assistantProjectScan) {
+      const project = automation.getAssistantProject(assistantProjectScan[1]);
+      if (!project) return sendJson(response, 404, { error: '项目不存在' });
+      return sendJson(response, 200, { scan: await scanAssistantProject(project) });
+    }
+
+    if (request.method === 'POST' && assistantProjectUse) {
+      if (!automation.touchAssistantProject(assistantProjectUse[1])) return sendJson(response, 404, { error: '项目不存在' });
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'DELETE' && assistantProject) {
+      return automation.deleteAssistantProject(assistantProject[1])
+        ? sendJson(response, 200, { ok: true })
+        : sendJson(response, 404, { error: '项目不存在' });
+    }
+
+    const assistantAttachment = url.pathname.match(/^\/api\/assistant\/attachments\/([0-9a-f-]{36})$/i);
+    const assistantGeneratedFile = url.pathname.match(/^\/api\/assistant\/generated-files\/([0-9a-f-]{36})$/i);
+    if (request.method === 'GET' && assistantGeneratedFile) {
+      const chatId = url.searchParams.get('chatId') || '';
+      let generatedFile;
+      try { generatedFile = assistantGeneratedFiles.read(assistantGeneratedFile[1], chatId); } catch {}
+      if (!generatedFile) return sendJson(response, 404, { error: '生成文件不存在、已过期或不属于当前对话' });
+      const previewable = generatedFile.mimeType.startsWith('text/')
+        || PREVIEWABLE_IMAGES.has(generatedFile.mimeType)
+        || ['application/json', 'application/pdf', 'application/xml', 'application/x-ndjson', 'image/svg+xml'].includes(generatedFile.mimeType);
+      const forceDownload = url.searchParams.get('download') === '1';
+      const contentType = generatedFile.mimeType.startsWith('text/')
+        || ['application/json', 'application/xml', 'application/x-ndjson'].includes(generatedFile.mimeType)
+        ? `${generatedFile.mimeType}; charset=utf-8`
+        : generatedFile.mimeType;
+      const virtualContent = generatedFile.sourceType === 'markdown-document'
+        ? Buffer.from(generatedFile.content, 'utf8')
+        : null;
+      response.writeHead(200, {
+        'content-type': previewable && !forceDownload ? contentType : 'application/octet-stream',
+        'content-length': virtualContent?.length ?? generatedFile.size,
+        'content-disposition': `${previewable && !forceDownload ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(generatedFile.filename)}`,
+        'cache-control': 'private, max-age=300',
+        'content-security-policy': "default-src 'none'; sandbox",
+        'x-content-type-options': 'nosniff',
+      });
+      if (virtualContent) return response.end(virtualContent);
+      return fs.createReadStream(generatedFile.path).pipe(response);
+    }
+    if (request.method === 'GET' && assistantAttachment) {
+      const attachment = assistantAttachments.read(assistantAttachment[1]);
+      if (!attachment) return sendJson(response, 404, { error: '附件不存在或已过期' });
+      const previewable = PREVIEWABLE_IMAGES.has(attachment.mimeType);
+      const disposition = previewable ? 'inline' : 'attachment';
+      response.writeHead(200, {
+        'content-type': previewable ? attachment.mimeType : 'application/octet-stream',
+        'content-length': attachment.size,
+        'content-disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`,
+        'cache-control': 'private, max-age=3600',
+        'content-security-policy': "default-src 'none'; sandbox",
+        'x-content-type-options': 'nosniff',
+      });
+      return fs.createReadStream(attachment.path).pipe(response);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/assistant/attachments') {
+      const chatId = url.searchParams.get('chatId') || '';
+      let filename;
+      try {
+        filename = decodeURIComponent(String(request.headers['x-file-name'] || ''));
+      } catch {
+        return sendJson(response, 400, { error: '附件名称无效' });
+      }
+      try {
+        const bytes = await readBuffer(request, MAX_ATTACHMENT_BYTES);
+        const attachment = assistantAttachments.save({
+          chatId,
+          filename,
+          mimeType: request.headers['content-type'],
+          bytes,
+        });
+        return sendJson(response, 200, { attachment });
+      } catch (error) {
+        return sendJson(response, error.statusCode || 400, { error: error.message });
+      }
+    }
+
+    if (request.method === 'DELETE' && assistantAttachment) {
+      try {
+        const removed = assistantAttachments.remove(assistantAttachment[1], url.searchParams.get('chatId') || '');
+        return removed
+          ? sendJson(response, 200, { ok: true })
+          : sendJson(response, 404, { error: '附件不存在或不属于当前对话' });
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/assistant/extensions') {
+      const settings = automation.getSettings();
+      return sendJson(response, 200, {
+        skills: (settings.customSkills || []).map(({ id, name, description }) => ({ id, name, description })),
+      });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/assistant/interactions') {
+      const chatId = url.searchParams.get('chatId') || '';
+      const taskId = url.searchParams.get('taskId') || '';
+      if (!/^[A-Za-z0-9_-]{16,160}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
+      const interactions = automation.listAssistantInteractions({ chatId, taskId, status: 'pending' });
+      return sendJson(response, 200, { interactions });
+    }
+
+    const assistantTaskStop = url.pathname.match(/^\/api\/assistant\/tasks\/([A-Za-z0-9_-]{16,220})\/stop$/);
+    if (request.method === 'POST' && assistantTaskStop) {
+      const body = await readJson(request);
+      const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+      const task = assistantTasks.get(assistantTaskStop[1]);
+      if (!task || task.chatId !== chatId) return sendJson(response, 404, { error: '运行中的任务不存在或已结束' });
+      task.stopped = true;
+      task.controller.abort(new Error('用户已终止任务'));
+      automation.cancelAssistantInteractions({ taskId: assistantTaskStop[1], status: 'cancelled' });
+      return sendJson(response, 200, { ok: true });
+    }
+
+    const assistantInteraction = url.pathname.match(/^\/api\/assistant\/interactions\/([0-9a-f-]{36})\/respond$/i);
+    if (request.method === 'POST' && assistantInteraction) {
+      const body = await readJson(request);
+      const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+      const choiceId = typeof body.choiceId === 'string' ? body.choiceId : '';
+      const customText = typeof body.customText === 'string' ? body.customText.trim() : '';
+      if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
+      const interaction = automation.getAssistantInteraction(assistantInteraction[1]);
+      if (!interaction || interaction.chatId !== chatId) return sendJson(response, 404, { error: '确认请求不存在或不属于当前对话' });
+      let interactionResponse;
+      if (choiceId === '__custom__') {
+        if (!customText) return sendJson(response, 400, { error: '请输入其他方案' });
+        if (customText.length > 2000) return sendJson(response, 400, { error: '其他方案不能超过 2000 个字符' });
+        interactionResponse = { choiceId: '__custom__', choiceLabel: '自定义方案', customText };
+      } else {
+        const choice = interaction.options.find((item) => item.id === choiceId);
+        if (!choice) return sendJson(response, 400, { error: '请选择有效选项' });
+        interactionResponse = { choiceId: choice.id, choiceLabel: choice.label };
+      }
+      const updated = automation.respondAssistantInteraction(interaction.id, chatId, interactionResponse);
+      if (!updated || updated.status === 'expired') return sendJson(response, 409, { error: '确认请求已过期' });
+      if (updated.status !== 'answered') return sendJson(response, 409, { error: '确认请求已处理' });
+      return sendJson(response, 200, { interaction: updated });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/assistant/chat') {
+      const body = await readJson(request);
+      const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效，请新建对话后重试' });
+      if (text.length > 8000) return sendJson(response, 400, { error: '消息不能超过 8000 个字符' });
+      let attachments;
+      try {
+        attachments = assistantAttachments.resolveMany(body.attachmentIds || [], chatId);
+      } catch (error) {
+        return sendJson(response, 400, { error: error.message });
+      }
+      if (!text && !attachments.length) return sendJson(response, 400, { error: '请输入消息内容或添加附件' });
+      const skillIds = Array.isArray(body.skillIds) ? body.skillIds : [];
+      if (skillIds.length > 10 || skillIds.some((id) => typeof id !== 'string')) {
+        return sendJson(response, 400, { error: '会话 Skill 配置无效' });
+      }
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      if (projectId && !/^[A-Za-z0-9_-]{8,80}$/.test(projectId)) {
+        return sendJson(response, 400, { error: '会话项目配置无效' });
+      }
+      let project = null;
+      let memoryContext;
+      if (projectId) {
+        const configuredProject = automation.getAssistantProject(projectId);
+        if (!configuredProject) return sendJson(response, 400, { error: '所选项目不存在，请重新选择' });
+        try {
+          const directory = normalizeAssistantProjectDirectory(configuredProject.directory);
+          const repositories = (configuredProject.repositories || []).map((repository) => ({
+            ...repository,
+            path: normalizeAssistantProjectDirectory(repository.path),
+          }));
+          project = await assistantProjectStatus({ ...configuredProject, directory, repositories });
+          const scan = await scanAssistantProject(project);
+          const knowledge = automation.listAssistantDevelopmentKnowledge({ projectId: configuredProject.memoryProjectId || '' });
+          memoryContext = prepareDevelopmentContext(scan, knowledge, { query: text });
+          project.developmentContext = memoryContext.text;
+          automation.touchAssistantProject(project.id);
+        } catch (error) {
+          return sendJson(response, 400, { error: `项目不可用：${error.message}` });
+        }
+      }
+      const requestText = text || '请查看并分析本次附加的文件。';
+      const settings = automation.getSettings();
+      const configuredSkillIds = new Set((settings.customSkills || []).map((skill) => skill.id));
+      if (skillIds.some((id) => !configuredSkillIds.has(id))) {
+        return sendJson(response, 400, { error: '所选 Skill 不存在，请刷新配置后重试' });
+      }
+      const parsedMemory = attachments.length ? null : extractExplicitDevelopmentMemory(text, project);
+      if (parsedMemory) {
+        const knowledge = saveDevelopmentMemoryCandidate(automation, parsedMemory, project, { confirmedByUser: parsedMemory.scope === 'global' || Boolean(project?.memoryProjectId) });
+        const scopeName = knowledge.scope === 'global' ? '所有项目' : knowledge.scope === 'repository' ? '当前仓库' : `记忆项目“${project?.memoryProjectName || '当前关联项目'}”`;
+        const result = {
+          text: knowledge.status === 'active' ? `已记住，已保存到本网站的知识记忆并生效（${scopeName}）：\n\n${knowledge.content}`
+            : `当前代码项目尚未关联记忆项目，请在下方选择此条记忆的归属后确认：\n\n${knowledge.content}`,
+          ...configuredAgentMetadata(settings), knowledgeCandidate: knowledge, generatedFiles: [], project,
+        };
+        if (String(request.headers.accept || '').includes('text/event-stream')) {
+          response.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache, no-transform',
+            'x-accel-buffering': 'no',
+          });
+          response.end(`event: done\ndata: ${JSON.stringify(result)}\n\n`);
+          return;
+        }
+        return sendJson(response, 200, result);
+      }
+      memoryContext ||= prepareDevelopmentContext(null, automation.listAssistantDevelopmentKnowledge(), { query: text });
+      const standingMemory = memoryContext.standing;
+      const runtimeContext = {
+        mode: mode === 'central' ? 'central' : mode === 'worker' ? (connectionMode === 'direct' ? 'direct' : 'worker') : 'direct',
+        robotName: mode === 'central' ? settings.centralRobotName : '',
+        project,
+        developmentContext: project ? '' : memoryContext.text,
+      };
+      const taskId = `assistant-${chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const taskStartedAt = Date.now();
+      const taskController = new AbortController();
+      const activeTask = { chatId, controller: taskController, stopped: false };
+      assistantTasks.set(taskId, activeTask);
+      const abortTask = () => {
+        if (!response.writableEnded) taskController.abort();
+      };
+      request.once('aborted', abortTask);
+      response.once('close', abortTask);
+      const { agent, agentLabel, model } = configuredAgentMetadata(settings);
+      const streaming = String(request.headers.accept || '').includes('text/event-stream');
+      const sendEvent = (event, data) => {
+        if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      if (streaming) {
+        response.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+          'x-assistant-task-id': taskId,
+        });
+        response.flushHeaders?.();
+        messageHub.setExecutionStatus(taskId, 'running');
+        sendEvent('start', { taskId, agent, agentLabel, model, project, standingMemory });
+        const sentInteractions = new Set();
+        const outputFilter = createDevelopmentKnowledgeOutputFilter((value) => sendEvent('delta', { text: value }));
+        const publishInteractions = () => {
+          for (const interaction of automation.listAssistantInteractions({ taskId, status: 'pending' })) {
+            if (sentInteractions.has(interaction.id)) continue;
+            sentInteractions.add(interaction.id);
+            sendEvent('interaction', { interaction });
+          }
+        };
+        const interactionTimer = setInterval(publishInteractions, 250);
+        interactionTimer.unref?.();
+        try {
+          const rawResponseText = await executionEngine.assistantChat(requestText, chatId, runtimeContext, {
+            onOutput: (delta) => outputFilter.write(delta),
+            onProgress: (progress) => sendEvent('progress', { text: progress }),
+            attachments,
+            skillIds,
+            signal: taskController.signal,
+            taskId,
+          });
+          outputFilter.end();
+          const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
+          const responseText = proposal.text;
+          const knowledgeCandidate = saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
+          const generatedFiles = collectGeneratedOutputFiles(responseText, {
+            roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
+            sinceMs: taskStartedAt,
+            excludedPaths: attachments.map((attachment) => attachment.path),
+          }).flatMap((file) => {
+            try { return [assistantGeneratedFiles.register(chatId, file)]; } catch { return []; }
+          });
+          for (const document of collectGeneratedMarkdownDocuments(responseText, (id) => automation.getMarkdownDocument(id))) {
+            if (generatedFiles.length >= 12) break;
+            try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
+          }
+          sendEvent('done', {
+            text: responseText,
+            generatedFiles,
+            agent,
+            agentLabel,
+            model,
+            knowledgeCandidate, standingMemory,
+            project: project ? await assistantProjectStatus(project) : null,
+          });
+        } catch (error) {
+          outputFilter.end();
+          sendEvent('error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败') });
+        } finally {
+          clearInterval(interactionTimer);
+          automation.cancelAssistantInteractions({ taskId });
+          messageHub.setExecutionStatus(taskId, 'completed');
+          assistantTasks.delete(taskId);
+          response.end();
+        }
+        return;
+      }
+
+      messageHub.setExecutionStatus(taskId, 'running');
+      try {
+        const rawResponseText = await executionEngine.assistantChat(requestText, chatId, runtimeContext, {
+          attachments, skillIds, signal: taskController.signal,
+          taskId,
+        });
+        const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
+        const responseText = proposal.text;
+        const knowledgeCandidate = saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
+        const generatedFiles = collectGeneratedOutputFiles(responseText, {
+          roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
+          sinceMs: taskStartedAt,
+          excludedPaths: attachments.map((attachment) => attachment.path),
+        }).flatMap((file) => {
+          try { return [assistantGeneratedFiles.register(chatId, file)]; } catch { return []; }
+        });
+        for (const document of collectGeneratedMarkdownDocuments(responseText, (id) => automation.getMarkdownDocument(id))) {
+          if (generatedFiles.length >= 12) break;
+          try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
+        }
+        return sendJson(response, 200, {
+          text: responseText,
+          generatedFiles,
+          agent,
+          agentLabel,
+          model,
+          knowledgeCandidate, standingMemory,
+          project: project ? await assistantProjectStatus(project) : null,
+        });
+      } catch (error) {
+        return sendJson(response, activeTask.stopped ? 409 : 502, { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败') });
+      } finally {
+        automation.cancelAssistantInteractions({ taskId });
+        messageHub.setExecutionStatus(taskId, 'completed');
+        assistantTasks.delete(taskId);
+      }
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/assistant/reset') {
+      const body = await readJson(request);
+      const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+      if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
+      executionEngine.resetAssistantChat(chatId);
+      automation.cancelAssistantInteractions({ chatId });
+      assistantAttachments.removeChat(chatId);
+      assistantGeneratedFiles.removeChat(chatId);
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/preview') {
+      const body = await readJson(request);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) return sendJson(response, 400, { error: '请输入要测试的消息' });
+      return sendJson(response, 200, { preview: executionEngine.preview(text) });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/rules') {
+      const body = await readJson(request);
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const triggers = Array.isArray(body.triggers)
+        ? [...new Set(body.triggers.map((item) => String(item).trim()).filter(Boolean))]
+        : [];
+      const matchMode = body.matchMode === 'contains' ? 'contains' : 'exact';
+      if (!name || name.length > 80) return sendJson(response, 400, { error: '规则名称必填且不能超过 80 个字符' });
+      if (!triggers.length || triggers.length > 20 || triggers.some((item) => item.length > 120)) {
+        return sendJson(response, 400, { error: '请添加 1 到 20 个触发短语，每个短语不超过 120 个字符' });
+      }
+      let action;
+      if (body.action?.type === 'local' && body.action.capability === 'system.time') {
+        action = { type: 'local', capability: body.action.capability };
+      } else if (body.action?.type === 'command') {
+        if (typeof body.action.commandLine === 'string') {
+          const commandLine = body.action.commandLine.trim();
+          if (!commandLine || commandLine.length > 4096 || commandLine.includes('\0')) {
+            return sendJson(response, 400, { error: '请填写有效的命令行内容（最多 4096 个字符）' });
+          }
+          action = {
+            type: 'command',
+            commandLine,
+            runMode: body.action.runMode === 'background' ? 'background' : 'wait',
+          };
+        } else {
+          const command = typeof body.action.command === 'string' ? body.action.command.trim() : '';
+          const args = Array.isArray(body.action.args) ? body.action.args : [];
+          if (!command || command.length > 1024 || /[\r\n\0]/.test(command)) {
+            return sendJson(response, 400, { error: '请填写有效的单个可执行程序路径或命令名' });
+          }
+          if (args.length > 40 || args.some((argument) => typeof argument !== 'string' || argument.length > 2048 || argument.includes('\0'))) {
+            return sendJson(response, 400, { error: '参数最多 40 个，每个参数不能超过 2048 个字符' });
+          }
+          action = {
+            type: 'command', command, args,
+            runMode: body.action.runMode === 'background' ? 'background' : 'wait',
+          };
+        }
+      } else if (body.action?.type === 'reply') {
+        const text = typeof body.action.text === 'string' ? body.action.text.trim() : '';
+        if (!text || text.length > 4000 || text.includes('\0')) {
+          return sendJson(response, 400, { error: '固定回复文本必填且不能超过 4000 个字符' });
+        }
+        action = { type: 'reply', text };
+      } else if (body.action?.type === 'http') {
+        const previous = typeof body.id === 'string' ? automation.get('rules', body.id)?.action : null;
+        try { action = normalizeHttpAction(restoreHttpSecrets(body.action, previous)); }
+        catch (error) { return sendJson(response, 400, { error: error.message }); }
+      } else if (body.action?.type === 'workflow' && automation.get('workflows', body.action.workflowId)) {
+        action = { type: 'workflow', workflowId: body.action.workflowId };
+      } else {
+        return sendJson(response, 400, { error: '请选择有效的内置能力、自定义命令行、HTTP 请求、固定文本回复或工作流' });
+      }
+      const rule = automation.save('rules', {
+        id: typeof body.id === 'string' ? body.id : undefined,
+        name,
+        enabled: body.enabled !== false,
+        matchMode,
+        triggers,
+        action,
+      });
+      return sendJson(response, 200, {
+        rule: { ...rule, action: rule.action.type === 'http' ? { ...rule.action, ...sanitizeHttpSecrets({ headers: rule.action.headers, query: rule.action.query, body: rule.action.body }) } : rule.action },
+      });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/workflows') {
+      const body = await readJson(request);
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (!name || name.length > 80) return sendJson(response, 400, { error: '工作流名称必填且不能超过 80 个字符' });
+      if (!Array.isArray(body.steps) || body.steps.length < 1 || body.steps.length > 10) {
+        return sendJson(response, 400, { error: '工作流需要 1 到 10 个步骤' });
+      }
+      const steps = [];
+      for (const step of body.steps) {
+        if (step?.type === 'local' && step.capability === 'system.time') {
+          steps.push({ type: 'local', capability: step.capability });
+        } else if (step?.type === 'agent' && typeof step.prompt === 'string' && step.prompt.trim() && step.prompt.length <= 2000) {
+          steps.push({ type: 'agent', prompt: step.prompt.trim() });
+        } else if (step?.type === 'http') {
+          const previous = typeof body.id === 'string' ? automation.get('workflows', body.id)?.steps?.[steps.length] : null;
+          try { steps.push(normalizeHttpAction(restoreHttpSecrets(step, previous))); }
+          catch (error) { return sendJson(response, 400, { error: `HTTP 请求步骤无效：${error.message}` }); }
+        } else {
+          return sendJson(response, 400, { error: '工作流步骤无效；支持本地时间、HTTP 请求或智能体分析' });
+        }
+      }
+      const workflow = automation.save('workflows', {
+        id: typeof body.id === 'string' ? body.id : undefined,
+        name,
+        enabled: body.enabled !== false,
+        steps,
+      });
+      return sendJson(response, 200, { workflow: {
+        ...workflow,
+        steps: workflow.steps.map((step) => step.type === 'http' ? { ...step, ...sanitizeHttpSecrets({ headers: step.headers, query: step.query, body: step.body }) } : step),
+      } });
+    }
+
+    const automationDelete = url.pathname.match(/^\/api\/automation\/(rules|workflows)\/([\w-]+)$/);
+    if (request.method === 'DELETE' && automationDelete) {
+      const [, kind, id] = automationDelete;
+      return sendJson(response, 200, { ok: automation.delete(kind, id) });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/credentials') {
+      const body = await readJson(request);
+      const current = configStore.read();
+      const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
+      const clientSecret = typeof body.clientSecret === 'string' && body.clientSecret.trim()
+        ? body.clientSecret.trim()
+        : current.clientSecret;
+      if (!clientId || !clientSecret) {
+        return sendJson(response, 400, { error: 'Client ID 和 Client Secret 都必须填写' });
+      }
+      const directStaffId = typeof body.staffId === 'string' ? body.staffId.trim() : '';
+      const directAccessMode = body.directAccessMode === 'all'
+        ? 'all'
+        : body.directAccessMode === 'staff' || body.directAccessMode === undefined
+          ? 'staff'
+          : '';
+      if (!directAccessMode) return sendJson(response, 400, { error: '请选择消息响应范围' });
+      if (mode === 'worker' && directAccessMode === 'staff' && (!directStaffId || directStaffId.length > 128)) {
+        return sendJson(response, 400, { error: '指定工号模式必须填写一个有效工号（最多 128 个字符）' });
+      }
+      const saved = configStore.write({ clientId, clientSecret });
+      if (mode === 'worker') {
+        await workerClient?.stop();
+        workerClient = null;
+        connectionMode = 'direct';
+        activeWorkerConfig = workerConfigStore.write({
+          ...activeWorkerConfig,
+          directStaffId: directAccessMode === 'all' ? '' : directStaffId,
+          directAccessMode,
+          connectionMode,
+        });
+      }
+      listenerState = { connected: false, error: '' };
+      void stream.start(saved).catch((error) => {
+        listenerState = { connected: false, error: error.message };
+      });
+      return sendJson(response, 200, {
+        ok: true,
+        configured: true,
+        clientId: saved.clientId,
+        connecting: true,
+      });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/test-message') {
+      const body = await readJson(request);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text) return sendJson(response, 400, { error: '请输入测试消息' });
+      if (text.length > 2000) return sendJson(response, 400, { error: '测试消息不能超过 2000 个字符' });
+      const message = messageHub.receive({ text, source: 'web-test' });
+      return sendJson(response, 200, { ok: true, message });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/send-message') {
+      const body = await readJson(request);
+      const conversation = typeof body.conversation === 'string' ? body.conversation : '';
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const markdown = body.markdown === true;
+      if (!conversation) return sendJson(response, 400, { error: '请选择一个有效的钉钉会话' });
+      if (!text) return sendJson(response, 400, { error: '请输入要发送的消息' });
+      if (text.length > 2000) return sendJson(response, 400, { error: '消息不能超过 2000 个字符' });
+      const sessionWebhook = sessions.getWebhook(conversation);
+      if (!sessionWebhook) return sendJson(response, 410, { error: '会话发送地址已过期，请在目标会话里重新发送消息后再试' });
+      const session = sessions.list().find((item) => item.conversation === conversation);
+      const targetType = session?.conversationType === '1' ? '单聊' : '群聊';
+      try {
+        if (markdown) {
+          await responder.replyMarkdown(sessionWebhook, text, '网页发送');
+        } else {
+          await responder.reply(sessionWebhook, text);
+        }
+      } catch (error) {
+        return sendJson(response, 502, { error: error.message || '钉钉消息发送失败' });
+      }
+      const message = messageHub.receive({ text, source: 'web-outbound', sender: '网页发送', conversation });
+      message.result = `已发送到钉钉${targetType}（${session?.sender || '会话'}）。`;
+      return sendJson(response, 200, { ok: true, message });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/') {
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws://localhost:* ws://127.0.0.1:* ws://[::1]:*; img-src 'self' data: blob:",
+        'x-content-type-options': 'nosniff',
+      });
+      return fs.createReadStream(path.join(WEB_ROOT, 'index.html')).pipe(response);
+    }
+
+    if (request.method === 'GET' && VENDOR_ASSETS.has(url.pathname)) {
+      const assetPath = VENDOR_ASSETS.get(url.pathname);
+      response.writeHead(200, {
+        'content-type': assetPath.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8',
+        'cache-control': 'public, max-age=3600',
+        'x-content-type-options': 'nosniff',
+      });
+      return fs.createReadStream(assetPath).pipe(response);
+    }
+
+    if (request.method === 'GET' && url.pathname.startsWith('/')) {
+      const assetName = url.pathname.slice(1);
+      if (!['app.js', 'style.css', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'automation.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+        return sendJson(response, 404, { error: '未找到页面' });
+      }
+      response.writeHead(200, {
+        'content-type': assetName.endsWith('.js') ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      return fs.createReadStream(path.join(WEB_ROOT, assetName)).pipe(response);
+    }
+
+    return sendJson(response, 404, { error: '未找到接口' });
+  }
+
+  const server = http.createServer((request, response) => {
+    serve(request, response).catch((error) => {
+      if (!response.headersSent) {
+        sendJson(response, error.statusCode || 500, { error: error.message || '服务内部错误' });
+      } else {
+        response.destroy(error);
+      }
+    });
+  });
+  const terminal = attachTerminal(server, { passthroughPaths: mode === 'central' ? ['/worker'] : [] });
+  if (mode === 'central') workerBroker = new WorkerBroker({
+    server,
+    store: automation,
+    hub: messageHub,
+    responder,
+    aiCardTasks,
+    getRuntimeContext: () => ({ mode: 'central', robotName: automation.getSettings().centralRobotName }),
+  });
+
+  return {
+    server, store: configStore, stream, workerBroker, hub: messageHub, sessions, terminal, automation, mediaStore,
+    assistantAttachments, assistantGeneratedFiles, assistantTasks, mode, handleMessage: processMessage,
+    get workerClient() { return workerClient; },
+    get workerConfig() { return activeWorkerConfig; },
+    get connectionMode() { return connectionMode; },
+  };
+}
+
+module.exports = { createApp, validLocalRequest };

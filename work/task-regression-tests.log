@@ -1,0 +1,247 @@
+✔ DingTalk responder posts text to the validated session webhook (2.8331ms)
+✔ DingTalk responder posts Markdown with a title to render formatted execution results (0.6083ms)
+✔ DingTalk responder rejects untrusted endpoints before sending (0.879ms)
+✔ DingTalk responder accepts the official API host for a DingTalk session URL (0.4265ms)
+✔ DingTalk responder rejects credentials and non-standard ports in session URLs (0.4531ms)
+✔ DingTalk responder uploads a local image and sends a native group image message (26.0858ms)
+✔ DingTalk responder sends native one-to-one images to the original staff ID (1.2675ms)
+✔ DingTalk responder creates a group AI card and finalizes the same card (2.0921ms)
+✔ DingTalk responder uses template-card delivery for direct messages (0.9692ms)
+✔ DingTalk responder surfaces per-target card delivery failures (0.9827ms)
+✔ DingTalk AI card content stays within the streaming API byte limit (0.7497ms)
+✔ cancelled AI card tasks finalize as completed instead of failed (0.2401ms)
+✔ message processor records inbound messages without automatically replying (5.3015ms)
+✔ message processor shows a processing state instead of a disabled warning while execution is pending (0.9773ms)
+✔ message processor delivers the processing AI card before starting execution (2.119ms)
+✔ cancelling an active direct AI card aborts its execution signal (22.5383ms)
+✔ message processor finalizes the AI card when central dispatch cannot select an executor (0.7953ms)
+▶ direct reply status records the actual card or Markdown delivery result
+  ✔ card success (2.8489ms)
+  ✔ Markdown success (0.9196ms)
+  ✔ card fallback success (0.49ms)
+  ✔ both deliveries fail (0.8865ms)
+  ✔ Markdown failure (0.5476ms)
+  ✔ card reports access denied (0.6795ms)
+✔ direct reply status records the actual card or Markdown delivery result (7.4003ms)
+✔ central dispatched tasks retain their running status and cancellation registry until broker completion (1.1995ms)
+✔ SQLite execution store persists configuration and applies its schema version once (4087.1769ms)
+✔ SQLite session migration adds and persists DingTalk group names (1068.9243ms)
+✔ Playwright MCP is enabled by default on upgrade but a saved opt-out remains off (281.4264ms)
+✔ SQLite migration removes the old default confirmation wording but preserves custom instructions (405.1056ms)
+✔ SQLite migration upgrades the default prompt and adds the central robot name without replacing custom prompts (337.4432ms)
+✔ SQLite migration adds install guidance to the default prompt and preserves customized prompt text (347.4984ms)
+✔ rules match deterministically and require both global enablement and an allowed staff id (178.0923ms)
+✔ unmatched robot and assistant messages expose only enabled workflows to agent routing (170.0432ms)
+✔ assistant messages continue to honor deterministic local rules before agent fallback (155.8585ms)
+✔ quoted DingTalk text is provided as agent context without triggering local rules (161.523ms)
+✔ inbound image paths are explicitly passed to the configured agent (146.8583ms)
+✔ inbound media provides explicit local file access, transcription and download errors to the agent (146.6432ms)
+✔ model API mode passes its connection settings, system prompt, and attachments to the runner (146.6005ms)
+✔ central allow-all mode accepts any known staff ID but still rejects messages without one (168.9622ms)
+✔ workflow runs local actions in order and the router refuses ambiguous matches (396.4144ms)
+✔ custom command runs a shell command line while inbound text is not interpolated into it (543.5293ms)
+✔ background custom command returns after startup while the child keeps running (1004.923ms)
+✔ execution results use the Markdown reply method when enabled (351.9501ms)
+✔ execution results finalize an existing AI card instead of sending a duplicate Markdown reply (277.9713ms)
+✔ AI cards are finalized with an error state when execution exits before running (378.6246ms)
+✔ agent output streams an intermediate AI card frame before the final result (1018.8291ms)
+✖ agent-created local images are sent after the text reply without exposing local paths (392.9512ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '截图已保存：C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-execution-Gbws5s\\agent-screen.png'
+  - '截图已保存：'
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\execution-engine.test.js:574:10)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '截图已保存：C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-execution-Gbws5s\\agent-screen.png',
+    expected: '截图已保存：',
+    operator: 'strictEqual'
+  }
+
+✔ fixed text rule replies its configured text to the original DingTalk conversation (273.8422ms)
+✔ agent execution failures are returned to DingTalk when automatic replies are enabled (197.2517ms)
+✔ agent adapters build argument arrays without shell command interpolation (1.85ms)
+✔ TDDC model listing keeps user provider config while isolating Skill and database writes (57.3537ms)
+✔ TDDC execution keeps provider and MCP settings while isolating persistent runtime writes (26.2676ms)
+✖ Codex execution uses an isolated writable home while preserving login and model config (44.9345ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  438 !== 448
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\execution-engine.test.js:785:10)
+      at Test.runInAsyncScope (node:async_hooks:211:14)
+      at Test.run (node:internal/test_runner/test:934:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:633:18)
+      at Test.postRun (node:internal/test_runner/test:1045:19)
+      at Test.run (node:internal/test_runner/test:973:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 448,
+    operator: 'strictEqual'
+  }
+
+﹣ Codex runner starts with the application runtime home and skips the repository check (0.3676ms) # uses a Unix executable fixture
+﹣ OpenCode runner uses its own application runtime directory (0.2722ms) # uses a Unix executable fixture
+﹣ TDDC runner uses the application runtime directory instead of global OpenCode data (0.2592ms) # uses a Unix executable fixture
+✔ agent output parser streams answer deltas and tool progress from structured events (1.1733ms)
+✔ agent output parser hides protocol placeholders and reports failed TDDC tools without leaking JSON (0.4133ms)
+✔ agent process queue defaults to five concurrent tasks and queues the remainder (7.3422ms)
+✔ agent process queue removes a cancelled task before it starts (1.5425ms)
+✔ built-in MCP registry injects the same server definition into each supported CLI without global changes (6.5888ms)
+﹣ agent runner does not count diagnostic stderr against its answer-output limit (0.2165ms) # uses a Unix executable fixture
+﹣ cancelling an agent terminates its descendant process group (0.2583ms) # uses POSIX process groups
+✔ agent sessions continue per DingTalk sender and conversation, serializing follow-up messages (218.945ms)
+✔ missing local agent sessions are cleared and recreated once (207.06ms)
+✔ non-session agent failures are not retried (282.4666ms)
+✔ web assistant uses configured agent capabilities and keeps a resettable private conversation (310.8162ms)
+✔ group session policy shares or isolates members and expires sessions by inactivity (278.6559ms)
+✔ scoped session reset removes only selected group or user mappings (247.7918ms)
+✖ agent is instructed to inspect the configured knowledge directory without injecting file excerpts (208.081ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(receivedPrompt.includes(knowledgeDirectory))
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\execution-engine.test.js:1444:10)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '=='
+  }
+
+✔ extractText reads plain text and rich text messages (4.6306ms)
+✔ message hub records a message and notifies subscribers (6.4704ms)
+✔ extracts direct-message files, audio recognition and video without treating quoted media as input (2.2345ms)
+✔ persists received media metadata and error records without storing download credentials (3042.0673ms)
+✔ message hub expands a robot reply title using the matching local result (0.9462ms)
+✔ message hub persists the latest 1000 messages per service scope and supports clearing (8620.8937ms)
+✔ startup fixes stale reply indicators from persisted successful results and preserves unknown delivery failures (550.3188ms)
+✔ ordinary DingTalk tasks expose progress and can be stopped through HTTP without an AI card (3991.9349ms)
+✔ DingTalk stop bypasses execution and cancels only the sender tasks in the same conversation (2.2297ms)
+✔ cancelling a conversation waiter settles immediately while later work still waits for the active task (881.1479ms)
+✔ central stop reaches the worker and frees both task registries without an AI card (424.6634ms)
+✔ worker URL accepts HTTP service addresses and targets the worker websocket path (1.9774ms)
+✔ central dispatches by staff ID and replies to DingTalk through the original session (5066.4607ms)
+✔ central executes its own rule and replies when the matching worker is offline (198.1525ms)
+✖ central mode transfers worker-created images and sends them through the central robot (2402.877ms)
+  Error: condition was not reached
+      at waitFor (D:\Prj\AIProject\dingtalk-local-agent\test\worker.test.js:20:51)
+      at async TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\worker.test.js:305:3)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7)
+
+✔ central mode transfers received files, audio and video to worker-local paths and retains them across messages (1077.2682ms)
+✖ worker web configuration validates profile and persists it without requiring CLI flags (820.6244ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  438 !== 384
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\worker.test.js:398:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 384,
+    operator: 'strictEqual'
+  }
+
+✔ worker client can switch to direct DingTalk credentials and send to a recent conversation (574.0783ms)
+ℹ tests 88
+ℹ suites 0
+ℹ pass 78
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 5
+ℹ todo 0
+ℹ duration_ms 14993.2081
+
+✖ failing tests:
+
+test at test\execution-engine.test.js:553:1
+✖ agent-created local images are sent after the text reply without exposing local paths (392.9512ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '截图已保存：C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-execution-Gbws5s\\agent-screen.png'
+  - '截图已保存：'
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\execution-engine.test.js:574:10)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '截图已保存：C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-execution-Gbws5s\\agent-screen.png',
+    expected: '截图已保存：',
+    operator: 'strictEqual'
+  }
+
+test at test\execution-engine.test.js:754:1
+✖ Codex execution uses an isolated writable home while preserving login and model config (44.9345ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  438 !== 448
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\execution-engine.test.js:785:10)
+      at Test.runInAsyncScope (node:async_hooks:211:14)
+      at Test.run (node:internal/test_runner/test:934:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:633:18)
+      at Test.postRun (node:internal/test_runner/test:1045:19)
+      at Test.run (node:internal/test_runner/test:973:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 448,
+    operator: 'strictEqual'
+  }
+
+test at test\execution-engine.test.js:1402:1
+✖ agent is instructed to inspect the configured knowledge directory without injecting file excerpts (208.081ms)
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+  
+    assert.ok(receivedPrompt.includes(knowledgeDirectory))
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\execution-engine.test.js:1444:10)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '=='
+  }
+
+test at test\worker.test.js:249:1
+✖ central mode transfers worker-created images and sends them through the central robot (2402.877ms)
+  Error: condition was not reached
+      at waitFor (D:\Prj\AIProject\dingtalk-local-agent\test\worker.test.js:20:51)
+      at async TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\worker.test.js:305:3)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7)
+
+test at test\worker.test.js:369:1
+✖ worker web configuration validates profile and persists it without requiring CLI flags (820.6244ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  438 !== 384
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\worker.test.js:398:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 384,
+    operator: 'strictEqual'
+  }

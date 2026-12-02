@@ -1,0 +1,167 @@
+✔ local request validation rejects foreign hosts and origins (1.641ms)
+✖ message images are served only through a validated local media id (379.2453ms)
+  Error: EBUSY: resource busy or locked, unlink 'C:\Users\PC\AppData\Local\Temp\dingrobot-message-image-ie7B0c\execution.sqlite'
+      at unlinkSync (node:fs:1871:11)
+      at _unlinkSync (node:internal/fs/rimraf:215:14)
+      at rimrafSync (node:internal/fs/rimraf:196:7)
+      at node:internal/fs/rimraf:254:9
+      at Array.forEach (<anonymous>)
+      at _rmdirSync (node:internal/fs/rimraf:251:7)
+      at rimrafSync (node:internal/fs/rimraf:194:7)
+      at Object.rmSync (node:fs:1247:10)
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:21:20)
+      at TestHook.runInAsyncScope (node:async_hooks:211:14) {
+    errno: -4082,
+    code: 'EBUSY',
+    syscall: 'unlink',
+    path: 'C:\\Users\\PC\\AppData\\Local\\Temp\\dingrobot-message-image-ie7B0c\\execution.sqlite'
+  }
+
+✔ received files download safely while audio and video support playback byte ranges (329.3231ms)
+✔ central and client credential profiles read legacy settings once but save independently (36.4479ms)
+✖ HTTP app saves credentials without returning the secret and handles simulated messages (366.588ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  438 !== 384
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:275:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 384,
+    operator: 'strictEqual'
+  }
+
+✔ web assistant streaming tasks can be stopped only by their owning chat (285.4068ms)
+✔ web assistant API reuses configured agent sessions and resets the current chat (2723.9189ms)
+✔ model API settings preserve secrets without returning them and expose a connection test (775.8485ms)
+✖ central server status exposes its Client ID for the UI without returning the Client Secret (184.6239ms)
+  Error: EBUSY: resource busy or locked, unlink 'C:\Users\PC\AppData\Local\Temp\dingbot-central-status-jZsI4G\execution.sqlite'
+      at unlinkSync (node:fs:1871:11)
+      at _unlinkSync (node:internal/fs/rimraf:215:14)
+      at rimrafSync (node:internal/fs/rimraf:196:7)
+      at node:internal/fs/rimraf:254:9
+      at Array.forEach (<anonymous>)
+      at _rmdirSync (node:internal/fs/rimraf:251:7)
+      at rimrafSync (node:internal/fs/rimraf:194:7)
+      at Object.rmSync (node:fs:1247:10)
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:598:20)
+      at TestHook.runInAsyncScope (node:async_hooks:211:14) {
+    errno: -4082,
+    code: 'EBUSY',
+    syscall: 'unlink',
+    path: 'C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-central-status-jZsI4G\\execution.sqlite'
+  }
+
+✖ HTTP app sends a message to an active DingTalk conversation without exposing its webhook (214.92ms)
+  Error: EBUSY: resource busy or locked, unlink 'C:\Users\PC\AppData\Local\Temp\dingbot-agent-8ImxHL\execution.sqlite'
+      at unlinkSync (node:fs:1871:11)
+      at _unlinkSync (node:internal/fs/rimraf:215:14)
+      at rimrafSync (node:internal/fs/rimraf:196:7)
+      at node:internal/fs/rimraf:254:9
+      at Array.forEach (<anonymous>)
+      at _rmdirSync (node:internal/fs/rimraf:251:7)
+      at rimrafSync (node:internal/fs/rimraf:194:7)
+      at Object.rmSync (node:fs:1247:10)
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:626:20)
+      at TestHook.runInAsyncScope (node:async_hooks:211:14) {
+    errno: -4082,
+    code: 'EBUSY',
+    syscall: 'unlink',
+    path: 'C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-agent-8ImxHL\\execution.sqlite'
+  }
+
+✖ test\server.test.js (30003.5161ms)
+  'test timed out after 30000ms'
+
+ℹ tests 11
+ℹ suites 0
+ℹ pass 6
+ℹ fail 4
+ℹ cancelled 1
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 30014.9698
+
+✖ failing tests:
+
+test at test\server.test.js:19:1
+✖ message images are served only through a validated local media id (379.2453ms)
+  Error: EBUSY: resource busy or locked, unlink 'C:\Users\PC\AppData\Local\Temp\dingrobot-message-image-ie7B0c\execution.sqlite'
+      at unlinkSync (node:fs:1871:11)
+      at _unlinkSync (node:internal/fs/rimraf:215:14)
+      at rimrafSync (node:internal/fs/rimraf:196:7)
+      at node:internal/fs/rimraf:254:9
+      at Array.forEach (<anonymous>)
+      at _rmdirSync (node:internal/fs/rimraf:251:7)
+      at rimrafSync (node:internal/fs/rimraf:194:7)
+      at Object.rmSync (node:fs:1247:10)
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:21:20)
+      at TestHook.runInAsyncScope (node:async_hooks:211:14) {
+    errno: -4082,
+    code: 'EBUSY',
+    syscall: 'unlink',
+    path: 'C:\\Users\\PC\\AppData\\Local\\Temp\\dingrobot-message-image-ie7B0c\\execution.sqlite'
+  }
+
+test at test\server.test.js:101:1
+✖ HTTP app saves credentials without returning the secret and handles simulated messages (366.588ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  438 !== 384
+  
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:275:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+      at async Test.run (node:internal/test_runner/test:935:9)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 438,
+    expected: 384,
+    operator: 'strictEqual'
+  }
+
+test at test\server.test.js:596:1
+✖ central server status exposes its Client ID for the UI without returning the Client Secret (184.6239ms)
+  Error: EBUSY: resource busy or locked, unlink 'C:\Users\PC\AppData\Local\Temp\dingbot-central-status-jZsI4G\execution.sqlite'
+      at unlinkSync (node:fs:1871:11)
+      at _unlinkSync (node:internal/fs/rimraf:215:14)
+      at rimrafSync (node:internal/fs/rimraf:196:7)
+      at node:internal/fs/rimraf:254:9
+      at Array.forEach (<anonymous>)
+      at _rmdirSync (node:internal/fs/rimraf:251:7)
+      at rimrafSync (node:internal/fs/rimraf:194:7)
+      at Object.rmSync (node:fs:1247:10)
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:598:20)
+      at TestHook.runInAsyncScope (node:async_hooks:211:14) {
+    errno: -4082,
+    code: 'EBUSY',
+    syscall: 'unlink',
+    path: 'C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-central-status-jZsI4G\\execution.sqlite'
+  }
+
+test at test\server.test.js:624:1
+✖ HTTP app sends a message to an active DingTalk conversation without exposing its webhook (214.92ms)
+  Error: EBUSY: resource busy or locked, unlink 'C:\Users\PC\AppData\Local\Temp\dingbot-agent-8ImxHL\execution.sqlite'
+      at unlinkSync (node:fs:1871:11)
+      at _unlinkSync (node:internal/fs/rimraf:215:14)
+      at rimrafSync (node:internal/fs/rimraf:196:7)
+      at node:internal/fs/rimraf:254:9
+      at Array.forEach (<anonymous>)
+      at _rmdirSync (node:internal/fs/rimraf:251:7)
+      at rimrafSync (node:internal/fs/rimraf:194:7)
+      at Object.rmSync (node:fs:1247:10)
+      at TestContext.<anonymous> (D:\Prj\AIProject\dingtalk-local-agent\test\server.test.js:626:20)
+      at TestHook.runInAsyncScope (node:async_hooks:211:14) {
+    errno: -4082,
+    code: 'EBUSY',
+    syscall: 'unlink',
+    path: 'C:\\Users\\PC\\AppData\\Local\\Temp\\dingbot-agent-8ImxHL\\execution.sqlite'
+  }
+
+test at test\server.test.js:1:1
+✖ test\server.test.js (30003.5161ms)
+  'test timed out after 30000ms'

@@ -1,0 +1,876 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f7f8">
+    <title>钉钉本地机器人</title>
+    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/vendor/xterm.css">
+    <script src="/vendor/xterm.js" defer></script>
+    <script src="/vendor/addon-fit.js" defer></script>
+    <script src="/vendor/marked.js" defer></script>
+    <script src="/vendor/purify.js" defer></script>
+    <script src="/vendor/mermaid.js" defer></script>
+    <script src="/dialog.js" defer></script>
+    <script src="/terminal.js" defer></script>
+    <script src="/json.js" defer></script>
+    <script src="/markdown.js" defer></script>
+    <script src="/qr-code.js" defer></script>
+    <script src="/timestamp.js" defer></script>
+    <script src="/file-browser-operations.js" defer></script>
+    <script src="/file-browser.js" defer></script>
+    <script src="/automation.js" defer></script>
+    <script src="/network.js" defer></script>
+    <script src="/navigation.js" defer></script>
+    <script src="/smart-library.js" defer></script>
+    <script src="/development-knowledge.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar-particles" aria-hidden="true">
+          <span style="--x: 7%; --delay: -2s; --duration: 13s; --drift: 11px;"></span>
+          <span style="--x: 14%; --delay: -9s; --duration: 17s; --drift: -8px;"></span>
+          <span style="--x: 22%; --delay: -5s; --duration: 11s; --drift: 15px;"></span>
+          <span style="--x: 31%; --delay: -13s; --duration: 19s; --drift: -12px;"></span>
+          <span style="--x: 39%; --delay: -1s; --duration: 15s; --drift: 7px;"></span>
+          <span style="--x: 48%; --delay: -7s; --duration: 12s; --drift: -15px;"></span>
+          <span style="--x: 56%; --delay: -15s; --duration: 20s; --drift: 10px;"></span>
+          <span style="--x: 64%; --delay: -4s; --duration: 14s; --drift: -6px;"></span>
+          <span style="--x: 72%; --delay: -11s; --duration: 18s; --drift: 13px;"></span>
+          <span style="--x: 81%; --delay: -6s; --duration: 13s; --drift: -10px;"></span>
+          <span style="--x: 89%; --delay: -16s; --duration: 21s; --drift: 8px;"></span>
+          <span style="--x: 96%; --delay: -3s; --duration: 16s; --drift: -14px;"></span>
+        </div>
+        <span class="sidebar-progress-edge progress-top" aria-hidden="true"></span>
+        <span class="sidebar-progress-edge progress-right" aria-hidden="true"></span>
+        <span class="sidebar-progress-edge progress-bottom" aria-hidden="true"></span>
+        <span class="sidebar-progress-edge progress-left" aria-hidden="true"></span>
+        <div class="sidebar-header">
+          <a class="brand" href="/" aria-label="钉钉本地机器人首页">
+            <span class="brand-mark">D</span>
+            <span class="brand-copy">
+              <strong>Local Agent</strong>
+              <span class="brand-status-line">
+                <span class="brand-connection"><span class="brand-connection-dot" id="brand-connection-dot"></span><small id="brand-connection-label">机器人未连接</small></span>
+                <small id="brand-status-label" hidden></small>
+              </span>
+            </span>
+          </a>
+          <button class="sidebar-toggle" id="sidebar-toggle" type="button" title="收起侧边栏" aria-label="收起侧边栏" aria-expanded="true">‹</button>
+        </div>
+        <nav aria-label="主导航">
+          <div class="nav-group" id="dingtalk-nav-group">
+            <button class="nav-item nav-group-toggle" type="button" aria-expanded="true" aria-controls="dingtalk-submenu">
+              <span class="nav-icon">◉</span><span>智能助手</span><span class="nav-caret" aria-hidden="true">⌄</span>
+            </button>
+            <div class="nav-submenu" id="dingtalk-submenu">
+              <a class="nav-item nav-subitem active" href="#console" title="智能配置"><span class="nav-sub-icon">⚙</span>智能配置</a>
+              <div class="nav-subgroup">
+                <a class="nav-item nav-subitem" href="#assistant" title="在线助手"><span class="nav-sub-icon">✳</span>在线助手</a>
+                <div class="nav-submenu nav-nested-submenu">
+                  <a class="nav-item nav-subitem nav-nested-subitem" href="#development-knowledge" title="知识记忆"><span class="nav-sub-icon">⌕</span>知识记忆</a>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="nav-group" id="smart-toolbox-nav-group">
+            <button class="nav-item nav-group-toggle" type="button" aria-expanded="false" aria-controls="smart-toolbox-submenu">
+              <span class="nav-icon">▣</span><span>智能工具箱</span><span class="nav-caret" aria-hidden="true">⌄</span>
+            </button>
+            <div class="nav-submenu" id="smart-toolbox-submenu" hidden>
+              <a class="nav-item nav-subitem" href="#automation" title="本地控制"><span class="nav-sub-icon">⌘</span>本地控制</a>
+              <a class="nav-item nav-subitem" href="#navigation" title="网址导航"><span class="nav-sub-icon">⌖</span>网址导航</a>
+              <a class="nav-item nav-subitem" href="#favorites" title="用户收藏"><span class="nav-sub-icon">☆</span>用户收藏</a>
+              <a class="nav-item nav-subitem" href="#experiences" title="问题沉淀"><span class="nav-sub-icon">▤</span>问题沉淀</a>
+              <a class="nav-item nav-subitem" href="#network" title="网络请求" id="network-request-nav-item"><span class="nav-sub-icon">↗</span>网络请求</a>
+              <a class="nav-item nav-subitem" href="#markdown" title="MD文档"><span class="nav-sub-icon">M↓</span>MD文档</a>
+            </div>
+          </div>
+          <div class="nav-group" id="toolbox-nav-group">
+            <button class="nav-item nav-group-toggle" type="button" aria-expanded="false" aria-controls="toolbox-submenu">
+              <span class="nav-icon">▣</span><span>本地工具箱</span><span class="nav-caret" aria-hidden="true">⌄</span>
+            </button>
+            <div class="nav-submenu" id="toolbox-submenu" hidden>
+              <a class="nav-item nav-subitem" href="#terminal" title="本机终端"><span class="nav-sub-icon">&gt;_</span>本机终端</a>
+              <a class="nav-item nav-subitem" href="#json" title="JSON格式化"><span class="nav-sub-icon">{ }</span>JSON格式化</a>
+              <a class="nav-item nav-subitem" href="#qrcode" title="二维码生成"><span class="nav-sub-icon">▦</span>二维码生成</a>
+              <a class="nav-item nav-subitem" href="#timestamp" title="时间戳转换"><span class="nav-sub-icon">◷</span>时间戳转换</a>
+              <a class="nav-item nav-subitem" href="#file-browser" title="目录浏览"><span class="nav-sub-icon">▱</span>目录浏览</a>
+            </div>
+          </div>
+        </nav>
+        <section class="sidebar-update" id="sidebar-update" aria-label="软件更新">
+          <button class="sidebar-update-check" id="check-update-button" type="button" title="检查 npm 仓库更新" aria-label="检查更新">
+            <span class="sidebar-update-icon" aria-hidden="true">↻</span><span class="sidebar-update-label">检查更新</span>
+          </button>
+          <span class="sidebar-update-status" id="update-check-status" role="status" aria-live="polite">正在检查版本</span>
+          <button class="sidebar-update-copy" id="copy-update-command" type="button" title="复制 npm 升级命令" hidden>复制升级命令</button>
+        </section>
+      </aside>
+
+      <main class="main-content">
+        <div class="console-page" id="console-page">
+        <header class="topbar">
+          <div class="breadcrumb">钉钉机器人 <span>/</span> 智能配置</div>
+          <div class="local-badge"><span></span><span id="runtime-role-label">执行器服务</span></div>
+        </header>
+
+        <div class="page-wrap">
+          <section class="page-heading" id="overview">
+            <div>
+              <p class="eyebrow">DINGTALK ROBOT</p>
+              <h1>配置中心</h1>
+              <p class="subheading">分别管理机器人连接与智能体能力，两类配置互不混淆。</p>
+            </div>
+            <button class="icon-button" id="refresh-button" type="button" title="刷新状态" aria-label="刷新状态">↻</button>
+          </section>
+
+          <section class="status-grid" aria-label="服务状态">
+            <article class="status-panel">
+              <div class="panel-label">钉钉应用</div>
+              <div class="status-value"><span class="status-indicator idle" id="connection-indicator"></span><span id="connection-label">尚未配置</span></div>
+              <div class="status-detail" id="client-id-label">配置 Client ID 后启动连接</div>
+            </article>
+            <article class="status-panel">
+              <div class="panel-label">消息监听</div>
+              <div class="status-value" id="listen-status-value"><span class="status-indicator idle" id="listen-indicator"></span><span id="listen-label">等待配置</span></div>
+              <div class="status-detail" id="listen-detail">Stream 模式长连接</div>
+            </article>
+            <article class="status-panel">
+              <div class="panel-label">本次运行收到</div>
+              <div class="status-value count-value" id="message-count">0 <small>条消息</small></div>
+              <div class="status-detail">包括网页模拟消息和真实钉钉消息</div>
+            </article>
+          </section>
+
+          <nav class="config-area-nav" aria-label="配置区域快捷导航">
+            <a href="#robot-settings"><span class="config-area-nav-index">01</span><span><strong>机器人配置</strong><small>连接、凭证、消息测试与回复体验</small></span></a>
+            <a href="#agent-settings"><span class="config-area-nav-index">02</span><span><strong>智能体配置</strong><small>模型、MCP、行为约束与对话记忆</small></span></a>
+            <a href="#data-management"><span class="config-area-nav-index">03</span><span><strong>数据管理</strong><small>导出完整备份，或从备份文件还原</small></span></a>
+          </nav>
+
+          <section class="configuration-zone robot-config-zone" id="robot-settings" aria-labelledby="robot-settings-title">
+            <header class="configuration-zone-heading">
+              <span class="configuration-zone-index" aria-hidden="true">01</span>
+              <div><p>ROBOT CONNECTION</p><h2 id="robot-settings-title">机器人配置</h2><span>管理消息从哪里接收、由谁响应，以及如何向钉钉会话回复。</span></div>
+            </header>
+
+          <section class="content-section device-management-section" id="device-management" hidden>
+            <div class="section-heading">
+              <div><h2>本地执行设备</h2><p>按工号将钉钉消息派发给在线且启用的设备。</p></div>
+              <button class="secondary-button" id="refresh-devices" type="button">刷新设备</button>
+            </div>
+            <div class="device-list" id="device-list" aria-live="polite"></div>
+          </section>
+
+          <section class="connection-mode-section" id="connection-mode-section" hidden aria-label="客户端连接方式">
+            <div class="connection-mode-heading"><strong>连接方式</strong><span>选择此电脑如何接收钉钉消息</span></div>
+            <div class="connection-mode-control" role="group" aria-label="连接方式">
+              <button type="button" data-connection-mode="direct">机器人直连</button>
+              <button type="button" data-connection-mode="central">中央服务</button>
+            </div>
+            <div class="connection-mode-description">
+              <p><strong>机器人直连</strong>：使用自己申请的机器人，需要填写 Client ID 和 Client Secret，连接稳定，机器人也可拉入群聊提供个性化服务，推荐使用该方式。</p>
+              <p><strong>中央服务</strong>：使用统一配置的机器人提供转发服务，转发到目标使用者电脑上，无需填写自己的机器人凭证，连接地址需向管理员获取，稳定性不及机器人直连，推荐申请机器人使用直连方式。</p>
+            </div>
+          </section>
+
+          <section class="content-section config-panel config-panel-connection worker-config-section" id="worker-config" hidden>
+            <div class="section-heading">
+              <div><span class="config-kicker">消息连接</span><h2>中央服务连接</h2><p>接入统一配置的机器人；执行器通过中央服务接收派发给登记工号的任务。</p></div>
+            </div>
+            <form id="worker-config-form" class="worker-config-form">
+              <label class="field"><span>中央服务地址</span><input id="worker-central-url" type="url" placeholder="例如 http://192.168.1.20:3210" required></label>
+              <label class="field"><span>工号</span><input id="worker-staff-id" type="text" autocomplete="off" required></label>
+              <label class="field"><span>设备名称</span><input id="worker-name" type="text" autocomplete="off" required></label>
+              <div class="form-actions"><span class="form-message" id="worker-config-message" role="status"></span><button class="primary-button" id="save-worker-config" type="submit">保存并连接</button></div>
+            </form>
+          </section>
+
+          <section class="worker-status-section" id="worker-status" hidden>
+            <div class="worker-status-copy"><span class="status-indicator idle" id="worker-indicator"></span><div><strong id="worker-status-label">正在连接中央服务</strong><p id="worker-status-detail"></p></div></div>
+            <span class="local-badge">执行器模式</span>
+          </section>
+
+          <section class="content-section config-panel robot-config-panel" id="connection">
+            <div class="section-heading">
+              <div><span class="config-kicker">连接设置</span><h2>机器人接入</h2><p>填写钉钉企业内部应用的凭证以建立 Stream 连接。</p></div>
+            </div>
+            <form id="credentials-form" class="credentials-form">
+              <label class="field">
+                <span>Client ID</span>
+                <input id="client-id" name="clientId" type="text" autocomplete="off" placeholder="例如 dingxxxxxxxx" required>
+              </label>
+              <label class="field">
+                <span>Client Secret</span>
+                <input id="client-secret" name="clientSecret" type="password" autocomplete="new-password" placeholder="仅在修改凭证时重新输入">
+                <small id="secret-hint">凭证保存在本机用户目录中。</small>
+              </label>
+              <label class="field direct-staff-field" id="direct-access-field" hidden>
+                <span>消息响应范围</span>
+                <select id="direct-access-mode" name="directAccessMode">
+                  <option value="staff">仅响应指定工号</option>
+                  <option value="all">所有人都可响应</option>
+                </select>
+                <small>响应范围指本机可以响应并执行谁发来的消息。机器人要拉入群聊为大家提供服务时，选择“所有人都可响应”；仅自己使用时，填写自己的工号。</small>
+              </label>
+              <label class="field direct-staff-field" id="direct-staff-field" hidden>
+                <span>授权工号</span>
+                <input id="direct-staff-id" name="staffId" type="text" autocomplete="off" maxlength="128" placeholder="填写允许触发机器人的工号">
+                <small>仅处理该工号发送的消息。</small>
+              </label>
+              <div class="form-actions">
+                <span class="form-message" id="credential-message" role="status"></span>
+                <button class="primary-button" id="save-credentials" type="submit"><span>保存并连接</span><span aria-hidden="true">→</span></button>
+              </div>
+            </form>
+          </section>
+
+          <section class="content-section config-panel robot-config-panel test-section" id="test">
+            <div class="section-heading">
+              <div><span class="config-kicker">消息测试</span><h2>发送消息到钉钉会话</h2><p>选择最近收到消息的群聊或单聊，以机器人身份发送自定义内容。</p></div>
+            </div>
+            <form id="test-form" class="test-form">
+              <label class="field">
+                <span>目标会话</span>
+                <select id="conversation-select" name="conversation" required>
+                  <option value="">暂无有效会话</option>
+                </select>
+              </label>
+              <label class="field message-field">
+                <span>消息内容</span>
+                <textarea id="test-text" name="text" rows="3" maxlength="2000" placeholder="输入要发送到钉钉的内容" required></textarea>
+              </label>
+              <label class="check-field"><input id="test-markdown" name="markdown" type="checkbox"><span>按 Markdown 格式发送</span></label>
+              <div class="form-actions">
+                <span class="form-message" id="test-message" role="status"></span>
+                <div class="button-group">
+                  <button class="secondary-button" id="simulate-test" type="button">仅本地模拟</button>
+                  <button class="primary-button" id="send-test" type="submit"><span aria-hidden="true">➤</span>发送到钉钉</button>
+                </div>
+              </div>
+            </form>
+            <div class="notice"><span class="notice-icon">i</span><span>会话地址由钉钉在机器人收到消息时提供，并会过期。列表为空时，请先在目标群或单聊里给机器人发一条消息。网页发送的内容会显示为机器人消息。</span></div>
+          </section>
+
+          <section class="content-section config-panel robot-config-panel ai-card-config-section" id="ai-card-config">
+            <div class="section-heading">
+              <div><span class="config-kicker">消息体验</span><h2>AI 卡片回复</h2><p>收到问题后立即展示“正在处理中”，任务完成后在同一张卡片中更新结果。</p></div>
+              <label class="check-field ai-card-enable-field"><input id="ai-card-enabled" type="checkbox" form="ai-card-config-form"><span>启用 AI 卡片回复</span></label>
+            </div>
+            <form id="ai-card-config-form" class="ai-card-config-form">
+              <label class="field"><span>卡片模板 ID</span><input id="ai-card-template-id" type="text" maxlength="200" autocomplete="off" placeholder="填写钉钉卡片平台中的模板 ID"><small>需创建“消息卡片 / AI 卡片”模板，并为应用申请 Card.Instance.Write 与 Card.Streaming.Write 权限。</small></label>
+              <label class="field"><span>Markdown 内容变量名</span><input id="ai-card-content-key" type="text" maxlength="64" autocomplete="off" value="content" placeholder="content"><small>需与模板中开启流式更新的 Markdown 变量一致，通常为 content。</small></label>
+              <div class="ai-card-cancel-note"><strong>取消按钮（可选）</strong><span>在模板中添加“取消生成”按钮，事件设为回传请求，参数填写 <code>{&quot;action&quot;:&quot;cancel&quot;}</code>。直连会停止本机任务；中央模式会将取消指令转发到对应执行器。</span></div>
+              <div class="form-actions"><span class="form-message" id="ai-card-config-message" role="status"></span><button class="primary-button" type="submit">保存卡片设置</button></div>
+            </form>
+            <div class="notice"><span class="notice-icon">i</span><span>未启用、未配置或卡片接口调用失败时，会自动使用现有 Markdown 消息回复。中央服务连接模式下由中央服务器统一配置和投放卡片。</span></div>
+          </section>
+
+          </section>
+
+          <section class="configuration-zone agent-config-zone" id="agent-settings" aria-labelledby="agent-settings-title">
+            <header class="configuration-zone-heading">
+              <span class="configuration-zone-index" aria-hidden="true">02</span>
+              <div><p>AGENT CAPABILITIES</p><h2 id="agent-settings-title">智能体配置</h2><span>选择智能体或模型 API，并配置可调用能力、行为边界与会话记忆。</span></div>
+            </header>
+
+          <section class="content-section config-panel config-panel-agent agent-config-section" id="agent-config">
+            <div class="section-heading">
+              <div><span class="config-kicker">本机任务处理</span><h2>智能体接入与模型</h2><p>可使用本机已安装的智能体工具，也可直接连接自己的模型 API。</p></div>
+            </div>
+            <form id="agent-config-form" class="agent-config-form">
+              <div class="agent-config-group-heading" id="agent-access-title">
+                <span class="agent-config-group-index" aria-hidden="true">01</span>
+                <div><h3>接入方式配置</h3><p>选择本机智能体工具或模型 API，并设置对应的模型连接参数。</p></div>
+              </div>
+              <label class="field" id="central-robot-name-field" hidden><span>中央服务机器人名称</span><input id="central-robot-name" type="text" maxlength="120" autocomplete="off" placeholder="例如：超级中转助手"><small>中央服务调用智能体时会传入此名称，用于准确回答“你是谁”等问题。</small></label>
+              <section class="central-staff-access" id="central-allowed-staff-field" hidden aria-labelledby="central-staff-access-title">
+                <div class="agent-session-heading"><div><h3 id="central-staff-access-title">中央兜底权限</h3><p>优先派发给对应工号的在线执行器；无在线执行器时，按以下权限在中央服务器执行。</p></div></div>
+                <label class="field"><span>中央兜底允许工号</span><textarea id="allowed-staff-ids" rows="4" placeholder="每行一个工号"></textarea><small>仅当没有对应的在线执行器时，中央服务才会使用此名单执行中央规则或智能体。</small></label>
+                <label class="check-field"><input id="central-allow-all-staff" type="checkbox"><span>允许所有工号使用中央兜底</span></label>
+                <small>启用后名单不再限制工号，但消息仍必须包含发送人工号。</small>
+              </section>
+              <label class="field agent-mode-field"><span>接入方式</span><select id="agent-mode"><option value="local">本地智能体工具</option><option value="api">模型 API</option></select><small>本地工具具备文件、终端和 MCP 能力；模型 API 适合直接问答和附件分析。</small></label>
+              <label class="field agent-local-field"><span>智能体工具</span><select id="agent-select"></select><small id="agent-availability"></small></label>
+              <label class="field agent-local-field"><span>模型标识</span><select id="agent-model-select"></select><small id="agent-model-status" aria-live="polite"></small></label>
+              <label class="field model-custom-field agent-local-field" id="agent-model-custom-field" hidden><span>自定义模型标识</span><input id="agent-model-custom" type="text" maxlength="128" autocomplete="off" placeholder="输入当前智能体支持的模型 ID"></label>
+              <section class="agent-api-fields" id="agent-api-fields" hidden aria-labelledby="agent-api-title">
+                <div class="agent-session-heading"><div><h3 id="agent-api-title">模型 API 设置</h3><p>支持 OpenAI 兼容接口及 Anthropic Messages API，回答会以流式方式输出。</p></div></div>
+                <div class="agent-api-grid">
+                  <label class="field"><span>接口协议</span><select id="api-protocol"><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select></label>
+                  <label class="field"><span>模型标识</span><input id="api-model" type="text" maxlength="200" autocomplete="off" placeholder="例如 gpt-4.1-mini 或 claude-sonnet-4-5"></label>
+                  <label class="field agent-api-url-field"><span>API 地址</span><input id="api-base-url" type="url" maxlength="2048" autocomplete="off" placeholder="https://api.openai.com/v1"><small>填写 API Base URL；系统会自动补充 chat/completions 或 messages 路径。</small></label>
+                  <label class="field agent-api-key-field"><span>API Key</span><input id="api-key" type="password" maxlength="4096" autocomplete="new-password" placeholder="输入 API Key"><small id="api-key-status">Key 仅保存在当前运行端，不会在页面接口中回传明文。</small></label>
+                </div>
+                <div class="agent-api-actions"><span class="form-message" id="api-test-message" role="status"></span><button class="secondary-button" id="test-api-model" type="button">测试连接</button><button class="danger-button" id="clear-api-key" type="button">清除 Key</button></div>
+                <p class="agent-api-notice">模型 API 支持连续问答、流式输出、图片和文本附件分析，也可调用下方已启用的内置 MCP；所选模型接口必须兼容 Tool Calling。模型不能直接使用本机终端或读取任意本地目录。</p>
+              </section>
+              <p class="agent-config-help" id="agent-config-help">此配置用于无本地规则命中时的智能体兜底，以及工作流中的智能体步骤。OpenCode 和 TDDC 可从本机 CLI 读取模型列表。</p>
+              <section class="agent-config-block agent-knowledge-section" aria-labelledby="knowledge-base-title">
+                <div class="agent-config-group-heading"><span class="agent-config-group-index" aria-hidden="true">02</span><div><h3 id="knowledge-base-title">本地知识库</h3><p>说明每个目录的用途；智能体会按问题选择相关知识库进行检索。</p></div></div>
+                <div class="knowledge-base-list" id="knowledge-base-list"></div>
+                <button class="secondary-button knowledge-base-add" id="add-knowledge-base" type="button">＋ 添加知识库</button>
+                <small class="knowledge-base-note">最多添加 20 个目录。智能体会使用自身文件工具检索选中的相关目录，不会预先摘录文件内容；目录访问能力受所选 CLI 的权限设置限制。</small>
+              </section>
+              <details class="agent-advanced-settings" id="agent-advanced-settings">
+                <summary><span class="agent-advanced-icon" aria-hidden="true">⚙</span><span class="agent-advanced-copy"><strong>高级设置</strong><small>MCP、Skill、提示词约束与对话记忆</small></span><span class="agent-advanced-chevron" aria-hidden="true"></span></summary>
+                <div class="agent-advanced-settings-body">
+                  <section class="agent-config-block agent-builtin-mcps" id="agent-local-mcps" aria-labelledby="builtin-mcp-title">
+                    <div class="agent-config-group-heading"><span class="agent-config-group-index" aria-hidden="true">03</span><div><h3 id="builtin-mcp-title">内置 MCP 工具</h3><p>按需启用项目托管的 MCP；模型 API 需要支持 Tool Calling，不会改动其他工具的全局配置。</p></div></div>
+                    <div class="builtin-mcp-list" id="builtin-mcp-list"></div>
+                  </section>
+                  <section class="agent-config-block agent-extension-section" aria-labelledby="custom-skill-title">
+                    <div class="agent-config-group-heading"><span class="agent-config-group-index" aria-hidden="true">04</span><div><h3 id="custom-skill-title">Skill 库</h3><p>添加本机 Skill 后，可在在线助手的不同会话中分别选择使用。</p></div></div>
+                    <div class="agent-extension-list" id="custom-skill-list"></div>
+                    <button class="secondary-button agent-extension-add" id="add-custom-skill" type="button">＋ 添加 Skill</button>
+                  </section>
+                  <section class="agent-config-block agent-extension-section" aria-labelledby="custom-mcp-title">
+                    <div class="agent-config-group-heading"><span class="agent-config-group-index" aria-hidden="true">05</span><div><h3 id="custom-mcp-title">自定义 MCP</h3><p>支持本地 Stdio、远程 Streamable HTTP 和 SSE；启用后对钉钉机器人和所有在线助手会话生效。</p></div></div>
+                    <div class="agent-extension-list" id="custom-mcp-list"></div>
+                    <button class="secondary-button agent-extension-add" id="add-custom-mcp" type="button">＋ 添加 MCP</button>
+                  </section>
+                  <section class="agent-config-block agent-prompt-scopes" aria-labelledby="prompt-scopes-title">
+                    <div class="agent-config-group-heading"><span class="agent-config-group-index" aria-hidden="true">06</span><div><h3 id="prompt-scopes-title">提示词约束</h3><p>分别约束钉钉机器人和网页在线助手的行为边界。</p></div></div>
+                    <p>项目知识说明和基础安全要求会同时用于机器人与网页在线助手；以下两项只作用于各自入口。</p>
+                    <label class="field agent-instructions-field"><span>钉钉机器人专属约束</span><textarea id="bot-agent-instructions" rows="7" maxlength="5000" placeholder="只约束钉钉消息处理，例如机器人可执行范围、回复要求"></textarea><small>用于钉钉机器人收到消息后的智能体兜底和工作流智能体步骤。旧版行为约束已迁移到这里。</small></label>
+                    <label class="field agent-instructions-field"><span>在线助手专属约束</span><textarea id="assistant-agent-instructions" rows="5" maxlength="5000" placeholder="描述在线助手需要遵循的额外行为"></textarea><small>只用于“在线助手”页面的对话；留空时仍会遵循项目知识说明与基础安全要求，不受上方机器人专属约束影响。</small></label>
+                  </section>
+                  <section class="agent-config-block agent-session-settings" aria-labelledby="agent-session-title">
+                    <div class="agent-config-group-heading"><span class="agent-config-group-index" aria-hidden="true">07</span><div><h3 id="agent-session-title">对话记忆（Session）</h3><p>控制连续对话上下文的保留方式，并可按群聊或用户重置。</p></div></div>
+                    <div class="agent-session-grid">
+                      <label class="field"><span>记忆保留时间</span><select id="session-expiration-mode"><option value="never">不过期</option><option value="7d">7 天未使用后过期</option><option value="custom">自定义天数</option></select></label>
+                      <label class="field" id="session-custom-days-field" hidden><span>自定义天数</span><input id="session-custom-days" type="number" min="1" max="3650" step="1" value="30"></label>
+                      <label class="field agent-group-session-field"><span>群聊记忆方式</span><select id="group-session-mode"><option value="shared">所有人共享群聊上下文</option><option value="per-user">每个人分别记忆</option></select><small>只影响当前服务所在电脑上的智能体；单聊始终按用户隔离。</small></label>
+                    </div>
+                    <div class="session-reset-controls">
+                      <label class="field"><span>最近群聊</span><select id="reset-group-select"><option value="">没有可重置的群聊</option></select></label>
+                      <button class="secondary-button" id="reset-group-session" type="button">重置群聊记忆</button>
+                      <label class="field"><span>单个用户</span><select id="reset-user-select"><option value="">没有可重置的用户</option></select></label>
+                      <button class="secondary-button" id="reset-user-session" type="button">重置用户记忆</button>
+                      <small class="session-reset-note">重置只清除本项目保存的会话关联，不删除智能体工具中的历史记录。群聊共享模式下，需重置整个群聊。</small>
+                      <span class="form-message" id="session-reset-message" role="status"></span>
+                    </div>
+                  </section>
+                </div>
+              </details>
+              <div class="agent-config-actions" id="agent-config-actions" data-state="saved">
+                <div class="agent-save-status" aria-live="polite">
+                  <span class="agent-save-indicator" aria-hidden="true"></span>
+                  <span><strong id="agent-save-title">配置已保存</strong><small id="agent-save-detail">修改后可在此统一提交</small></span>
+                </div>
+                <span class="form-message" id="agent-config-message" role="status"></span>
+                <div class="button-group">
+                  <button class="secondary-button" id="discard-agent-config" type="button" disabled>放弃修改</button>
+                  <button class="primary-button" id="save-agent-config" type="submit" disabled>保存配置</button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          </section>
+
+          <section class="configuration-zone data-config-zone" id="data-management" aria-labelledby="data-management-title">
+            <header class="configuration-zone-heading">
+              <span class="configuration-zone-index" aria-hidden="true">03</span>
+              <div><p>DATA MANAGEMENT</p><h2 id="data-management-title">数据管理</h2><span>本网站相关数据均存储在当前电脑，可在本地备份或还原网站配置、会话记录、文档、收藏及受管附件。</span></div>
+            </header>
+            <section class="content-section data-management-section">
+              <div class="data-management-copy">
+                <h3>完整数据备份</h3>
+                <p>所有相关数据和备份均保存在本地，不会上传到云端。备份文件包含机器人凭证和模型 API Key 等敏感配置，请妥善保管。</p>
+              </div>
+              <div class="data-management-actions">
+                <button class="secondary-button" id="export-data-backup" type="button"><span aria-hidden="true">↓</span>导出备份</button>
+                <button class="primary-button" id="import-data-backup" type="button"><span aria-hidden="true">↑</span>导入还原</button>
+                <input id="data-backup-file" type="file" accept=".json,.dingbackup.json,application/json" hidden>
+              </div>
+              <div class="data-management-protection"><strong>还原保护</strong><span>导入会覆盖当前本地数据，开始前可选择是否先备份；若还原失败，系统仍会恢复到导入前状态。</span></div>
+              <span class="form-message data-backup-message" id="data-backup-message" role="status" aria-live="polite"></span>
+            </section>
+          </section>
+
+          <section class="content-section activity-section">
+            <div class="section-heading activity-heading">
+              <div><h2>最近消息</h2><p>本机数据库保留最近 1000 条；清除记录不会中断正在执行的任务。</p></div>
+              <div class="activity-actions"><span class="live-label"><span></span>实时更新</span><button class="secondary-button" id="clear-messages" type="button">清空消息</button></div>
+            </div>
+            <div class="message-list" id="message-list" aria-live="polite">
+              <div class="empty-state"><span class="empty-icon">↘</span><span>还没有收到消息</span></div>
+            </div>
+          </section>
+
+          <footer class="page-footer">DingTalk Local Agent <span>·</span> Stream Mode</footer>
+        </div>
+        </div>
+        <section class="automation-page" id="automation-page" aria-label="本地控制">
+          <header class="automation-topbar"><div class="breadcrumb">钉钉机器人 <span>/</span> 本地控制</div></header>
+          <div class="automation-workspace">
+            <div class="automation-heading"><div><p class="eyebrow">LOCAL AUTOMATION</p><h1>本地控制</h1><p class="subheading" id="automation-page-description">配置用于处理钉钉机器人收到的消息：规则命中后执行本地动作，工作流由本机按步骤调度。</p></div></div>
+            <nav class="automation-tabs" role="tablist" aria-label="自动化配置">
+              <button class="automation-tab active" id="automation-tab-rules" type="button" role="tab" aria-selected="true" data-automation-tab="rules">本地规则 <span id="rule-count">0</span></button>
+              <button class="automation-tab" id="automation-tab-workflows" type="button" role="tab" aria-selected="false" data-automation-tab="workflows">工作流 <span id="workflow-count">0</span></button>
+              <button class="automation-tab" id="automation-tab-preview" type="button" role="tab" aria-selected="false" data-automation-tab="preview">匹配测试</button>
+            </nav>
+
+            <section class="automation-panel active" id="automation-panel-rules" role="tabpanel" aria-labelledby="automation-tab-rules" data-automation-panel="rules">
+              <div class="list-toolbar"><div><h2>本地规则</h2><p>精确匹配适合固定口令；包含匹配适合带上下文的消息。</p></div><button class="primary-button" id="new-rule" type="button">＋ 新建规则</button></div>
+              <div class="list-controls"><label class="search-field"><span class="visually-hidden">搜索规则</span><input id="rule-search" type="search" placeholder="搜索名称或触发短语"></label><label class="filter-field"><span class="visually-hidden">规则状态筛选</span><select id="rule-filter"><option value="all">全部状态</option><option value="enabled">仅启用</option><option value="disabled">仅停用</option></select></label><span class="list-summary" id="rule-summary"></span></div>
+              <div class="automation-list" id="rules-list"></div>
+            </section>
+
+            <section class="automation-panel" id="automation-panel-workflows" role="tabpanel" aria-labelledby="automation-tab-workflows" data-automation-panel="workflows" hidden>
+              <div class="list-toolbar"><div><h2>工作流</h2><p>由本机按步骤调度，可组合本地能力、HTTP 请求与智能体。</p></div><button class="primary-button" id="new-workflow" type="button">＋ 新建工作流</button></div>
+              <div class="list-controls"><label class="search-field"><span class="visually-hidden">搜索工作流</span><input id="workflow-search" type="search" placeholder="搜索工作流名称或步骤"></label><label class="filter-field"><span class="visually-hidden">工作流状态筛选</span><select id="workflow-filter"><option value="all">全部状态</option><option value="enabled">仅启用</option><option value="disabled">仅停用</option></select></label><span class="list-summary" id="workflow-summary"></span></div>
+              <div class="automation-list" id="workflows-list"></div>
+            </section>
+
+            <section class="automation-panel" id="automation-panel-preview" role="tabpanel" aria-labelledby="automation-tab-preview" data-automation-panel="preview" hidden>
+              <div class="list-toolbar"><div><h2>匹配测试</h2><p>只预览路由，不会执行本地指令或调用智能体。</p></div></div>
+              <form id="preview-form" class="preview-form"><label class="field"><span>测试消息</span><input id="preview-text" type="text" placeholder="输入一条示例消息" required></label><button class="secondary-button" type="submit">预览路由</button><output id="preview-result" class="preview-result"></output></form>
+            </section>
+          </div>
+          <dialog class="automation-dialog" id="rule-dialog" aria-labelledby="rule-dialog-title">
+            <form id="rule-form" class="automation-form dialog-form">
+              <div class="dialog-heading"><div><h2 id="rule-dialog-title">新建规则</h2><p>设置触发短语和命中后的执行目标。</p></div><button class="dialog-close" type="button" data-close-dialog="rule-dialog" aria-label="关闭">×</button></div>
+              <input id="rule-id" type="hidden">
+              <label class="field"><span>规则名称</span><input id="rule-name" maxlength="80" required placeholder="例如：查询本机时间"></label>
+              <label class="field"><span>触发短语</span><textarea id="rule-triggers" rows="3" required placeholder="现在几点&#10;查询本机时间"></textarea><small>每行一个短语，最多 20 个。</small></label>
+              <div class="form-row"><label class="field"><span>匹配方式</span><select id="rule-match-mode"><option value="exact">精确匹配</option><option value="contains">消息包含短语</option></select></label><label class="field"><span>执行目标</span><select id="rule-action-type"><option value="command">自定义命令行</option><option value="reply">回复固定文本</option><option value="workflow">工作流</option><option value="http">调用HTTP接口</option><option value="local">内置本地能力</option></select></label></div>
+              <label class="field" id="rule-local-field"><span>内置本地能力</span><select id="rule-capability"><option value="system.time">查询本机时间</option></select></label>
+              <div class="http-action-fields" id="rule-http-fields" hidden></div>
+              <label class="field" id="rule-reply-field" hidden><span>回复文本</span><textarea id="rule-reply-text" rows="5" maxlength="4000" placeholder="输入命中规则后发送给用户的固定文本"></textarea><small>命中规则后将把这段文本回复到原钉钉会话。</small></label>
+              <div class="custom-command-fields" id="rule-command-fields" hidden><label class="field"><span>命令行命令</span><textarea id="rule-command-line" rows="4" maxlength="4096" placeholder="例如：git status --short&#10;或：scrcpy"></textarea><small>支持当前系统命令行的管道和组合语法。</small></label><label class="field"><span>运行方式</span><select id="rule-command-run-mode"><option value="wait">等待命令执行完成</option><option value="background">后台启动后立即回复</option></select><small>投屏、开发服务器等持续运行的程序请选择“后台启动”，程序不会在 30 秒后被关闭。</small></label><div class="command-warning">命令会以运行服务的当前用户权限执行。请只配置可信命令，并确认机器人配置中的授权工号正确。</div></div>
+              <label class="field" id="rule-workflow-field" hidden><span>工作流</span><select id="rule-workflow"></select></label>
+              <div class="dialog-actions"><span class="form-message" id="rule-message" role="status"></span><button class="secondary-button" type="button" data-close-dialog="rule-dialog">取消</button><button class="primary-button" type="submit">保存规则</button></div>
+            </form>
+          </dialog>
+          <dialog class="automation-dialog workflow-dialog" id="workflow-dialog" aria-labelledby="workflow-dialog-title">
+            <form id="workflow-form" class="automation-form dialog-form">
+              <div class="dialog-heading"><div><h2 id="workflow-dialog-title">新建工作流</h2><p>按顺序添加本地能力、HTTP 请求或智能体步骤。</p></div><button class="dialog-close" type="button" data-close-dialog="workflow-dialog" aria-label="关闭">×</button></div>
+              <input id="workflow-id" type="hidden">
+              <label class="field"><span>工作流名称</span><input id="workflow-name" maxlength="80" required placeholder="例如：检查并分析项目状态"></label>
+              <div class="workflow-step-heading"><span>执行步骤</span><button class="secondary-button" id="add-workflow-step" type="button">＋ 添加步骤</button></div>
+              <div class="workflow-steps" id="workflow-steps"></div>
+              <div class="dialog-actions"><span class="form-message" id="workflow-message" role="status"></span><button class="secondary-button" type="button" data-close-dialog="workflow-dialog">取消</button><button class="primary-button" type="submit">保存工作流</button></div>
+            </form>
+          </dialog>
+        </section>
+        <section class="assistant-page" id="assistant-page" aria-label="在线助手">
+          <header class="assistant-page-header">
+            <div class="assistant-heading"><h1>在线助手</h1><span class="assistant-agent-label" id="assistant-agent-label">读取智能体配置中…</span></div>
+          </header>
+          <div class="assistant-workspace">
+            <aside class="assistant-conversation-panel" aria-label="在线助手会话">
+              <div class="assistant-conversation-toolbar">
+                <button class="assistant-new-chat-button" id="assistant-new-chat" type="button"><span aria-hidden="true">＋</span><span class="assistant-new-chat-label">新建对话</span></button>
+                <button class="assistant-conversation-collapse" id="assistant-conversation-collapse" type="button" title="收起会话列表" aria-label="收起会话列表" aria-expanded="true">‹</button>
+              </div>
+              <div class="assistant-conversation-heading"><strong>项目与会话</strong><button id="assistant-project-add" type="button" title="新建项目" aria-label="新建项目">＋</button></div>
+              <div class="assistant-conversation-list" id="assistant-conversation-list" role="list"></div>
+            </aside>
+            <div class="assistant-chat-pane">
+              <div class="assistant-messages" id="assistant-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+              <form class="assistant-composer" id="assistant-form">
+                <div class="assistant-project-context">
+                  <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">不在项目中工作</option></select></label>
+                  <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
+                </div>
+                <label class="visually-hidden" for="assistant-input">发送给在线助手的消息</label>
+                <textarea id="assistant-input" rows="3" maxlength="8000" placeholder="发消息给在线助手，可粘贴图片或添加文件…"></textarea>
+                <div class="assistant-pending-attachments" id="assistant-pending-attachments" hidden></div>
+                <input id="assistant-file-input" type="file" multiple hidden>
+                <div class="assistant-composer-footer">
+                  <div class="assistant-composer-tools">
+                    <button class="assistant-attach-button" id="assistant-attach" type="button" title="添加图片或文件"><span aria-hidden="true">＋</span>附件</button>
+                    <button class="assistant-skill-button" id="assistant-skill-toggle" type="button" title="选择当前会话使用的 Skill"><span aria-hidden="true">◇</span><span id="assistant-skill-label">Skill</span></button>
+                    <span class="assistant-status" id="assistant-status" role="status" aria-live="polite"></span>
+                  </div>
+                  <button class="assistant-stop-button" id="assistant-stop" type="button" hidden><span aria-hidden="true">■</span><span>终止</span></button>
+                  <button class="primary-button" id="assistant-send" type="submit"><span aria-hidden="true">➤</span>发送</button>
+                </div>
+                <div class="assistant-skill-panel" id="assistant-skill-panel" hidden>
+                  <div class="assistant-skill-panel-heading"><strong>当前会话 Skill</strong><button type="button" id="assistant-skill-close" aria-label="关闭 Skill 选择">×</button></div>
+                  <div class="assistant-skill-options" id="assistant-skill-options"></div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+        <section class="development-knowledge-page" id="development-knowledge-page" aria-label="知识记忆">
+          <header class="knowledge-page-header development-knowledge-header">
+            <div class="knowledge-title-wrap"><span class="page-eyebrow">KNOWLEDGE MEMORY</span><h1>知识记忆</h1><p>独立管理全局偏好与项目经验，可供多个在线助手项目关联复用。</p></div>
+          </header>
+          <div class="development-knowledge-workspace">
+            <div class="development-knowledge-toolbar">
+              <label><span>记忆项目</span><select id="development-knowledge-project"><option value="">全局</option></select></label>
+              <button class="secondary-button" id="development-knowledge-project-add" type="button">＋ 记忆项目</button>
+              <button class="secondary-button" id="development-knowledge-project-edit" type="button" disabled>项目设置</button>
+              <button class="secondary-button" id="development-knowledge-refresh" type="button" title="重新扫描项目文件">↻ 扫描项目</button>
+              <button class="primary-button" id="development-knowledge-add" type="button" disabled>＋ 添加知识</button>
+            </div>
+            <p class="development-memory-project-info" id="development-memory-project-info"></p>
+            <div class="development-knowledge-repositories" id="development-knowledge-repositories"></div>
+            <div class="development-knowledge-list-heading development-knowledge-pending-heading"><strong>待确认</strong><span id="development-knowledge-pending-count">0</span></div>
+            <div class="development-knowledge-list development-knowledge-pending-list" id="development-knowledge-pending-list"></div>
+            <div class="development-knowledge-list-heading"><strong>已确认记忆</strong><label><span class="visually-hidden">搜索知识记忆</span><input id="development-knowledge-search" type="search" placeholder="搜索项目约定和经验"></label></div>
+            <p class="development-standing-summary" id="development-standing-summary" role="status"></p>
+            <div class="development-knowledge-batch">
+              <label class="development-knowledge-select-all"><input type="checkbox" id="development-knowledge-select-all">全选当前结果</label>
+              <span id="development-knowledge-selected">已选 0 条</span>
+              <select id="development-knowledge-usage-filter" aria-label="筛选记忆使用方式"><option value="">全部使用方式</option><option value="always">常驻规范</option><option value="retrieval">按需经验</option></select>
+              <button class="secondary-button" id="development-knowledge-pin" type="button" disabled>设为常驻规范</button>
+              <button class="secondary-button" id="development-knowledge-unpin" type="button" disabled>设为按需经验</button>
+            </div>
+            <p class="development-memory-project-info">常驻规范在项目会话或识别为开发的问题中固定携带，不占按需经验的 6 条名额；按需经验按当前问题检索。规范按范围归组、去重，独立预算 6000 字符，超出时明确提示。</p>
+            <div class="development-knowledge-list" id="development-knowledge-list"></div>
+            <p class="development-knowledge-notice" id="development-knowledge-notice" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+        <section class="terminal-page" id="terminal-page" aria-label="本机终端">
+          <div class="terminal-page-header">
+            <div class="terminal-tabs" id="terminal-tabs" role="tablist" aria-label="终端会话"></div>
+            <div class="terminal-page-actions">
+              <span class="terminal-status" id="terminal-status" role="status"><span class="status-indicator idle"></span>未启动</span>
+              <button class="icon-button terminal-icon-button" id="terminal-clear" type="button" title="清空终端" aria-label="清空终端">⌫</button>
+              <button class="secondary-button terminal-new-button" id="terminal-new" type="button" title="新建终端">＋ 新建终端</button>
+            </div>
+          </div>
+          <div class="terminal-frame" id="terminal-frame"></div>
+        </section>
+        <section class="json-page" id="json-page" aria-label="JSON格式化">
+          <div class="json-workspace">
+            <div class="json-window-bar">
+              <div class="json-tabs" id="json-tabs" role="tablist" aria-label="JSON格式化窗口"></div>
+              <button class="secondary-button json-new-button" id="json-new" type="button" title="新建 JSON 窗口">＋ 新建窗口</button>
+            </div>
+            <div class="json-pane">
+              <div class="json-pane-heading">
+                <div class="json-actions">
+                  <button class="primary-button" id="json-format" type="button">格式化</button>
+                  <button class="secondary-button" id="json-compact" type="button">压缩</button>
+                </div>
+                <div class="json-pane-label"><strong>JSON</strong><span class="json-status" id="json-status" role="status" aria-live="polite"></span></div>
+              </div>
+              <textarea id="json-input" aria-label="JSON 内容" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="粘贴或输入 JSON；格式化和压缩会直接处理当前内容"></textarea>
+            </div>
+          </div>
+        </section>
+        <section class="markdown-page" id="markdown-page" aria-label="MD文档">
+          <div class="markdown-workspace">
+            <div class="markdown-layout">
+              <aside class="markdown-library" aria-label="已保存 Markdown">
+                <div class="markdown-library-heading">
+                  <div><small>DOCUMENTS</small><div><strong>MD文档</strong><span id="markdown-document-count">0</span></div></div>
+                </div>
+                <div class="markdown-library-controls">
+                  <label class="markdown-category-filter"><span class="visually-hidden">文档分类</span><select id="markdown-category-filter"><option value="">全部文档 (0)</option></select></label>
+                  <button class="markdown-manage-categories" id="markdown-manage-categories" type="button" title="管理文档分类"><span aria-hidden="true">⚙</span><span>分类</span></button>
+                </div>
+                <label class="markdown-document-search"><span class="visually-hidden">搜索文档</span><span aria-hidden="true">⌕</span><input id="markdown-document-search" type="search" placeholder="搜索文档" autocomplete="off"></label>
+                <button class="markdown-new-document" id="markdown-new" type="button"><span aria-hidden="true">＋</span><span>新建文档</span></button>
+                <div class="markdown-document-list" id="markdown-document-list"><div class="markdown-list-empty">暂无已保存文档</div></div>
+              </aside>
+              <section class="markdown-editor-workspace" aria-label="Markdown 编辑器">
+                <header class="markdown-content-toolbar">
+                  <div class="markdown-view-switch" role="group" aria-label="显示方式">
+                    <button type="button" data-markdown-view="both" aria-pressed="true">双栏</button>
+                    <button type="button" data-markdown-view="editor" aria-pressed="false">编辑</button>
+                    <button type="button" data-markdown-view="preview" aria-pressed="false">预览</button>
+                  </div>
+                  <div class="markdown-document-identity"><input id="markdown-title" type="text" maxlength="120" autocomplete="off" placeholder="未命名文档" aria-label="文档标题"></div>
+                  <span class="markdown-status" id="markdown-status" role="status" aria-live="polite"></span>
+                </header>
+                <div class="markdown-editors" data-view="both">
+                  <label class="markdown-pane markdown-editor-pane">
+                    <span class="visually-hidden">Markdown 编辑</span>
+                    <textarea id="markdown-input" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="# 标题&#10;&#10;在这里输入 Markdown 内容，文档会自动保存"></textarea>
+                  </label>
+                  <article class="markdown-pane markdown-preview-pane" aria-label="Markdown 预览">
+                    <div class="markdown-preview" id="markdown-preview" aria-live="polite"></div>
+                  </article>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section class="qr-page" id="qrcode-page" aria-label="二维码生成">
+          <header class="tool-page-header">
+            <div><h1>二维码生成</h1><p>为文本、网址等内容生成二维码，可同时创建多个二维码。</p></div>
+            <button class="primary-button" id="qr-add" type="button">＋ 新增二维码</button>
+          </header>
+          <div class="qr-workspace">
+            <div class="qr-list" id="qr-list"></div>
+          </div>
+        </section>
+        <section class="timestamp-page" id="timestamp-page" aria-label="时间戳转换">
+          <header class="tool-page-header">
+            <div><h1>时间戳转换</h1><p>查看当前时间，在日期时间、秒级时间戳和毫秒级时间戳之间转换。</p></div>
+            <span class="timestamp-zone" id="timestamp-zone"></span>
+          </header>
+          <div class="timestamp-workspace">
+            <section class="timestamp-panel timestamp-current-panel">
+              <div class="timestamp-panel-heading"><div><h2>当前时间</h2><p>每秒自动更新</p></div><span class="timestamp-live-dot" aria-hidden="true"></span></div>
+              <div class="timestamp-current-date" id="timestamp-current-date">--</div>
+              <div class="timestamp-value-row"><span>秒级时间戳</span><code id="timestamp-current-seconds">--</code><button class="secondary-button timestamp-copy" type="button" data-copy-target="timestamp-current-seconds">复制</button></div>
+              <div class="timestamp-value-row"><span>毫秒时间戳</span><code id="timestamp-current-milliseconds">--</code><button class="secondary-button timestamp-copy" type="button" data-copy-target="timestamp-current-milliseconds">复制</button></div>
+            </section>
+            <section class="timestamp-panel">
+              <div class="timestamp-panel-heading"><div><h2>日期时间转时间戳</h2><p>按当前电脑所在时区转换</p></div></div>
+              <label class="timestamp-field"><span>指定日期时间</span><input id="timestamp-date-input" type="datetime-local" step="1"></label>
+              <button class="primary-button timestamp-convert-button" id="timestamp-date-convert" type="button">转换</button>
+              <div class="timestamp-value-row"><span>秒级时间戳</span><code id="timestamp-date-seconds">--</code><button class="secondary-button timestamp-copy" type="button" data-copy-target="timestamp-date-seconds">复制</button></div>
+              <div class="timestamp-value-row"><span>毫秒时间戳</span><code id="timestamp-date-milliseconds">--</code><button class="secondary-button timestamp-copy" type="button" data-copy-target="timestamp-date-milliseconds">复制</button></div>
+            </section>
+            <section class="timestamp-panel">
+              <div class="timestamp-panel-heading"><div><h2>时间戳转日期时间</h2><p>自动识别秒或毫秒，也可手动指定</p></div></div>
+              <div class="timestamp-input-row">
+                <label class="timestamp-field"><span>时间戳</span><input id="timestamp-value-input" type="text" inputmode="numeric" placeholder="例如 1795449600"></label>
+                <label class="timestamp-field timestamp-unit-field"><span>单位</span><select id="timestamp-unit"><option value="auto">自动识别</option><option value="seconds">秒</option><option value="milliseconds">毫秒</option></select></label>
+              </div>
+              <button class="primary-button timestamp-convert-button" id="timestamp-value-convert" type="button">转换</button>
+              <div class="timestamp-result">
+                <span>本地日期时间</span>
+                <strong id="timestamp-date-result">--</strong>
+                <button class="secondary-button timestamp-copy" type="button" data-copy-target="timestamp-date-result">复制</button>
+              </div>
+              <div class="timestamp-result timestamp-iso-result"><span>ISO 8601</span><strong id="timestamp-iso-result">--</strong><button class="secondary-button timestamp-copy" type="button" data-copy-target="timestamp-iso-result">复制</button></div>
+            </section>
+            <p class="timestamp-status" id="timestamp-status" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+        <section class="file-browser-page" id="file-browser-page" aria-label="目录浏览">
+          <header class="tool-page-header file-browser-header">
+            <div><h1>目录浏览</h1><p>选择本机目录，浏览、重命名、拖拽移动、删除文件或编辑文本。读写均在当前浏览器完成，内容不会上传。</p></div>
+            <div class="file-browser-open-actions">
+              <button class="primary-button" id="file-browser-open" type="button">选择目录</button>
+              <label class="secondary-button file-browser-fallback-button" for="file-browser-fallback-input">选择文件夹</label>
+              <input id="file-browser-fallback-input" type="file" webkitdirectory directory multiple hidden>
+            </div>
+          </header>
+          <p class="file-browser-status" id="file-browser-status" role="status" aria-live="polite"></p>
+          <nav class="file-browser-directory-tabs" id="file-browser-directory-tabs" role="tablist" aria-label="已打开目录"></nav>
+          <div class="file-browser-workspace">
+            <aside class="file-browser-sidebar" aria-label="目录内容">
+              <div class="file-browser-navigation">
+                <button class="icon-button" id="file-browser-back" type="button" title="返回上级目录" aria-label="返回上级目录" disabled>←</button>
+                <nav class="file-browser-breadcrumbs" id="file-browser-breadcrumbs" aria-label="当前路径"></nav>
+              </div>
+              <div class="file-browser-list-heading"><span id="file-browser-directory-name">尚未选择目录</span><span id="file-browser-item-count"></span><button class="icon-button" id="file-browser-refresh" type="button" title="刷新目录" aria-label="刷新目录">↻</button></div>
+              <div class="file-browser-list" id="file-browser-list" role="list"></div>
+            </aside>
+            <section class="file-browser-viewer" aria-label="文件预览">
+              <header class="file-browser-viewer-header">
+                <div class="file-browser-viewer-title"><strong id="file-browser-file-name">选择文件以查看内容</strong><small id="file-browser-file-meta"></small></div>
+                <div class="file-browser-viewer-actions">
+                  <button class="secondary-button" id="file-browser-edit" type="button" hidden>编辑</button>
+                  <button class="secondary-button" id="file-browser-edit-cancel" type="button" hidden>结束编辑</button>
+                  <button class="primary-button" id="file-browser-save" type="button" hidden disabled>保存</button>
+                  <div class="file-browser-view-toggle" id="file-browser-markdown-toggle" role="group" aria-label="Markdown 查看方式" hidden>
+                    <button type="button" data-file-view="source" aria-pressed="true">原文</button>
+                    <button type="button" data-file-view="preview" aria-pressed="false">预览</button>
+                  </div>
+                  <a class="icon-button file-browser-download" id="file-browser-download" title="下载文件" aria-label="下载文件" hidden download>↓</a>
+                </div>
+              </header>
+              <div class="file-browser-content" id="file-browser-content" aria-live="polite"><div class="file-browser-empty">选择左侧文件进行查看</div></div>
+            </section>
+          </div>
+        </section>
+        <section class="network-page" id="network-page" aria-label="网络请求">
+          <header class="network-page-header">
+            <div class="network-title-wrap"><h1>网络请求</h1><p>发送并保存 HTTP 接口请求，也可通过机器人或在线助手查询、管理和调用已保存请求。</p></div>
+          </header>
+          <div class="network-layout">
+            <aside class="network-library" aria-label="已保存请求">
+              <div class="network-library-heading"><small>REQUESTS</small><div><strong>网络请求</strong><span id="network-request-count">0</span></div></div>
+              <div class="network-library-controls">
+                <label><span class="visually-hidden">接口分类</span><select id="network-category-select"></select></label>
+                <button class="network-manage-categories" id="network-manage-categories" type="button" title="管理接口分类"><span aria-hidden="true">⚙</span><span>分类</span></button>
+              </div>
+              <button class="network-new-request" id="network-new-request" type="button" title="新建请求"><span aria-hidden="true">＋</span><span>新建请求</span></button>
+              <div class="network-request-list" id="network-request-list"></div>
+            </aside>
+            <div class="network-editor">
+              <div class="network-editor-heading">
+                <label class="visually-hidden" for="network-request-name">请求名称</label>
+                <input id="network-request-id" type="hidden">
+                <input class="network-request-name" id="network-request-name" maxlength="120" placeholder="请求名称（保存时填写）" aria-label="请求名称">
+                <div class="network-editor-actions">
+                  <p class="network-notice" id="network-notice" role="status" aria-live="polite"></p>
+                  <button class="secondary-button" id="network-save-request" type="button" title="保存到本地分类">保存</button>
+                </div>
+              </div>
+              <form class="network-send-form" id="network-send-form">
+                <label class="visually-hidden" for="network-method">请求方法</label>
+                <select id="network-method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option></select>
+                <label class="visually-hidden" for="network-url">请求 URL</label>
+                <input id="network-url" type="url" required maxlength="4096" placeholder="https://api.example.com/v1/resource" autocomplete="url">
+                <button class="primary-button" id="network-send" type="submit">发送</button>
+              </form>
+              <label class="network-description-field" for="network-description">接口备注</label>
+              <textarea class="network-description" id="network-description" maxlength="2000" placeholder="说明接口用途、业务含义、参数约定或适用场景；智能体会参考此备注选择和调用接口。"></textarea>
+              <nav class="network-tabs" role="tablist" aria-label="请求配置">
+                <button class="network-tab active" type="button" role="tab" aria-selected="true" data-network-tab="params">参数</button>
+                <button class="network-tab" type="button" role="tab" aria-selected="false" data-network-tab="headers">请求头</button>
+                <button class="network-tab" type="button" role="tab" aria-selected="false" data-network-tab="body">正文</button>
+              </nav>
+              <div class="network-request-panes">
+                <label class="network-pane" data-network-panel="params"><span>查询参数（JSON）</span><textarea id="network-params" spellcheck="false" placeholder="{\n  &quot;orderNo&quot;: &quot;123456&quot;\n}"></textarea></label>
+                <label class="network-pane" data-network-panel="headers" hidden><span>请求头（JSON）</span><textarea id="network-headers" spellcheck="false" placeholder="{\n  &quot;Authorization&quot;: &quot;Bearer your-token&quot;,\n  &quot;Content-Type&quot;: &quot;application/json&quot;\n}"></textarea></label>
+                <label class="network-pane" data-network-panel="body" hidden><span>原始请求正文</span><textarea id="network-body" spellcheck="false" placeholder="输入 JSON 或其他请求正文；GET/HEAD 不支持正文"></textarea></label>
+              </div>
+              <section class="network-response" aria-label="响应结果">
+                <div class="network-response-heading"><h2>响应</h2><div class="network-response-meta"><span id="network-response-status">尚未发送请求</span><span id="network-response-duration"></span><button class="icon-button" id="network-copy-response" type="button" title="复制响应正文" aria-label="复制响应正文" disabled>▢</button></div></div>
+                <nav class="network-tabs response-tabs" role="tablist" aria-label="响应内容">
+                  <button class="network-tab active" type="button" role="tab" aria-selected="true" data-response-tab="body">正文</button>
+                  <button class="network-tab" type="button" role="tab" aria-selected="false" data-response-tab="headers">响应头</button>
+                </nav>
+                <pre class="network-response-body" id="network-response-body" data-response-panel="body"></pre>
+                <pre class="network-response-body" id="network-response-headers" data-response-panel="headers" hidden></pre>
+              </section>
+            </div>
+          </div>
+        </section>
+        <section class="navigation-page" id="navigation-page" aria-label="网址导航">
+          <header class="navigation-page-header">
+            <div class="knowledge-title-wrap"><span class="page-eyebrow navigation-eyebrow">LINKS</span><h1>网址导航</h1><p>保存常用网址并快速打开，也可通过机器人或在线助手添加、查询和打开。</p></div>
+            <button class="primary-button" id="navigation-add" type="button"><span aria-hidden="true">＋</span>添加网址</button>
+          </header>
+          <div class="navigation-workspace">
+            <div class="navigation-toolbar">
+              <label class="visually-hidden" for="navigation-search">搜索已保存网址</label>
+              <input id="navigation-search" type="search" placeholder="搜索名称、网址或说明" autocomplete="off">
+              <div class="navigation-toolbar-actions"><span class="navigation-count" id="navigation-count"></span><button class="secondary-button" id="navigation-manage-categories" type="button">管理分类</button></div>
+            </div>
+            <nav class="navigation-category-browser" aria-label="导航分类">
+              <div class="navigation-categories" id="navigation-categories" aria-label="一级分类"></div>
+              <div class="navigation-subcategories" id="navigation-subcategories" aria-label="二级分类" hidden></div>
+            </nav>
+            <div class="navigation-list" id="navigation-list" aria-live="polite"></div>
+            <p class="navigation-notice" id="navigation-notice" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+        <section class="knowledge-page" id="favorites-page" aria-label="用户收藏">
+          <header class="knowledge-page-header favorites-header"><div class="knowledge-title-wrap"><span class="page-eyebrow">SAVED NOTES</span><h1>用户收藏</h1><p>保存值得留存的内容并随时检索，也可通过机器人或在线助手添加、查询和管理。</p></div><button class="primary-button" id="favorite-add" type="button"><span aria-hidden="true">＋</span>添加收藏</button></header>
+          <div class="knowledge-workspace">
+            <div class="knowledge-toolbar"><label class="visually-hidden" for="favorite-search">搜索收藏</label><input id="favorite-search" type="search" placeholder="搜索标题、内容或标签" autocomplete="off"><span class="knowledge-count" id="favorite-count"></span></div>
+            <div class="knowledge-list" id="favorite-list" aria-live="polite"></div><p class="knowledge-notice" id="favorite-notice" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+        <section class="knowledge-page" id="experiences-page" aria-label="问题沉淀">
+          <header class="knowledge-page-header experiences-header"><div class="knowledge-title-wrap"><span class="page-eyebrow">FIELD NOTES</span><h1>问题沉淀</h1><p>记录已验证的问题原因与解决方法，供后续检索参考；也可通过机器人或在线助手沉淀、查询和管理经验。</p></div><button class="primary-button" id="experience-add" type="button"><span aria-hidden="true">＋</span>记录经验</button></header>
+          <div class="knowledge-workspace">
+            <div class="knowledge-toolbar"><label class="visually-hidden" for="experience-search">搜索经验</label><input id="experience-search" type="search" placeholder="搜索问题、原因、方案或关键词" autocomplete="off"><span class="knowledge-count" id="experience-count"></span></div>
+            <div class="knowledge-list" id="experience-list" aria-live="polite"></div><p class="knowledge-notice" id="experience-notice" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+      </main>
+    </div>
+    <dialog class="site-dialog" id="site-dialog" aria-labelledby="site-dialog-title" aria-describedby="site-dialog-message">
+      <form id="site-dialog-form">
+        <div class="site-dialog-heading">
+          <span class="site-dialog-icon" id="site-dialog-icon" aria-hidden="true">i</span>
+          <div><span class="site-dialog-kicker">LOCAL AGENT</span><h2 id="site-dialog-title">提示</h2></div>
+          <button class="site-dialog-close" id="site-dialog-close" type="button" aria-label="关闭">×</button>
+        </div>
+        <p class="site-dialog-message" id="site-dialog-message"></p>
+        <label class="site-dialog-input-field" id="site-dialog-input-field" hidden><span id="site-dialog-input-label">内容</span><input id="site-dialog-input" type="text" autocomplete="off"></label>
+        <div class="site-dialog-actions" id="site-dialog-actions"></div>
+      </form>
+    </dialog>
+    <dialog class="navigation-dialog assistant-project-dialog" id="assistant-project-dialog" aria-labelledby="assistant-project-dialog-title">
+      <form id="assistant-project-form">
+        <div class="dialog-heading"><div><h2 id="assistant-project-dialog-title">创建项目</h2><p>项目可关联多个代码仓库，第一行作为默认工作仓库。</p></div><button class="dialog-close" id="assistant-project-dialog-close" type="button" aria-label="关闭">×</button></div>
+        <input id="assistant-project-id" type="hidden">
+        <label class="field"><span>项目名称</span><input id="assistant-project-name" maxlength="80" required placeholder="例如：本地助手"></label>
+        <label class="field"><span>代码仓库目录</span><textarea id="assistant-project-repositories-input" maxlength="12000" required rows="3" placeholder="每行一个当前电脑上已存在的目录&#10;/Users/name/work/project"></textarea></label>
+        <label class="field"><span>关联知识记忆</span><select id="assistant-project-memory"><option value="">仅使用全局记忆</option></select></label>
+        <p class="assistant-project-dialog-hint">可关联“知识记忆”中创建的记忆项目。关联后，全局记忆仍然生效，并与所选项目记忆一起按当前问题筛选使用。多个项目可以共用；后续项目记忆会沉淀到关联的记忆项目中。</p>
+        <p class="assistant-project-dialog-hint">同一代码目录可以创建多个项目，并关联同一份知识记忆。保存时会检查目录是否可访问。</p>
+        <div class="dialog-actions"><span class="form-message" id="assistant-project-message" role="status"></span><button class="secondary-button" id="assistant-project-cancel" type="button">取消</button><button class="primary-button" type="submit">保存项目</button></div>
+      </form>
+    </dialog>
+    <dialog class="knowledge-dialog development-knowledge-dialog" id="memory-project-dialog" aria-labelledby="memory-project-dialog-title">
+      <form id="memory-project-form">
+        <div class="dialog-heading"><div><h2 id="memory-project-dialog-title">创建记忆项目</h2><p>独立保存项目经验，可供多个在线助手项目关联使用。</p></div><button class="dialog-close" id="memory-project-close" type="button" aria-label="关闭">×</button></div>
+        <input id="memory-project-id" type="hidden">
+        <label class="field"><span>名称</span><input id="memory-project-name" maxlength="80" required placeholder="例如：物流客户端研发"></label>
+        <label class="field"><span>说明（选填）</span><textarea id="memory-project-description" maxlength="1000" rows="3" placeholder="这个记忆项目适用于哪些业务、团队或代码仓库"></textarea></label>
+        <p class="assistant-project-dialog-hint" id="memory-project-links"></p>
+        <div class="dialog-actions"><button class="secondary-button danger" id="memory-project-delete" type="button" hidden>删除记忆项目</button><span class="form-message" id="memory-project-message" role="status"></span><button class="secondary-button" id="memory-project-cancel" type="button">取消</button><button class="primary-button" type="submit">保存</button></div>
+      </form>
+    </dialog>
+    <dialog class="knowledge-dialog development-knowledge-dialog" id="development-knowledge-dialog" aria-labelledby="development-knowledge-dialog-title">
+      <form id="development-knowledge-form">
+        <div class="dialog-heading"><div><h2 id="development-knowledge-dialog-title">添加知识记忆</h2><p>记录已确认的约定、决策或经验，在线助手会按项目自动使用。</p></div><button class="dialog-close" type="button" id="development-knowledge-close" aria-label="关闭">×</button></div>
+        <input id="development-knowledge-id" type="hidden">
+        <label class="field"><span>适用范围</span><select id="development-knowledge-scope"><option value="global">所有项目</option><option value="project">记忆项目</option><option value="repository">指定仓库</option></select></label>
+        <label class="field" id="development-knowledge-target-field"><span>所属记忆项目</span><select id="development-knowledge-target-project"></select></label>
+        <label class="field" id="development-knowledge-repository-field" hidden><span>仓库</span><select id="development-knowledge-repository"></select></label>
+        <label class="field"><span>知识类型</span><select id="development-knowledge-kind"><option value="convention">开发约定</option><option value="decision">架构决策</option><option value="pitfall">常见问题</option><option value="workflow">开发流程</option><option value="preference">个人偏好</option></select></label>
+        <label class="field"><span>使用方式</span><select id="development-knowledge-usage"><option value="always">常驻规范 · 开发任务固定携带</option><option value="retrieval">按需经验 · 匹配问题时携带</option></select></label>
+        <label class="field"><span>标题</span><input id="development-knowledge-title" maxlength="160" required></label>
+        <label class="field"><span>内容</span><textarea id="development-knowledge-content" maxlength="8000" rows="6" required></textarea></label>
+        <div class="dialog-actions"><span class="form-message" id="development-knowledge-form-message" role="status"></span><button class="secondary-button" type="button" id="development-knowledge-cancel">取消</button><button class="primary-button" type="submit">保存</button></div>
+      </form>
+    </dialog>
+    <dialog class="file-browser-move-dialog" id="file-browser-move-dialog" aria-labelledby="file-browser-move-title">
+      <div class="dialog-heading"><div><h2 id="file-browser-move-title">移动文件</h2><p id="file-browser-move-source"></p></div><button class="dialog-close" id="file-browser-move-close" type="button" aria-label="关闭移动窗口">×</button></div>
+      <label class="field"><span>目标目录</span><select id="file-browser-move-root"></select></label>
+      <div class="file-browser-move-navigation"><button class="secondary-button" id="file-browser-move-up" type="button">返回上级</button><span id="file-browser-move-path"></span></div>
+      <div class="file-browser-move-folders" id="file-browser-move-folders" aria-label="目标文件夹"></div>
+      <p class="file-browser-move-message" id="file-browser-move-message" role="status"></p>
+      <div class="dialog-actions"><button class="secondary-button" id="file-browser-move-cancel" type="button">取消</button><button class="primary-button" id="file-browser-move-confirm" type="button">移动到此处</button></div>
+    </dialog>
+    <dialog class="assistant-file-preview-dialog" id="assistant-file-preview-dialog" aria-labelledby="assistant-file-preview-title">
+      <div class="assistant-file-preview-layout">
+        <header><div><h2 id="assistant-file-preview-title">文件预览</h2><p id="assistant-file-preview-path"></p></div><div><a id="assistant-file-preview-download" download>下载</a><a id="assistant-file-preview-new-window" target="_blank" rel="noopener">新窗口打开</a><button class="dialog-close" id="assistant-file-preview-close" type="button" aria-label="关闭">×</button></div></header>
+        <div class="assistant-file-preview-body" id="assistant-file-preview-body"></div>
+      </div>
+    </dialog>
+    <dialog class="navigation-dialog" id="navigation-dialog" aria-labelledby="navigation-dialog-title">
+      <form id="navigation-form">
+        <div class="dialog-heading"><div><h2 id="navigation-dialog-title">添加网址</h2><p>网址保存在当前运行端，可由网页、在线助手或机器人查询。</p></div><button class="dialog-close" type="button" id="navigation-dialog-close" aria-label="关闭">×</button></div>
+        <input id="navigation-id" type="hidden">
+        <label class="field"><span>名称</span><input id="navigation-name" maxlength="120" required placeholder="例如：公司 OA"></label>
+        <label class="field"><span>网址</span><input id="navigation-url" type="url" maxlength="4096" required placeholder="https://example.com" autocomplete="url"></label>
+        <label class="field"><span>分类</span><select id="navigation-category"><option value="">未分类</option></select></label>
+        <label class="field"><span>说明</span><textarea id="navigation-description" maxlength="2000" placeholder="用途、适用场景或打开后的系统内容"></textarea></label>
+        <div class="dialog-actions"><span class="form-message" id="navigation-form-message" role="status"></span><button class="secondary-button" type="button" id="navigation-cancel">取消</button><button class="primary-button" type="submit">保存</button></div>
+      </form>
+    </dialog>
+    <dialog class="navigation-dialog navigation-category-dialog" id="navigation-category-dialog" aria-labelledby="navigation-category-dialog-title">
+      <form id="navigation-category-form">
+        <div class="dialog-heading"><div><h2 id="navigation-category-dialog-title">管理导航分类</h2><p>最多支持两级分类。一级分类可直接保存网址，也可包含二级分类。</p></div><button class="dialog-close" type="button" data-navigation-close="navigation-category-dialog" aria-label="关闭">×</button></div>
+        <input id="navigation-category-id" type="hidden">
+        <div class="navigation-category-create"><label class="field"><span>分类名称</span><input id="navigation-category-name" maxlength="80" required placeholder="例如：研发系统"></label><label class="field"><span>上级分类</span><select id="navigation-category-parent"><option value="">无（一级分类）</option></select></label><button class="primary-button" id="navigation-category-submit" type="submit">新增分类</button><button class="secondary-button" id="navigation-category-cancel-edit" type="button" hidden>取消修改</button></div>
+        <div class="network-category-list-heading">现有分类</div><div class="network-category-list" id="navigation-category-list"></div><span class="form-message network-category-message" id="navigation-category-message" role="status"></span>
+      </form>
+    </dialog>
+    <dialog class="knowledge-dialog" id="favorite-dialog" aria-labelledby="favorite-dialog-title"><form id="favorite-form"><div class="dialog-heading"><div><h2 id="favorite-dialog-title">添加收藏</h2><p>收藏可由网页、在线助手或机器人检索。</p></div><button class="dialog-close" type="button" data-knowledge-close="favorite-dialog" aria-label="关闭">×</button></div><input id="favorite-id" type="hidden"><label class="field"><span>标题</span><input id="favorite-title" maxlength="200" placeholder="选填，例如：项目方案"></label><label class="field"><span>内容（必填）</span><textarea id="favorite-content" maxlength="20000" required rows="7" placeholder="输入需要保存的内容"></textarea></label><label class="field"><span>说明</span><textarea id="favorite-description" maxlength="2000" rows="2" placeholder="选填，补充来源或用途"></textarea></label><label class="field"><span>标签</span><input id="favorite-tags" maxlength="800" placeholder="选填，用逗号分隔"></label><div class="dialog-actions"><span class="form-message" id="favorite-form-message" role="status"></span><button class="secondary-button" type="button" data-knowledge-close="favorite-dialog">取消</button><button class="primary-button" type="submit">保存</button></div></form></dialog>
+    <dialog class="knowledge-dialog" id="experience-dialog" aria-labelledby="experience-dialog-title"><form id="experience-form"><div class="dialog-heading"><div><h2 id="experience-dialog-title">记录经验</h2><p>记录已验证的问题原因和解决步骤，智能体回答类似问题时会先检索。</p></div><button class="dialog-close" type="button" data-knowledge-close="experience-dialog" aria-label="关闭">×</button></div><input id="experience-id" type="hidden"><label class="field"><span>经验标题</span><input id="experience-title" maxlength="200" required></label><label class="field"><span>问题现象</span><textarea id="experience-problem" maxlength="10000" required rows="3"></textarea></label><label class="field"><span>原因分析</span><textarea id="experience-cause" maxlength="10000" rows="3"></textarea></label><label class="field"><span>解决方案</span><textarea id="experience-solution" maxlength="20000" required rows="5"></textarea></label><label class="field"><span>关键词</span><input id="experience-tags" maxlength="800" placeholder="用逗号分隔"></label><div class="dialog-actions"><span class="form-message" id="experience-form-message" role="status"></span><button class="secondary-button" type="button" data-knowledge-close="experience-dialog">取消</button><button class="primary-button" type="submit">保存经验</button></div></form></dialog>
+    <dialog class="markdown-category-dialog" id="markdown-category-dialog" aria-labelledby="markdown-category-dialog-title">
+      <form id="markdown-category-form">
+        <div class="markdown-category-dialog-heading">
+          <div><span>DOCUMENT CATEGORIES</span><h2 id="markdown-category-dialog-title">管理文档分类</h2><p>创建分类来整理文档。含有文档的分类需要先移动文档才能删除。</p></div>
+          <button class="dialog-close" type="button" id="markdown-category-close" aria-label="关闭">×</button>
+        </div>
+        <input id="markdown-category-id" type="hidden">
+        <div class="markdown-category-create">
+          <label><span>分类名称</span><input id="markdown-category-name" maxlength="80" required placeholder="例如：项目文档"></label>
+          <button class="primary-button" id="markdown-category-submit" type="submit">新增分类</button>
+          <button class="secondary-button" id="markdown-category-cancel-edit" type="button" hidden>取消修改</button>
+        </div>
+        <div class="markdown-category-list-heading"><strong>已有分类</strong><span>文档数量</span></div>
+        <div class="markdown-category-list" id="markdown-category-list"></div>
+        <span class="markdown-category-message" id="markdown-category-message" role="status" aria-live="polite"></span>
+      </form>
+    </dialog>
+    <dialog class="network-dialog network-category-dialog" id="network-category-dialog" aria-labelledby="network-category-dialog-title"><form id="network-category-form"><div class="dialog-heading"><div><h2 id="network-category-dialog-title">管理接口分类</h2><p>分类用于整理已保存的接口请求；删除前需先移除该分类下的全部接口。</p></div><button class="dialog-close" type="button" data-network-close="network-category-dialog" aria-label="关闭">×</button></div><input id="network-category-id" type="hidden"><div class="network-category-create"><label class="field"><span>分类名称</span><input id="network-category-name" maxlength="80" required placeholder="例如：订单接口"></label><button class="primary-button" id="network-category-submit" type="submit">新增分类</button><button class="secondary-button" id="network-category-cancel-edit" type="button" hidden>取消修改</button></div><div class="network-category-list-heading">现有分类</div><div class="network-category-list" id="network-category-list"></div><span class="form-message network-category-message" id="network-category-message" role="status"></span></form></dialog>
+    <dialog class="network-dialog" id="network-save-dialog" aria-labelledby="network-save-dialog-title"><form id="network-save-form"><div class="dialog-heading"><div><h2 id="network-save-dialog-title">保存请求</h2><p>请求配置保存在当前电脑，认证头等敏感信息也会随请求一并保存。</p></div><button class="dialog-close" type="button" data-network-close="network-save-dialog" aria-label="关闭">×</button></div><label class="field"><span>请求名称</span><input id="network-save-name" maxlength="120" required></label><label class="field"><span>保存到分类</span><select id="network-save-category"></select></label><div class="dialog-actions"><span class="form-message" id="network-save-message" role="status"></span><button class="secondary-button" type="button" data-network-close="network-save-dialog">取消</button><button class="primary-button" type="submit">保存</button></div></form></dialog>
+  </body>
+</html>

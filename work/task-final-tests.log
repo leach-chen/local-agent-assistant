@@ -1,0 +1,51 @@
+✔ AI card cancellation received before central task binding is applied after binding (1.2812ms)
+✔ AI card task cancellation is idempotent and rejects unknown tasks (0.3641ms)
+✔ DingTalk responder posts text to the validated session webhook (2.8946ms)
+✔ DingTalk responder posts Markdown with a title to render formatted execution results (0.465ms)
+✔ DingTalk responder rejects untrusted endpoints before sending (0.8557ms)
+✔ DingTalk responder accepts the official API host for a DingTalk session URL (0.6029ms)
+✔ DingTalk responder rejects credentials and non-standard ports in session URLs (0.5097ms)
+✔ DingTalk responder uploads a local image and sends a native group image message (22.4735ms)
+✔ DingTalk responder sends native one-to-one images to the original staff ID (0.9927ms)
+✔ DingTalk responder creates a group AI card and finalizes the same card (1.6961ms)
+✔ DingTalk responder uses template-card delivery for direct messages (0.8949ms)
+✔ DingTalk responder surfaces per-target card delivery failures (0.8797ms)
+✔ DingTalk AI card content stays within the streaming API byte limit (0.6376ms)
+✔ cancelled AI card tasks finalize as completed instead of failed (1.0627ms)
+✔ message processor records inbound messages without automatically replying (5.4257ms)
+✔ message processor shows a processing state instead of a disabled warning while execution is pending (0.7331ms)
+✔ message processor delivers the processing AI card before starting execution (0.5565ms)
+✔ cancelling an active direct AI card aborts its execution signal (11.5092ms)
+✔ message processor finalizes the AI card when central dispatch cannot select an executor (0.7316ms)
+▶ direct reply status records the actual card or Markdown delivery result
+  ✔ card success (2.5101ms)
+  ✔ Markdown success (0.8188ms)
+  ✔ card fallback success (0.3548ms)
+  ✔ both deliveries fail (0.5565ms)
+  ✔ Markdown failure (0.3044ms)
+  ✔ card reports access denied (0.4164ms)
+✔ direct reply status records the actual card or Markdown delivery result (5.6815ms)
+✔ central dispatched tasks retain their running status and cancellation registry until broker completion (0.4333ms)
+✔ extractText reads plain text and rich text messages (3.2513ms)
+✔ message hub records a message and notifies subscribers (5.5831ms)
+✔ extracts direct-message files, audio recognition and video without treating quoted media as input (1.4768ms)
+✔ persists received media metadata and error records without storing download credentials (221.7138ms)
+✔ message hub expands a robot reply title using the matching local result (0.6189ms)
+✔ message hub persists the latest 1000 messages per service scope and supports clearing (42161.2533ms)
+✔ startup fixes stale reply indicators from persisted successful results and preserves unknown delivery failures (2702.8104ms)
+✔ ordinary DingTalk tasks expose progress and can be stopped through HTTP without an AI card (473.1177ms)
+✔ DingTalk stop bypasses execution and cancels only the sender tasks in the same conversation (2.7151ms)
+✔ cancelling a conversation waiter settles immediately while later work still waits for the active task (489.5952ms)
+✔ central stop reaches the worker and frees both task registries without an AI card (764.0627ms)
+✔ central timeouts cancel remote execution and late results cannot overwrite the final status (1.1474ms)
+✔ a cancellation requested while preparing the AI card still reaches a newly dispatched worker (0.9899ms)
+✔ execution timeout and restart are recorded distinctly from successful completion (317.391ms)
+✔ Windows cancellation terminates the agent and its descendant process (1058.0867ms)
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 45446.1739

@@ -1,0 +1,3076 @@
+'use strict';
+
+const byId = (id) => document.getElementById(id);
+const credentialForm = byId('credentials-form');
+const testForm = byId('test-form');
+let renderedMessageIds = '';
+let renderedConversationIds = '';
+let renderedDeviceState = '';
+let latestStatus = null;
+let updateCommand = '';
+let directAccessDirty = false;
+let credentialsDirty = false;
+const ASSISTANT_STORAGE_KEY = 'dingrobot-assistant-chats-v2';
+const ASSISTANT_LEGACY_STORAGE_KEY = 'dingrobot-assistant-chat-v1';
+const ASSISTANT_PANEL_COLLAPSED_KEY = 'dingrobot-assistant-conversations-collapsed-v1';
+const ASSISTANT_PROJECTS_COLLAPSED_KEY = 'dingrobot-assistant-projects-collapsed-v1';
+const UNASSIGNED_ASSISTANT_PROJECT_ID = '__unassigned__';
+const MAX_ASSISTANT_CHATS = 50;
+function newAssistantChatId() {
+  return globalThis.crypto?.randomUUID?.() || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+function normalizeAssistantAttachments(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((attachment) => attachment
+    && /^[0-9a-f-]{36}$/i.test(attachment.id)
+    && typeof attachment.filename === 'string')
+    .slice(0, 5)
+    .map((attachment) => ({
+      id: attachment.id,
+      filename: attachment.filename.slice(0, 180),
+      mimeType: typeof attachment.mimeType === 'string' ? attachment.mimeType : 'application/octet-stream',
+      size: Number(attachment.size) || 0,
+      previewable: attachment.previewable === true,
+    }));
+}
+function normalizeAssistantGeneratedFiles(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((file) => file
+    && /^[0-9a-f-]{36}$/i.test(file.id)
+    && typeof file.filename === 'string'
+    && typeof file.path === 'string')
+    .slice(0, 12)
+    .map((file) => ({
+      id: file.id,
+      filename: file.filename.slice(0, 180),
+      path: file.path.slice(0, 4096),
+      mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream',
+      size: Number(file.size) || 0,
+      previewable: file.previewable === true,
+      sourceType: file.sourceType === 'markdown-document' ? 'markdown-document' : 'file',
+    }));
+}
+function normalizeAssistantMessages(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((message) => ['user', 'assistant', 'error'].includes(message?.role)
+    && typeof message.text === 'string')
+    .slice(-200)
+    .map((message) => ({
+      ...message,
+      createdAt: typeof message.createdAt === 'string' && Number.isFinite(Date.parse(message.createdAt))
+        ? message.createdAt
+        : '',
+      attachments: normalizeAssistantAttachments(message.attachments),
+      generatedFiles: normalizeAssistantGeneratedFiles(message.generatedFiles),
+    }));
+}
+function normalizeAssistantSkillIds(value) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id)))].slice(0, 10);
+}
+function newAssistantChat(projectId = '') {
+  const now = new Date().toISOString();
+  return { id: newAssistantChatId(), title: '新对话', projectId, messages: [], draft: '', skillIds: [], createdAt: now, updatedAt: now };
+}
+function normalizeAssistantChat(value) {
+  if (!value || !/^[A-Za-z0-9_-]{16,80}$/.test(value.id)) return null;
+  const createdAt = Number.isFinite(Date.parse(value.createdAt)) ? value.createdAt : new Date().toISOString();
+  const updatedAt = Number.isFinite(Date.parse(value.updatedAt)) ? value.updatedAt : createdAt;
+  return {
+    id: value.id,
+    title: typeof value.title === 'string' && value.title.trim() ? value.title.trim().slice(0, 60) : '新对话',
+    projectId: typeof value.projectId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value.projectId) ? value.projectId : '',
+    messages: normalizeAssistantMessages(value.messages),
+    draft: typeof value.draft === 'string' ? value.draft.slice(0, 8000) : '',
+    skillIds: normalizeAssistantSkillIds(value.skillIds),
+    createdAt,
+    updatedAt,
+  };
+}
+function loadAssistantState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ASSISTANT_STORAGE_KEY) || '{}');
+    const chats = Array.isArray(saved.chats)
+      ? saved.chats.map(normalizeAssistantChat).filter(Boolean).slice(0, MAX_ASSISTANT_CHATS)
+      : [];
+    if (chats.length) {
+      const activeChatId = chats.some((chat) => chat.id === saved.activeChatId) ? saved.activeChatId : chats[0].id;
+      return { activeChatId, chats };
+    }
+  } catch {}
+  try {
+    const legacy = JSON.parse(localStorage.getItem(ASSISTANT_LEGACY_STORAGE_KEY) || '{}');
+    if (/^[A-Za-z0-9_-]{16,80}$/.test(legacy.chatId) && Array.isArray(legacy.messages)) {
+      const now = new Date().toISOString();
+      const chat = normalizeAssistantChat({
+        id: legacy.chatId,
+        title: '历史对话',
+        messages: legacy.messages,
+        createdAt: now,
+        updatedAt: now,
+      });
+      if (chat) return { activeChatId: chat.id, chats: [chat] };
+    }
+  } catch {}
+  const chat = newAssistantChat();
+  return { activeChatId: chat.id, chats: [chat] };
+}
+const assistantState = loadAssistantState();
+let assistantAgentLabel = '智能体';
+let assistantPendingAttachments = [];
+let assistantUploadsInFlight = 0;
+const assistantRequestStates = new Map();
+let assistantAvailableSkills = [];
+let assistantProjects = [];
+let assistantProjectsLoaded = false;
+let assistantConversationMenuChatId = '';
+let assistantProjectMenuId = '';
+let assistantRenamingChatId = '';
+let assistantConversationPanelCollapsed = false;
+let assistantCollapsedProjectIds = new Set();
+let assistantInputComposing = false;
+try { assistantConversationPanelCollapsed = localStorage.getItem(ASSISTANT_PANEL_COLLAPSED_KEY) === 'true'; } catch {}
+try {
+  assistantCollapsedProjectIds = new Set(JSON.parse(localStorage.getItem(ASSISTANT_PROJECTS_COLLAPSED_KEY) || '[]'));
+} catch {}
+
+function activeAssistantChat() {
+  let chat = assistantState.chats.find((item) => item.id === assistantState.activeChatId);
+  if (!chat) {
+    chat = newAssistantChat();
+    assistantState.chats.unshift(chat);
+    assistantState.activeChatId = chat.id;
+  }
+  return chat;
+}
+
+async function request(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: { 'content-type': 'application/json', ...(options.headers || {}) },
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  return data;
+}
+
+async function refreshUpdateStatus(force = false) {
+  const status = byId('update-check-status');
+  const button = byId('check-update-button');
+  if (force) {
+    status.textContent = '正在检查 npm 仓库…';
+    button.disabled = true;
+  }
+  try {
+    const update = await request(`/api/update-status${force ? '?refresh=1' : ''}`);
+    const sidebarUpdate = byId('sidebar-update');
+    const copyButton = byId('copy-update-command');
+    sidebarUpdate.classList.toggle('update-available', update.updateAvailable);
+    copyButton.hidden = !update.updateAvailable;
+    if (update.state === 'unpublished') {
+      status.textContent = `当前版本 v${update.currentVersion} · npm 上尚未发布`;
+    } else if (update.state === 'ready' && update.updateAvailable) {
+      status.textContent = `发现新版 v${update.latestVersion}`;
+      updateCommand = `npm install -g ${update.packageName}@latest`;
+    } else if (update.state === 'ready') {
+      status.textContent = `已是最新版本 v${update.currentVersion}`;
+    } else if (update.state === 'error') {
+      status.textContent = `检查失败：${update.error}`;
+    } else {
+      status.textContent = `当前版本 v${update.currentVersion} · 检查中`;
+    }
+  } catch (error) {
+    status.textContent = `检查失败：${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function setIndicator(id, state) {
+  byId(id).className = `status-indicator ${state}`;
+}
+
+function renderConnectionStatus(connected) {
+  const dot = byId('brand-connection-dot');
+  const label = byId('brand-connection-label');
+  dot.classList.toggle('connected', Boolean(connected));
+  label.textContent = connected ? '机器人已连接' : '机器人未连接';
+  dot.title = connected ? '机器人已连接' : '机器人未连接';
+}
+
+function renderTaskStatus(count) {
+  const activeTaskCount = Math.max(0, Number(count) || 0);
+  const running = activeTaskCount > 0;
+  document.querySelector('.app-shell').classList.toggle('task-running', running);
+  byId('brand-status-label').hidden = !running;
+  byId('brand-status-label').textContent = running ? '任务执行中' : '';
+  byId('brand-status-label').title = running ? `${activeTaskCount} 项任务正在执行` : '';
+  byId('brand-connection-label').hidden = running;
+  byId('listen-status-value').classList.toggle('task-active', running);
+  if (running) {
+    byId('listen-label').textContent = activeTaskCount === 1 ? '正在执行任务' : `正在执行 ${activeTaskCount} 项任务`;
+    byId('listen-detail').textContent = '正在处理钉钉机器人消息';
+    setIndicator('listen-indicator', 'running');
+    return;
+  }
+
+  if (!latestStatus) return;
+  const centralWorker = latestStatus.mode === 'worker' && latestStatus.connectionMode === 'central';
+  const configured = latestStatus.configured;
+  byId('listen-label').textContent = centralWorker
+    ? (latestStatus.connected ? '待命接收任务' : '连接中')
+    : (latestStatus.connected ? '正在监听' : (configured ? '等待连接' : '等待配置'));
+  byId('listen-detail').textContent = centralWorker ? '中央服务任务通道' : 'Stream 模式长连接';
+  setIndicator('listen-indicator', latestStatus.connected ? 'online' : (configured ? 'warning' : 'idle'));
+}
+
+function updateMessageTaskTimes(messages) {
+  const byMessageId = new Map(messages.map((message) => [message.id, message]));
+  for (const element of document.querySelectorAll('.message-task-time')) {
+    const message = byMessageId.get(element.dataset.messageId);
+    if (!message) continue;
+    const startedAt = Date.parse(message.taskStartedAt);
+    const end = message.executionStatus === 'running' ? Date.now() : Date.parse(message.finishedAt);
+    const seconds = Math.max(0, Math.floor((end - startedAt) / 1000));
+    if (!Number.isFinite(seconds)) continue;
+    const duration = seconds >= 3600 ? `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分`
+      : seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+    const quietSince = Math.max(Date.parse(message.lastActivityAt || message.taskStartedAt),
+      Date.parse(message.taskPhaseStartedAt || message.taskStartedAt));
+    const quiet = Date.now() - quietSince;
+    const showQuiet = message.executionStatus === 'running' && message.taskPhase !== 'queued'
+      && message.taskPhase !== 'cancelling' && quiet >= 120000;
+    element.textContent = `已用时 ${duration}${showQuiet ? ` · ${Math.floor(quiet / 60000)} 分钟没有新输出，长任务可能仍在运行，可手动取消` : ''}`;
+    element.classList.toggle('task-quiet', showQuiet);
+  }
+}
+
+function renderMessages(messages) {
+  const nextState = JSON.stringify(messages.map((message) => [
+    message.id,
+    message.result,
+    message.quotedText,
+    message.imageAttachments,
+    message.mediaAttachments,
+    message.replyStatus,
+    message.replyError,
+    message.executionStatus,
+    message.canCancel,
+    message.taskPhase,
+    message.taskProgress,
+    message.cancellationRequestedAt,
+  ]));
+  if (nextState === renderedMessageIds) { updateMessageTaskTimes(messages); return; }
+  renderedMessageIds = nextState;
+  const list = byId('message-list');
+  list.replaceChildren();
+  if (!messages.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.innerHTML = '<span class="empty-icon">↘</span><span>还没有收到消息</span>';
+    list.append(empty);
+    return;
+  }
+
+  for (const message of messages) {
+    const item = document.createElement('article');
+    item.className = 'message-row';
+    const source = document.createElement('span');
+    source.className = `message-source ${message.source === 'dingtalk' ? 'source-dingtalk' : 'source-test'}`;
+    source.textContent = message.source === 'dingtalk' ? '钉钉' : (message.source === 'web-outbound' ? '网页发送' : '网页测试');
+    const body = document.createElement('div');
+    body.className = 'message-body';
+    const headline = document.createElement('div');
+    headline.className = 'message-meta';
+    const sender = document.createElement('strong');
+    sender.textContent = message.senderStaffId
+      ? `${message.sender || '未知用户'}（工号：${message.senderStaffId}）`
+      : (message.sender || '未知用户');
+    const time = document.createElement('time');
+    time.dateTime = message.receivedAt;
+    time.textContent = new Date(message.receivedAt).toLocaleString();
+    headline.append(sender, time);
+    const text = document.createElement('p');
+    text.className = 'message-text';
+    text.textContent = message.text;
+    body.append(headline, text);
+    if (message.quotedText) {
+      const quote = document.createElement('blockquote');
+      quote.className = 'message-quote';
+      const quoteLabel = document.createElement('strong');
+      quoteLabel.textContent = '引用内容';
+      const quoteText = document.createElement('span');
+      quoteText.textContent = message.quotedText;
+      quote.append(quoteLabel, quoteText);
+      body.append(quote);
+    }
+    for (const attachment of message.imageAttachments || []) {
+      if (attachment.id) {
+        const image = document.createElement('img');
+        image.className = 'message-image';
+        image.src = `/api/message-media/${encodeURIComponent(attachment.id)}`;
+        image.alt = attachment.filename || '钉钉图片';
+        image.loading = 'lazy';
+        image.addEventListener('click', () => window.open(image.src, '_blank', 'noopener,noreferrer'));
+        body.append(image);
+      } else if (attachment.error) {
+        const warning = document.createElement('p');
+        warning.className = 'message-image-error';
+        warning.textContent = `图片接收失败：${attachment.error}`;
+        body.append(warning);
+      }
+    }
+    for (const attachment of message.mediaAttachments || []) {
+      const media = document.createElement('section');
+      media.className = 'message-media';
+      const heading = document.createElement('div');
+      heading.className = 'message-media-heading';
+      const label = { audio: '语音', video: '视频', file: '文件' }[attachment.kind] || '附件';
+      const name = document.createElement('strong');
+      name.textContent = `${label} · ${attachment.filename || '未命名附件'}`;
+      heading.append(name);
+      if (attachment.id) {
+        const url = `/api/message-media/${encodeURIComponent(attachment.id)}`;
+        const download = document.createElement('a');
+        download.href = `${url}?download=1`;
+        download.textContent = '下载';
+        download.download = attachment.filename || '附件';
+        heading.append(download);
+        media.append(heading);
+        const detail = document.createElement('span');
+        detail.className = 'message-media-detail';
+        detail.textContent = attachment.size >= 1024 * 1024
+          ? `${(attachment.size / (1024 * 1024)).toFixed(1)} MB`
+          : `${Math.max(1, Math.ceil(attachment.size / 1024))} KB`;
+        media.append(detail);
+        if (['audio', 'video'].includes(attachment.kind)) {
+          const player = document.createElement(attachment.kind);
+          player.controls = true;
+          player.preload = 'none';
+          player.src = url;
+          player.addEventListener('error', () => {
+            detail.textContent += ' · 当前浏览器无法播放，请下载后查看';
+          }, { once: true });
+          media.append(player);
+        }
+      } else {
+        media.append(heading);
+      }
+      if (attachment.transcription) {
+        const transcription = document.createElement('p');
+        transcription.className = 'message-media-transcription';
+        transcription.textContent = `语音识别：${attachment.transcription}`;
+        media.append(transcription);
+      }
+      if (attachment.error) {
+        const warning = document.createElement('p');
+        warning.className = 'message-image-error';
+        warning.textContent = `${label}接收失败：${attachment.error}`;
+        media.append(warning);
+      }
+      body.append(media);
+    }
+    const result = document.createElement('p');
+    result.className = 'message-result';
+    result.textContent = message.result;
+    body.append(result);
+    if (message.taskStartedAt) {
+      const task = document.createElement('div');
+      task.className = 'message-task-status';
+      const detail = document.createElement('span');
+      const statusLabels = { completed: '已完成', cancelled: '已取消', interrupted: '已中断', 'timed-out': '已超时', failed: '执行失败' };
+      detail.textContent = message.executionStatus === 'running'
+        ? message.taskProgress || '正在运行…'
+        : statusLabels[message.executionStatus] || '已结束';
+      const elapsed = document.createElement('span');
+      elapsed.className = 'message-task-time';
+      elapsed.dataset.messageId = message.id;
+      task.append(detail, elapsed);
+      if (message.canCancel) {
+        const stop = document.createElement('button');
+        stop.type = 'button';
+        stop.className = 'secondary-button message-task-stop';
+        stop.textContent = message.cancellationRequestedAt ? '正在取消…' : '取消任务';
+        stop.disabled = Boolean(message.cancellationRequestedAt);
+        stop.addEventListener('click', async () => {
+          stop.disabled = true;
+          stop.textContent = '正在取消…';
+          try {
+            await request(`/api/messages/${encodeURIComponent(message.id)}/stop`, { method: 'POST' });
+            await refresh();
+          } catch (error) {
+            stop.disabled = false;
+            stop.textContent = '重试取消';
+            detail.textContent = error.message || '取消失败，请重试';
+          }
+        });
+        task.append(stop);
+      }
+      body.append(task);
+    }
+    if (message.source === 'dingtalk' && message.replyStatus !== 'not-applicable') {
+      const reply = document.createElement('p');
+      reply.className = `reply-state reply-${message.replyStatus || 'pending'}`;
+      const labels = {
+        pending: '正在准备回复…',
+        sending: '正在回复钉钉会话…',
+        sent: '已回复到钉钉会话',
+        failed: `回复失败：${message.replyError || '未知错误'}`,
+      };
+      reply.textContent = labels[message.replyStatus] || '回复状态未知';
+      body.append(reply);
+    }
+    item.append(source, body);
+    list.append(item);
+  }
+  updateMessageTaskTimes(messages);
+}
+
+function persistAssistantState() {
+  try {
+    localStorage.setItem(ASSISTANT_STORAGE_KEY, JSON.stringify(assistantState));
+    localStorage.removeItem(ASSISTANT_LEGACY_STORAGE_KEY);
+  } catch {}
+}
+
+function formatAssistantConversationTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const today = new Date();
+  const sameDay = date.getFullYear() === today.getFullYear()
+    && date.getMonth() === today.getMonth()
+    && date.getDate() === today.getDate();
+  return sameDay
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString([], { month: '2-digit', day: '2-digit' });
+}
+
+function deriveAssistantChatTitle(text, attachments) {
+  const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+  if (normalized) return normalized.length > 26 ? `${normalized.slice(0, 26)}…` : normalized;
+  const filename = attachments?.[0]?.filename || '';
+  return filename ? `分析 ${filename}`.slice(0, 60) : '新对话';
+}
+
+function assistantInteractionBlocked() {
+  if (assistantUploadsInFlight) {
+    byId('assistant-status').textContent = '请等待附件上传完成。';
+    return true;
+  }
+  if (assistantPendingAttachments.length) {
+    byId('assistant-status').textContent = '请先发送或移除当前会话中待发送的附件。';
+    return true;
+  }
+  return false;
+}
+
+function assistantProjectById(id) {
+  return assistantProjects.find((project) => project.id === id) || null;
+}
+
+function recentAssistantProjectId() {
+  return assistantProjects[0]?.id || '';
+}
+
+function persistAssistantCollapsedProjects() {
+  try { localStorage.setItem(ASSISTANT_PROJECTS_COLLAPSED_KEY, JSON.stringify([...assistantCollapsedProjectIds])); } catch {}
+}
+
+function renderAssistantProjectContext() {
+  const chat = activeAssistantChat();
+  const select = byId('assistant-project-select');
+  const knownProjectIds = new Set(assistantProjects.map((project) => project.id));
+  if (assistantProjectsLoaded && chat.projectId && !knownProjectIds.has(chat.projectId)) {
+    chat.projectId = '';
+    persistAssistantState();
+  }
+  select.replaceChildren(new Option('不在项目中工作', ''));
+  for (const project of assistantProjects) select.append(new Option(project.name, project.id));
+  select.value = chat.projectId || '';
+  select.disabled = chat.messages.length > 0 || assistantRequestStates.has(chat.id);
+  select.title = select.disabled ? '发送第一条消息后，当前会话的项目不可更改' : '选择当前会话所属项目';
+  const project = assistantProjectById(chat.projectId);
+  const branch = byId('assistant-project-branch');
+  branch.hidden = !project;
+  branch.querySelector('span:last-child').textContent = project
+    ? (project.branch || (project.isGitRepository ? '正在读取分支' : '非 Git 仓库'))
+    : '';
+  branch.title = project?.branch || '';
+}
+
+async function refreshAssistantProjects({ assignRecentToEmptyChat = true } = {}) {
+  try {
+    const data = await request('/api/assistant/projects');
+    assistantProjects = Array.isArray(data.projects) ? data.projects : [];
+    assistantProjectsLoaded = true;
+    const chat = activeAssistantChat();
+    if (assignRecentToEmptyChat && !chat.projectId && !chat.messages.length && !chat.draft && assistantProjects.length) {
+      chat.projectId = recentAssistantProjectId();
+      persistAssistantState();
+    }
+  } catch (error) {
+    byId('assistant-status').textContent = `项目读取失败：${error.message}`;
+  }
+  renderAssistantProjectContext();
+  renderAssistantConversations();
+}
+
+async function openAssistantProjectDialog(project = null) {
+  byId('assistant-project-dialog-title').textContent = project ? '编辑项目' : '创建项目';
+  byId('assistant-project-id').value = project?.id || '';
+  byId('assistant-project-name').value = project?.name || '';
+  byId('assistant-project-repositories-input').value = (project?.repositories?.length
+    ? project.repositories.map((repository) => repository.path)
+    : project?.directory ? [project.directory] : []).join('\n');
+  byId('assistant-project-message').textContent = '';
+  const dialog = byId('assistant-project-dialog');
+  const loadId = `${Date.now()}-${Math.random()}`;
+  dialog.dataset.memoryLoad = loadId;
+  const memorySelect = byId('assistant-project-memory');
+  const submit = byId('assistant-project-form').querySelector('button[type="submit"]');
+  memorySelect.replaceChildren(new Option('正在读取记忆项目…', ''));
+  memorySelect.disabled = true; submit.disabled = true;
+  dialog.showModal();
+  requestAnimationFrame(() => byId('assistant-project-name').focus());
+  try {
+    const data = await request('/api/assistant/memory-projects');
+    if (dialog.dataset.memoryLoad !== loadId || !dialog.open) return;
+    memorySelect.replaceChildren(new Option('仅使用全局记忆', ''));
+    for (const entry of data.projects) memorySelect.append(new Option(entry.name, entry.id));
+    memorySelect.value = project?.memoryProjectId || '';
+    memorySelect.disabled = false; submit.disabled = false;
+  } catch (error) {
+    if (dialog.dataset.memoryLoad === loadId) byId('assistant-project-message').textContent = `记忆项目读取失败：${error.message}，请关闭后重试。`;
+  }
+}
+window.openAssistantProjectDialog = openAssistantProjectDialog;
+
+function closeAssistantProjectDialog() {
+  byId('assistant-project-dialog').close();
+}
+
+async function deleteAssistantProject(project) {
+  if (assistantState.chats.some((chat) => chat.projectId === project.id && assistantRequestStates.has(chat.id))) {
+    byId('assistant-status').textContent = '该项目下有会话正在回复，请完成后再删除项目。';
+    return;
+  }
+  const chatCount = assistantState.chats.filter((chat) => chat.projectId === project.id).length;
+  const confirmed = await window.siteDialog.confirm(
+    chatCount
+      ? `删除项目“${project.name}”？${chatCount} 个现有会话将保留并移到“未归属”，关联知识记忆和代码目录均会保留。`
+      : `删除项目“${project.name}”？关联知识记忆和代码目录均会保留。`,
+    { title: '删除项目', confirmLabel: '删除项目', danger: true, tone: 'danger' },
+  );
+  if (!confirmed) return;
+  try {
+    await request(`/api/assistant/projects/${encodeURIComponent(project.id)}`, { method: 'DELETE' });
+    for (const chat of assistantState.chats) {
+      if (chat.projectId === project.id) chat.projectId = '';
+    }
+    assistantCollapsedProjectIds.delete(project.id);
+    assistantProjectMenuId = '';
+    persistAssistantCollapsedProjects();
+    persistAssistantState();
+    await refreshAssistantProjects({ assignRecentToEmptyChat: false });
+  } catch (error) {
+    byId('assistant-status').textContent = `项目删除失败：${error.message}`;
+  }
+}
+
+function renderAssistantSkillOptions() {
+  const list = byId('assistant-skill-options');
+  const chat = activeAssistantChat();
+  const availableIds = new Set(assistantAvailableSkills.map((skill) => skill.id));
+  const selected = chat.skillIds.filter((id) => availableIds.has(id));
+  if (selected.length !== chat.skillIds.length) {
+    chat.skillIds = selected;
+    persistAssistantState();
+  }
+  byId('assistant-skill-label').textContent = selected.length ? `Skill ${selected.length}` : 'Skill';
+  list.replaceChildren();
+  if (!assistantAvailableSkills.length) {
+    const empty = document.createElement('div');
+    empty.className = 'assistant-skill-empty';
+    empty.textContent = '请先在智能配置中添加 Skill';
+    list.append(empty);
+    return;
+  }
+  const busy = assistantRequestStates.has(chat.id);
+  for (const skill of assistantAvailableSkills) {
+    const label = document.createElement('label');
+    label.className = 'assistant-skill-option';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = skill.id;
+    input.checked = selected.includes(skill.id);
+    input.disabled = busy;
+    const name = document.createElement('strong');
+    name.textContent = skill.name;
+    input.addEventListener('change', () => {
+      const active = activeAssistantChat();
+      active.skillIds = [...list.querySelectorAll('input:checked')].map((item) => item.value).slice(0, 10);
+      persistAssistantState();
+      byId('assistant-skill-label').textContent = active.skillIds.length ? `Skill ${active.skillIds.length}` : 'Skill';
+    });
+    label.append(input, name);
+    if (skill.description) {
+      const description = document.createElement('small');
+      description.textContent = skill.description;
+      label.append(description);
+    }
+    list.append(label);
+  }
+}
+
+async function refreshAssistantExtensions() {
+  try {
+    const data = await request('/api/assistant/extensions');
+    assistantAvailableSkills = Array.isArray(data.skills) ? data.skills : [];
+  } catch {
+    assistantAvailableSkills = [];
+  }
+  renderAssistantSkillOptions();
+}
+
+function renderAssistantConversationPanel() {
+  const workspace = document.querySelector('.assistant-workspace');
+  const button = byId('assistant-conversation-collapse');
+  workspace.classList.toggle('assistant-conversations-collapsed', assistantConversationPanelCollapsed);
+  button.textContent = assistantConversationPanelCollapsed ? '›' : '‹';
+  button.title = assistantConversationPanelCollapsed ? '展开会话列表' : '收起会话列表';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-expanded', String(!assistantConversationPanelCollapsed));
+}
+
+async function deleteAssistantConversation(chat, trigger) {
+  if (assistantRequestStates.has(chat.id)) {
+    byId('assistant-status').textContent = '请等待该会话回复完成后再删除。';
+    return;
+  }
+  if (assistantInteractionBlocked()) return;
+  if (!(await window.siteDialog.confirm(`删除会话“${chat.title}”？该会话的聊天记录、附件和智能体 Session 都会删除。`, {
+    title: '删除会话', confirmLabel: '删除会话', danger: true, tone: 'danger',
+  }))) return;
+  trigger.disabled = true;
+  try {
+    await request('/api/assistant/reset', {
+      method: 'POST',
+      body: JSON.stringify({ chatId: chat.id }),
+    });
+    assistantState.chats = assistantState.chats.filter((item) => item.id !== chat.id);
+    if (!assistantState.chats.length) assistantState.chats.push(newAssistantChat(recentAssistantProjectId()));
+    if (assistantState.activeChatId === chat.id) assistantState.activeChatId = assistantState.chats[0].id;
+    assistantConversationMenuChatId = '';
+    assistantRenamingChatId = '';
+    assistantPendingAttachments = [];
+    persistAssistantState();
+    byId('assistant-status').textContent = '';
+    byId('assistant-input').value = activeAssistantChat().draft;
+    renderAssistantConversations();
+    renderAssistantProjectContext();
+    renderPendingAssistantAttachments();
+    renderAssistantSkillOptions();
+    renderAssistantMessages();
+    updateAssistantAttachmentControls();
+  } catch (error) {
+    byId('assistant-status').textContent = `删除失败：${error.message}`;
+    trigger.disabled = false;
+  }
+}
+
+function positionAssistantMenu(menu, trigger) {
+  requestAnimationFrame(() => {
+    if (!menu.isConnected) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuWidth = menu.offsetWidth;
+    const menuHeight = menu.offsetHeight;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menuWidth - 8, triggerRect.right - menuWidth))}px`;
+    menu.style.top = `${triggerRect.bottom + menuHeight + 6 <= window.innerHeight
+      ? triggerRect.bottom + 4
+      : Math.max(8, triggerRect.top - menuHeight - 4)}px`;
+  });
+}
+
+function activateAssistantChat(chat) {
+  if (chat.id === assistantState.activeChatId || assistantInteractionBlocked()) return;
+  const current = activeAssistantChat();
+  current.draft = byId('assistant-input').value.slice(0, 8000);
+  if (current.title === '新对话' && current.draft.trim()) current.title = deriveAssistantChatTitle(current.draft, []);
+  assistantState.activeChatId = chat.id;
+  assistantConversationMenuChatId = '';
+  assistantProjectMenuId = '';
+  assistantRenamingChatId = '';
+  assistantPendingAttachments = [];
+  persistAssistantState();
+  byId('assistant-status').textContent = assistantRequestStates.get(chat.id)?.status || '';
+  byId('assistant-input').value = chat.draft;
+  renderAssistantConversations();
+  renderAssistantProjectContext();
+  renderPendingAssistantAttachments();
+  renderAssistantSkillOptions();
+  renderAssistantMessages();
+  updateAssistantAttachmentControls();
+  byId('assistant-input').focus();
+}
+
+function createAssistantConversationRow(chat) {
+  const row = document.createElement('div');
+  row.className = `assistant-conversation-row${chat.id === assistantState.activeChatId ? ' active' : ''}`;
+  row.setAttribute('role', 'listitem');
+  if (chat.id === assistantRenamingChatId) {
+    row.classList.add('renaming');
+    const form = document.createElement('form');
+    form.className = 'assistant-conversation-rename';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.maxLength = 60;
+    input.value = chat.title;
+    input.setAttribute('aria-label', '会话名称');
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.title = '保存名称';
+    save.setAttribute('aria-label', save.title);
+    save.textContent = '✓';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.title = '取消重命名';
+    cancel.setAttribute('aria-label', cancel.title);
+    cancel.textContent = '×';
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      assistantRenamingChatId = '';
+      renderAssistantConversations();
+    });
+    cancel.addEventListener('click', () => {
+      assistantRenamingChatId = '';
+      renderAssistantConversations();
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const nextTitle = input.value.trim();
+      if (!nextTitle) {
+        input.setCustomValidity('请输入会话名称');
+        input.reportValidity();
+        return;
+      }
+      chat.title = nextTitle.slice(0, 60);
+      chat.updatedAt = new Date().toISOString();
+      assistantRenamingChatId = '';
+      persistAssistantState();
+      renderAssistantConversations();
+    });
+    form.append(input, save, cancel);
+    row.append(form);
+    requestAnimationFrame(() => { input.focus(); input.select(); });
+    return row;
+  }
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'assistant-conversation-open';
+  open.setAttribute('aria-current', chat.id === assistantState.activeChatId ? 'true' : 'false');
+  const title = document.createElement('strong');
+  title.textContent = chat.title;
+  const detail = document.createElement('small');
+  detail.textContent = assistantRequestStates.has(chat.id)
+    ? `${assistantRequestStates.get(chat.id)?.interactions?.some((item) => item.status === 'pending') ? '等待确认' : '正在回复'} · ${formatAssistantConversationTime(chat.updatedAt)}`
+    : `${chat.messages.length} 条消息 · ${formatAssistantConversationTime(chat.updatedAt)}`;
+  open.append(title, detail);
+  open.addEventListener('click', () => activateAssistantChat(chat));
+  const actions = document.createElement('div');
+  actions.className = 'assistant-conversation-actions';
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'assistant-conversation-more';
+  more.title = `会话操作：${chat.title}`;
+  more.setAttribute('aria-label', more.title);
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-expanded', String(assistantConversationMenuChatId === chat.id));
+  more.textContent = '•••';
+  more.addEventListener('click', () => {
+    assistantProjectMenuId = '';
+    assistantConversationMenuChatId = assistantConversationMenuChatId === chat.id ? '' : chat.id;
+    renderAssistantConversations();
+  });
+  actions.append(more);
+  if (assistantConversationMenuChatId === chat.id) {
+    const menu = document.createElement('div');
+    menu.className = 'assistant-conversation-menu';
+    menu.setAttribute('role', 'menu');
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.setAttribute('role', 'menuitem');
+    rename.innerHTML = '<span aria-hidden="true">✎</span><span>重命名</span>';
+    rename.addEventListener('click', () => {
+      assistantConversationMenuChatId = '';
+      assistantRenamingChatId = chat.id;
+      renderAssistantConversations();
+    });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'danger';
+    remove.setAttribute('role', 'menuitem');
+    remove.innerHTML = '<span aria-hidden="true">⌫</span><span>删除</span>';
+    remove.addEventListener('click', () => void deleteAssistantConversation(chat, remove));
+    menu.append(rename, remove);
+    actions.append(menu);
+    positionAssistantMenu(menu, more);
+  }
+  row.append(open, actions);
+  return row;
+}
+
+function renderAssistantConversations() {
+  const list = byId('assistant-conversation-list');
+  list.replaceChildren();
+  const chats = [...assistantState.chats].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const knownIds = new Set(assistantProjects.map((project) => project.id));
+  const groups = assistantProjects.map((project) => ({ id: project.id, name: project.name, project }));
+  if (chats.some((chat) => !chat.projectId || !knownIds.has(chat.projectId))) {
+    groups.push({ id: '', name: '未归属', project: null });
+  }
+  if (!groups.length) {
+    const empty = document.createElement('div');
+    empty.className = 'assistant-project-list-empty';
+    empty.textContent = '新建项目并指定代码目录，会话将按项目归档。';
+    list.append(empty);
+    return;
+  }
+  for (const groupData of groups) {
+    const projectChats = chats.filter((chat) => groupData.id
+      ? chat.projectId === groupData.id
+      : !chat.projectId || !knownIds.has(chat.projectId));
+    const group = document.createElement('section');
+    group.className = 'assistant-project-group';
+    const header = document.createElement('div');
+    header.className = 'assistant-project-group-header';
+    header.tabIndex = 0;
+    header.setAttribute('aria-label', `${groupData.name}，展开或收起项目会话`);
+    const collapseId = groupData.id || UNASSIGNED_ASSISTANT_PROJECT_ID;
+    const collapsed = assistantCollapsedProjectIds.has(collapseId);
+    header.setAttribute('aria-expanded', String(!collapsed));
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'assistant-project-toggle';
+    toggle.title = collapsed ? '展开项目会话' : '收起项目会话';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.textContent = collapsed ? '›' : '⌄';
+    const toggleGroup = () => {
+      assistantProjectMenuId = '';
+      if (assistantCollapsedProjectIds.has(collapseId)) assistantCollapsedProjectIds.delete(collapseId);
+      else assistantCollapsedProjectIds.add(collapseId);
+      persistAssistantCollapsedProjects();
+      renderAssistantConversations();
+    };
+    header.addEventListener('click', (event) => {
+      if (event.target.closest('.assistant-project-more, .assistant-conversation-menu')) return;
+      toggleGroup();
+    });
+    header.addEventListener('keydown', (event) => {
+      if (event.target !== header || !['Enter', ' '].includes(event.key)) return;
+      event.preventDefault();
+      toggleGroup();
+    });
+    const title = document.createElement('div');
+    title.className = 'assistant-project-title';
+    title.title = groupData.name;
+    title.innerHTML = `<span class="assistant-project-folder" aria-hidden="true">▱</span><span></span>`;
+    title.querySelector('span:last-child').textContent = groupData.name;
+    header.append(toggle, title);
+    if (groupData.project) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'assistant-project-more';
+      more.title = `项目操作：${groupData.name}`;
+      more.setAttribute('aria-label', more.title);
+      more.setAttribute('aria-expanded', String(assistantProjectMenuId === groupData.id));
+      more.textContent = '•••';
+      more.addEventListener('click', () => {
+        assistantConversationMenuChatId = '';
+        assistantProjectMenuId = assistantProjectMenuId === groupData.id ? '' : groupData.id;
+        renderAssistantConversations();
+      });
+      header.append(more);
+      if (assistantProjectMenuId === groupData.id) {
+        const menu = document.createElement('div');
+        menu.className = 'assistant-conversation-menu';
+        menu.setAttribute('role', 'menu');
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.innerHTML = '<span aria-hidden="true">✎</span><span>编辑项目</span>';
+        edit.addEventListener('click', () => { assistantProjectMenuId = ''; openAssistantProjectDialog(groupData.project); });
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'danger';
+        remove.innerHTML = '<span aria-hidden="true">⌫</span><span>删除项目</span>';
+        remove.addEventListener('click', () => void deleteAssistantProject(groupData.project));
+        menu.append(edit, remove);
+        header.append(menu);
+        positionAssistantMenu(menu, more);
+      }
+    } else {
+      header.append(document.createElement('span'));
+    }
+    const chatList = document.createElement('div');
+    chatList.className = 'assistant-project-chats';
+    chatList.hidden = Boolean(collapsed);
+    for (const chat of projectChats) chatList.append(createAssistantConversationRow(chat));
+    if (!projectChats.length && !collapsed) {
+      const empty = document.createElement('div');
+      empty.className = 'assistant-project-empty';
+      empty.textContent = '暂无会话';
+      chatList.append(empty);
+    }
+    group.append(header, chatList);
+    list.append(group);
+  }
+}
+
+function formatAssistantFileSize(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function formatAssistantMessageTime(value) {
+  const timestamp = Date.parse(value || '');
+  if (!Number.isFinite(timestamp)) return '时间未知';
+  const date = new Date(timestamp);
+  const now = new Date();
+  const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date);
+  if (date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate()) return time;
+  const day = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(date);
+  return date.getFullYear() === now.getFullYear() ? `${day} ${time}` : `${date.getFullYear()}/${day} ${time}`;
+}
+
+function assistantAttachmentUrl(id) {
+  return `/api/assistant/attachments/${encodeURIComponent(id)}`;
+}
+
+function assistantGeneratedFileUrl(file, chatId, { download = false } = {}) {
+  return `/api/assistant/generated-files/${encodeURIComponent(file.id)}?chatId=${encodeURIComponent(chatId)}${download ? '&download=1' : ''}`;
+}
+
+let assistantMermaidInitialized = false;
+let assistantMermaidRenderSequence = 0;
+
+async function renderAssistantMermaidNodes(diagrams) {
+  if (!diagrams.length || !window.mermaid) return;
+  if (!assistantMermaidInitialized) {
+    window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
+    assistantMermaidInitialized = true;
+  }
+  for (const diagram of diagrams) {
+    const source = diagram.textContent || '';
+    try {
+      const renderId = `assistant-mermaid-${Date.now()}-${assistantMermaidRenderSequence += 1}`;
+      const rendered = await window.mermaid.render(renderId, source);
+      diagram.innerHTML = rendered.svg;
+      rendered.bindFunctions?.(diagram);
+      const figure = diagram.closest('.assistant-chat-mermaid');
+      if (figure) {
+        figure.querySelectorAll('.assistant-mermaid-download-menu button').forEach((button) => { button.disabled = false; });
+        updateAssistantMermaidZoom(figure, Number(figure.dataset.zoom) || 1);
+        bindAssistantMermaidViewportGestures(figure);
+      }
+    } catch (error) {
+      diagram.className = 'assistant-mermaid-error';
+      diagram.textContent = `Mermaid 图表语法无效，无法渲染。${error?.message ? `\n${error.message}` : ''}`;
+    }
+  }
+}
+
+function createAssistantMermaidCopyButton(source) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'assistant-mermaid-copy';
+  button.title = '复制 Mermaid 代码';
+  button.setAttribute('aria-label', '复制 Mermaid 代码');
+  const icon = document.createElement('span');
+  icon.className = 'assistant-copy-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  button.append(icon);
+  const reset = () => {
+    button.classList.remove('copied');
+    button.title = '复制 Mermaid 代码';
+    button.setAttribute('aria-label', '复制 Mermaid 代码');
+  };
+  button.addEventListener('mouseenter', reset);
+  button.addEventListener('focus', reset);
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(source);
+      button.classList.add('copied');
+      button.title = '已复制 Mermaid 代码';
+      button.setAttribute('aria-label', '已复制 Mermaid 代码');
+    } catch {
+      await window.siteDialog.prompt('浏览器未允许自动复制，请手动复制 Mermaid 代码。', source, {
+        title: '复制 Mermaid 代码', inputLabel: 'Mermaid 代码', confirmLabel: '关闭', readOnly: true,
+      });
+    }
+  });
+  return button;
+}
+
+function triggerAssistantDownload(blob, extension) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `mermaid-diagram-${new Date().toISOString().replace(/[:.]/g, '-')}.${extension}`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function assistantMermaidSvgMarkup(svg) {
+  const exported = svg.cloneNode(true);
+  exported.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  const natural = assistantMermaidNaturalSize(svg);
+  if (natural) {
+    exported.setAttribute('width', String(natural.width));
+    exported.setAttribute('height', String(natural.height));
+  }
+  exported.style.removeProperty('width');
+  exported.style.removeProperty('height');
+  exported.style.removeProperty('max-width');
+  exported.style.removeProperty('max-height');
+  return new XMLSerializer().serializeToString(exported);
+}
+
+function assistantMermaidNaturalSize(svg) {
+  const viewBox = (svg.getAttribute('viewBox') || '').trim().split(/[ ,]+/).map(Number);
+  const width = viewBox.length === 4 && viewBox[2] > 0 ? viewBox[2] : Number.parseFloat(svg.getAttribute('width'));
+  const height = viewBox.length === 4 && viewBox[3] > 0 ? viewBox[3] : Number.parseFloat(svg.getAttribute('height'));
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+function updateAssistantMermaidZoom(figure, zoom) {
+  const svg = figure.querySelector('.assistant-mermaid-chart svg');
+  const viewport = figure.querySelector('.assistant-mermaid-chart');
+  if (!svg || !viewport) return;
+  const natural = assistantMermaidNaturalSize(svg);
+  if (!natural) return;
+  const availableWidth = Math.max(160, viewport.clientWidth - 32);
+  const baseWidth = Math.min(natural.width, availableWidth);
+  const width = baseWidth * zoom;
+  const height = width * natural.height / natural.width;
+  figure.dataset.zoom = String(zoom);
+  figure.classList.toggle('zoomed', zoom > 1);
+  const diagram = figure.querySelector('.assistant-mermaid-chart .mermaid');
+  diagram.style.width = `${width}px`;
+  diagram.style.minHeight = `${height}px`;
+  svg.style.maxWidth = 'none';
+  svg.style.width = `${width}px`;
+  svg.style.height = `${height}px`;
+}
+
+function bindAssistantMermaidViewportGestures(figure) {
+  const viewport = figure.querySelector('.assistant-mermaid-chart');
+  if (!viewport || viewport.dataset.gesturesBound) return;
+  viewport.dataset.gesturesBound = 'true';
+  let dragState = null;
+  let pinchState = null;
+  let gestureStartZoom = 1;
+  const pointers = new Map();
+  const zoomAt = (nextZoom, clientX, clientY) => {
+    const previousZoom = Number(figure.dataset.zoom) || 1;
+    const clampedZoom = Math.max(.5, Math.min(4, nextZoom));
+    const svg = viewport.querySelector('svg');
+    if (!svg) return;
+    const viewportRect = viewport.getBoundingClientRect();
+    const svgRect = svg.getBoundingClientRect();
+    const relativeX = clientX - svgRect.left;
+    const relativeY = clientY - svgRect.top;
+    const contentX = viewport.scrollLeft + svgRect.left - viewportRect.left;
+    const contentY = viewport.scrollTop + svgRect.top - viewportRect.top;
+    updateAssistantMermaidZoom(figure, clampedZoom);
+    const viewportX = clientX - viewportRect.left;
+    const viewportY = clientY - viewportRect.top;
+    requestAnimationFrame(() => {
+      viewport.scrollLeft = Math.max(0, contentX + relativeX * clampedZoom / previousZoom - viewportX);
+      viewport.scrollTop = Math.max(0, contentY + relativeY * clampedZoom / previousZoom - viewportY);
+    });
+  };
+  viewport.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    const zoom = Number(figure.dataset.zoom) || 1;
+    zoomAt(zoom * Math.exp(-event.deltaY * .01), event.clientX, event.clientY);
+  }, { passive: false });
+  viewport.addEventListener('pointerdown', (event) => {
+    if (!event.target.closest('svg')) return;
+    const zoom = Number(figure.dataset.zoom) || 1;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+    if (event.pointerType === 'touch' || zoom > 1) viewport.setPointerCapture(event.pointerId);
+    if (pointers.size === 2 && [...pointers.values()].every((pointer) => pointer.type === 'touch')) {
+      const [first, second] = [...pointers.values()];
+      pinchState = { distance: Math.hypot(second.x - first.x, second.y - first.y), zoom };
+      dragState = null;
+      event.preventDefault();
+    } else if (pointers.size === 1 && zoom > 1) {
+      dragState = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+      viewport.classList.add('dragging');
+    }
+  });
+  viewport.addEventListener('pointermove', (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, { ...pointers.get(event.pointerId), x: event.clientX, y: event.clientY });
+    const currentZoom = Number(figure.dataset.zoom) || 1;
+    if (pinchState && pointers.size >= 2) {
+      const [first, second] = [...pointers.values()];
+      zoomAt(pinchState.zoom * Math.hypot(second.x - first.x, second.y - first.y) / pinchState.distance,
+        (first.x + second.x) / 2, (first.y + second.y) / 2);
+      event.preventDefault();
+    } else if (dragState && currentZoom > 1) {
+      viewport.scrollLeft = dragState.left - (event.clientX - dragState.x);
+      viewport.scrollTop = dragState.top - (event.clientY - dragState.y);
+      event.preventDefault();
+    }
+  });
+  const releasePointer = (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinchState = null;
+    if (!pointers.size) {
+      dragState = null;
+      viewport.classList.remove('dragging');
+    } else if ((Number(figure.dataset.zoom) || 1) > 1) {
+      const pointer = pointers.values().next().value;
+      dragState = { x: pointer.x, y: pointer.y, left: viewport.scrollLeft, top: viewport.scrollTop };
+    }
+  };
+  viewport.addEventListener('pointerup', releasePointer);
+  viewport.addEventListener('pointercancel', releasePointer);
+  viewport.addEventListener('lostpointercapture', releasePointer);
+  viewport.addEventListener('gesturestart', (event) => {
+    gestureStartZoom = Number(figure.dataset.zoom) || 1;
+    event.preventDefault();
+  }, { passive: false });
+  viewport.addEventListener('gesturechange', (event) => {
+    event.preventDefault();
+    const rect = viewport.getBoundingClientRect();
+    zoomAt(gestureStartZoom * event.scale, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }, { passive: false });
+}
+
+function openAssistantMermaidLightbox(svg) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'assistant-mermaid-lightbox';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'assistant-mermaid-lightbox-close';
+  close.textContent = '×';
+  close.title = '关闭全屏预览';
+  close.setAttribute('aria-label', close.title);
+  const viewport = document.createElement('div');
+  viewport.className = 'assistant-mermaid-lightbox-viewport';
+  const image = svg.cloneNode(true);
+  image.classList.add('assistant-mermaid-lightbox-image');
+  image.style.removeProperty('width');
+  image.style.removeProperty('height');
+  image.style.removeProperty('max-width');
+  image.style.removeProperty('max-height');
+  image.dataset.zoom = '1';
+  const natural = assistantMermaidNaturalSize(image);
+  const fitScale = natural
+    ? Math.min(1, window.innerWidth * .9 / natural.width, window.innerHeight * .85 / natural.height)
+    : 1;
+  const baseWidth = natural ? natural.width * fitScale : window.innerWidth * .8;
+  const baseHeight = natural ? natural.height * fitScale : window.innerHeight * .8;
+  image.style.width = `${baseWidth}px`;
+  image.style.height = `${baseHeight}px`;
+  let zoom = 1;
+  let suppressClick = false;
+  let pressOnImage = false;
+  let dragState = null;
+  let pinchState = null;
+  const pointers = new Map();
+  const clampZoom = (value) => Math.max(.5, Math.min(4, value));
+  const setZoom = (value, anchorX, anchorY) => {
+    const previousZoom = zoom;
+    const nextZoom = clampZoom(value);
+    if (Math.abs(nextZoom - previousZoom) < .001) return;
+    const rect = viewport.getBoundingClientRect();
+    const imageRect = image.getBoundingClientRect();
+    const relativeX = anchorX === undefined ? imageRect.width / 2 : anchorX - imageRect.left;
+    const relativeY = anchorY === undefined ? imageRect.height / 2 : anchorY - imageRect.top;
+    zoom = nextZoom;
+    image.dataset.zoom = String(zoom);
+    image.classList.toggle('zoomed', zoom > 1);
+    image.style.width = `${baseWidth * zoom}px`;
+    image.style.height = `${baseHeight * zoom}px`;
+    viewport.classList.toggle('pannable', zoom > 1);
+    if (zoom > 1) {
+      const paddingLeft = Number.parseFloat(getComputedStyle(viewport).paddingLeft) || 0;
+      const paddingTop = Number.parseFloat(getComputedStyle(viewport).paddingTop) || 0;
+      const viewportX = anchorX === undefined ? viewport.clientWidth / 2 : anchorX - rect.left;
+      const viewportY = anchorY === undefined ? viewport.clientHeight / 2 : anchorY - rect.top;
+      requestAnimationFrame(() => {
+        viewport.scrollLeft = Math.max(0, paddingLeft + relativeX * nextZoom / previousZoom - viewportX);
+        viewport.scrollTop = Math.max(0, paddingTop + relativeY * nextZoom / previousZoom - viewportY);
+      });
+    } else {
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+    }
+  };
+  close.addEventListener('click', () => dialog.close());
+  viewport.addEventListener('click', (event) => {
+    if (!pressOnImage && !image.contains(event.target)) return;
+    pressOnImage = false;
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    setZoom(zoom > 1 ? 1 : 4);
+  });
+  viewport.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    setZoom(zoom * Math.exp(-event.deltaY * .01), event.clientX, event.clientY);
+  }, { passive: false });
+  viewport.addEventListener('pointerdown', (event) => {
+    if (!image.contains(event.target)) return;
+    pressOnImage = true;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
+    if (event.pointerType === 'touch' || zoom > 1) viewport.setPointerCapture(event.pointerId);
+    if (pointers.size === 2 && [...pointers.values()].every((pointer) => pointer.type === 'touch')) {
+      const [first, second] = [...pointers.values()];
+      pinchState = {
+        distance: Math.hypot(second.x - first.x, second.y - first.y),
+        zoom,
+      };
+      dragState = null;
+      event.preventDefault();
+    } else if (pointers.size === 1 && zoom > 1) {
+      dragState = { x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+      viewport.classList.add('dragging');
+    }
+  });
+  viewport.addEventListener('pointermove', (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, { ...pointers.get(event.pointerId), x: event.clientX, y: event.clientY });
+    if (pinchState && pointers.size >= 2) {
+      const [first, second] = [...pointers.values()];
+      const distance = Math.hypot(second.x - first.x, second.y - first.y);
+      const centerX = (first.x + second.x) / 2;
+      const centerY = (first.y + second.y) / 2;
+      setZoom(pinchState.zoom * distance / pinchState.distance, centerX, centerY);
+      suppressClick = true;
+      event.preventDefault();
+    } else if (dragState && zoom > 1) {
+      const deltaX = event.clientX - dragState.x;
+      const deltaY = event.clientY - dragState.y;
+      if (Math.abs(deltaX) + Math.abs(deltaY) > 3) suppressClick = true;
+      viewport.scrollLeft = dragState.left - deltaX;
+      viewport.scrollTop = dragState.top - deltaY;
+      event.preventDefault();
+    }
+  });
+  const releasePointer = (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) pinchState = null;
+    if (!pointers.size) {
+      dragState = null;
+      viewport.classList.remove('dragging');
+      window.setTimeout(() => {
+        suppressClick = false;
+        pressOnImage = false;
+      }, 0);
+    } else if (zoom > 1) {
+      const remaining = pointers.values().next().value;
+      dragState = { x: remaining.x, y: remaining.y, left: viewport.scrollLeft, top: viewport.scrollTop };
+    }
+  };
+  viewport.addEventListener('pointerup', releasePointer);
+  viewport.addEventListener('pointercancel', releasePointer);
+  viewport.addEventListener('lostpointercapture', releasePointer);
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  viewport.append(image);
+  dialog.append(close, viewport);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+async function downloadAssistantMermaid(figure, format) {
+  const svg = figure.querySelector('.assistant-mermaid-chart svg');
+  const source = figure.querySelector('.assistant-mermaid-code')?.textContent || '';
+  if (!svg) return;
+  if (format === 'code') {
+    triggerAssistantDownload(new Blob([source], { type: 'text/plain;charset=utf-8' }), 'mermaid');
+    return;
+  }
+  const markup = assistantMermaidSvgMarkup(svg);
+  if (format === 'svg') {
+    triggerAssistantDownload(new Blob([markup], { type: 'image/svg+xml;charset=utf-8' }), 'svg');
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml;charset=utf-8' }));
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const natural = assistantMermaidNaturalSize(svg) || { width: image.naturalWidth, height: image.naturalHeight };
+    const ratio = Math.min(2, 8192 / Math.max(natural.width, natural.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(natural.width * ratio));
+    canvas.height = Math.max(1, Math.round(natural.height * ratio));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error('PNG 图片生成失败')), 'image/png'));
+    triggerAssistantDownload(blob, 'png');
+  } catch (error) {
+    await window.siteDialog.alert(`PNG 下载失败：${error.message}`, { title: '下载失败', tone: 'danger' });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function createAssistantMermaidViewer(source) {
+  const figure = document.createElement('figure');
+  figure.className = 'assistant-chat-mermaid';
+  figure.dataset.zoom = '1';
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'assistant-chat-mermaid-toolbar';
+  const tabs = document.createElement('div');
+  tabs.className = 'assistant-mermaid-tabs';
+  const chartTab = document.createElement('button');
+  chartTab.type = 'button';
+  chartTab.className = 'active';
+  chartTab.textContent = '图表';
+  chartTab.setAttribute('aria-pressed', 'true');
+  const codeTab = document.createElement('button');
+  codeTab.type = 'button';
+  codeTab.textContent = '代码';
+  codeTab.setAttribute('aria-pressed', 'false');
+  tabs.append(chartTab, codeTab);
+
+  const actions = document.createElement('div');
+  actions.className = 'assistant-mermaid-actions';
+  const zoomOut = document.createElement('button');
+  zoomOut.type = 'button';
+  zoomOut.className = 'assistant-mermaid-zoom';
+  zoomOut.textContent = '−';
+  zoomOut.title = '缩小图表';
+  zoomOut.setAttribute('aria-label', zoomOut.title);
+  const zoomIn = document.createElement('button');
+  zoomIn.type = 'button';
+  zoomIn.className = 'assistant-mermaid-zoom';
+  zoomIn.textContent = '+';
+  zoomIn.title = '放大图表';
+  zoomIn.setAttribute('aria-label', zoomIn.title);
+
+  const download = document.createElement('details');
+  download.className = 'assistant-mermaid-download-menu';
+  const downloadSummary = document.createElement('summary');
+  downloadSummary.textContent = '下载';
+  const downloadList = document.createElement('div');
+  downloadList.className = 'assistant-mermaid-download-list';
+  downloadList.setAttribute('role', 'group');
+  for (const [format, label] of [['svg', '下载 SVG'], ['png', '下载 PNG'], ['code', '下载代码']]) {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.textContent = label;
+    option.disabled = true;
+    option.addEventListener('click', () => {
+      download.open = false;
+      void downloadAssistantMermaid(figure, format);
+    });
+    downloadList.append(option);
+  }
+  download.append(downloadSummary, downloadList);
+
+  const fullscreen = document.createElement('button');
+  fullscreen.type = 'button';
+  fullscreen.className = 'assistant-mermaid-fullscreen';
+  fullscreen.textContent = '全屏';
+  fullscreen.title = '全屏预览';
+  fullscreen.setAttribute('aria-label', fullscreen.title);
+  const copy = createAssistantMermaidCopyButton(source);
+  copy.title = '复制 Mermaid 代码';
+  actions.append(zoomOut, zoomIn, download, fullscreen, copy);
+  toolbar.append(tabs, actions);
+
+  const chart = document.createElement('div');
+  chart.className = 'assistant-mermaid-chart';
+  const diagram = document.createElement('div');
+  diagram.className = 'mermaid';
+  diagram.textContent = source;
+  chart.append(diagram);
+  const code = document.createElement('pre');
+  code.className = 'assistant-mermaid-code';
+  code.textContent = source;
+  code.hidden = true;
+  const copyLabel = document.createElement('span');
+  copyLabel.className = 'assistant-mermaid-copy-label';
+  copyLabel.textContent = '复制';
+  copy.append(copyLabel);
+  chartTab.addEventListener('click', () => {
+    figure.classList.remove('code-mode');
+    chart.hidden = false;
+    code.hidden = true;
+    chartTab.classList.add('active');
+    codeTab.classList.remove('active');
+    chartTab.setAttribute('aria-pressed', 'true');
+    codeTab.setAttribute('aria-pressed', 'false');
+    updateAssistantMermaidZoom(figure, Number(figure.dataset.zoom) || 1);
+  });
+  codeTab.addEventListener('click', () => {
+    figure.classList.add('code-mode');
+    chart.hidden = true;
+    code.hidden = false;
+    codeTab.classList.add('active');
+    chartTab.classList.remove('active');
+    codeTab.setAttribute('aria-pressed', 'true');
+    chartTab.setAttribute('aria-pressed', 'false');
+  });
+  zoomOut.addEventListener('click', () => updateAssistantMermaidZoom(figure, Math.max(.5, (Number(figure.dataset.zoom) || 1) - .25)));
+  zoomIn.addEventListener('click', () => updateAssistantMermaidZoom(figure, Math.min(3, (Number(figure.dataset.zoom) || 1) + .25)));
+  fullscreen.addEventListener('click', () => {
+    const svg = figure.querySelector('.assistant-mermaid-chart svg');
+    if (svg) openAssistantMermaidLightbox(svg);
+  });
+  figure.append(toolbar, chart, code);
+  return { figure, diagram };
+}
+
+function extractAssistantMermaidBlocks(container, { copySource = false } = {}) {
+  return [...container.querySelectorAll('pre > code.language-mermaid')].map((code) => {
+    if (!copySource) {
+      const diagram = document.createElement('div');
+      diagram.className = 'mermaid';
+      diagram.textContent = code.textContent;
+      code.parentElement.replaceWith(diagram);
+      return diagram;
+    }
+    const viewer = createAssistantMermaidViewer(code.textContent);
+    code.parentElement.replaceWith(viewer.figure);
+    return viewer.diagram;
+  });
+}
+
+function enhanceAssistantMarkdownPreview(preview) {
+  for (const table of [...preview.querySelectorAll('table')]) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'assistant-markdown-table-wrap';
+    table.replaceWith(wrapper);
+    wrapper.append(table);
+  }
+}
+
+async function renderAssistantMarkdownPreview(body, url) {
+  const loading = document.createElement('div');
+  loading.className = 'assistant-file-preview-loading';
+  loading.textContent = '正在加载文档…';
+  body.append(loading);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`文档读取失败 (${response.status})`);
+    const markdown = await response.text();
+    const preview = document.createElement('article');
+    preview.className = 'assistant-markdown-preview';
+    preview.innerHTML = window.DOMPurify.sanitize(window.marked.parse(markdown, { gfm: true, breaks: false }), {
+      USE_PROFILES: { html: true },
+    });
+    enhanceAssistantMarkdownPreview(preview);
+    body.replaceChildren(preview);
+    const diagrams = extractAssistantMermaidBlocks(preview);
+    await renderAssistantMermaidNodes(diagrams);
+  } catch (error) {
+    loading.className = 'assistant-file-preview-error';
+    loading.textContent = error.message;
+  }
+}
+
+async function renderAssistantMermaidPreview(body, url) {
+  const loading = document.createElement('div');
+  loading.className = 'assistant-file-preview-loading';
+  loading.textContent = '正在渲染 Mermaid 图表…';
+  body.append(loading);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`图表读取失败 (${response.status})`);
+    const diagram = document.createElement('div');
+    diagram.className = 'mermaid';
+    diagram.textContent = await response.text();
+    const preview = document.createElement('article');
+    preview.className = 'assistant-markdown-preview assistant-mermaid-preview';
+    preview.append(diagram);
+    body.replaceChildren(preview);
+    await renderAssistantMermaidNodes([diagram]);
+  } catch (error) {
+    loading.className = 'assistant-file-preview-error';
+    loading.textContent = error.message;
+  }
+}
+
+function openAssistantGeneratedPreview(file, chatId) {
+  const dialog = byId('assistant-file-preview-dialog');
+  const url = assistantGeneratedFileUrl(file, chatId);
+  byId('assistant-file-preview-title').textContent = file.filename;
+  byId('assistant-file-preview-path').textContent = file.path;
+  byId('assistant-file-preview-new-window').href = url;
+  const download = byId('assistant-file-preview-download');
+  download.href = assistantGeneratedFileUrl(file, chatId, { download: true });
+  download.download = file.filename;
+  const body = byId('assistant-file-preview-body');
+  body.replaceChildren();
+  if (file.mimeType === 'text/markdown') {
+    void renderAssistantMarkdownPreview(body, url);
+  } else if (file.mimeType === 'text/mermaid') {
+    void renderAssistantMermaidPreview(body, url);
+  } else if (file.mimeType.startsWith('image/')) {
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = file.filename;
+    body.append(image);
+  } else {
+    const frame = document.createElement('iframe');
+    frame.src = url;
+    frame.title = file.filename;
+    body.append(frame);
+  }
+  dialog.showModal();
+}
+
+function createAssistantMessageAttachments(attachments) {
+  const container = document.createElement('div');
+  container.className = 'assistant-message-attachments';
+  for (const attachment of normalizeAssistantAttachments(attachments)) {
+    const link = document.createElement('a');
+    link.className = `assistant-message-attachment${attachment.previewable ? ' image' : ''}`;
+    link.href = assistantAttachmentUrl(attachment.id);
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.title = attachment.filename;
+    if (attachment.previewable) {
+      const image = document.createElement('img');
+      image.src = link.href;
+      image.alt = attachment.filename;
+      link.append(image);
+    } else {
+      const fileMark = document.createElement('span');
+      fileMark.className = 'assistant-file-mark';
+      fileMark.textContent = 'FILE';
+      link.append(fileMark);
+    }
+    const detail = document.createElement('span');
+    const name = document.createElement('strong');
+    name.textContent = attachment.filename;
+    const size = document.createElement('small');
+    size.textContent = formatAssistantFileSize(attachment.size);
+    detail.append(name, size);
+    link.append(detail);
+    container.append(link);
+  }
+  return container;
+}
+
+function createAssistantGeneratedFiles(files, chatId) {
+  const container = document.createElement('section');
+  container.className = 'assistant-generated-files';
+  const heading = document.createElement('strong');
+  heading.className = 'assistant-generated-files-heading';
+  heading.textContent = '生成文件';
+  container.append(heading);
+  for (const file of normalizeAssistantGeneratedFiles(files)) {
+    const item = document.createElement('article');
+    item.className = 'assistant-generated-file';
+    const mark = document.createElement('span');
+    mark.className = 'assistant-generated-file-mark';
+    mark.textContent = (file.filename.split('.').pop() || 'FILE').slice(0, 5).toUpperCase();
+    const detail = document.createElement('div');
+    detail.className = 'assistant-generated-file-detail';
+    const name = document.createElement('strong');
+    name.textContent = file.filename;
+    const meta = document.createElement('small');
+    meta.textContent = `${file.previewable ? '可预览' : '可下载'} · ${formatAssistantFileSize(file.size)}`;
+    detail.append(name, meta);
+    const actions = document.createElement('div');
+    actions.className = 'assistant-generated-file-actions';
+    if (file.previewable) {
+      const open = document.createElement('button');
+      open.className = 'assistant-generated-file-open';
+      open.type = 'button';
+      open.textContent = '预览';
+      open.addEventListener('click', () => openAssistantGeneratedPreview(file, chatId));
+      actions.append(open);
+    }
+    const download = document.createElement('a');
+    download.className = 'assistant-generated-file-download';
+    download.href = assistantGeneratedFileUrl(file, chatId, { download: true });
+    download.download = file.filename;
+    download.textContent = '下载';
+    actions.append(download);
+    item.append(mark, detail, actions);
+    const pathDetails = document.createElement('details');
+    pathDetails.className = 'assistant-generated-file-path';
+    const summary = document.createElement('summary');
+    summary.textContent = file.sourceType === 'markdown-document' ? '查看存储位置' : '查看文件路径';
+    const pathRow = document.createElement('div');
+    const code = document.createElement('code');
+    code.textContent = file.path;
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = file.sourceType === 'markdown-document' ? '复制位置' : '复制路径';
+    copy.addEventListener('click', async () => {
+      const copyLabel = file.sourceType === 'markdown-document' ? '复制位置' : '复制路径';
+      try {
+        await navigator.clipboard.writeText(file.path);
+        copy.textContent = '已复制';
+        window.setTimeout(() => { copy.textContent = copyLabel; }, 1600);
+      } catch {
+        await window.siteDialog.prompt('浏览器未允许自动复制，请手动复制文件路径。', file.path, {
+          title: '文件路径', inputLabel: '完整路径', confirmLabel: '关闭', readOnly: true,
+        });
+      }
+    });
+    pathRow.append(code, copy);
+    pathDetails.append(summary, pathRow);
+    item.append(pathDetails);
+    container.append(item);
+  }
+  return container;
+}
+
+function updateAssistantAttachmentControls() {
+  const activeBusy = assistantRequestStates.has(activeAssistantChat().id);
+  const send = byId('assistant-send');
+  const stop = byId('assistant-stop');
+  const requestState = assistantRequestStates.get(activeAssistantChat().id);
+  send.disabled = activeBusy;
+  send.hidden = activeBusy;
+  stop.hidden = !activeBusy;
+  stop.disabled = !requestState?.taskId || requestState?.stopping === true;
+  stop.querySelector('span:last-child').textContent = requestState?.stopping ? '正在终止' : '终止';
+  byId('assistant-skill-toggle').disabled = activeBusy;
+  byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy; });
+  const unavailable = activeBusy || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
+  byId('assistant-attach').disabled = unavailable;
+  byId('assistant-file-input').disabled = unavailable;
+}
+
+function renderPendingAssistantAttachments() {
+  const container = byId('assistant-pending-attachments');
+  container.replaceChildren();
+  container.hidden = assistantPendingAttachments.length === 0;
+  for (const attachment of assistantPendingAttachments) {
+    const item = document.createElement('div');
+    item.className = 'assistant-pending-attachment';
+    if (attachment.previewable) {
+      const image = document.createElement('img');
+      image.src = assistantAttachmentUrl(attachment.id);
+      image.alt = '';
+      item.append(image);
+    } else {
+      const fileMark = document.createElement('span');
+      fileMark.className = 'assistant-file-mark';
+      fileMark.textContent = 'FILE';
+      item.append(fileMark);
+    }
+    const detail = document.createElement('span');
+    detail.className = 'assistant-pending-detail';
+    const name = document.createElement('strong');
+    name.textContent = attachment.filename;
+    const size = document.createElement('small');
+    size.textContent = formatAssistantFileSize(attachment.size);
+    detail.append(name, size);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.title = `移除 ${attachment.filename}`;
+    remove.setAttribute('aria-label', remove.title);
+    remove.textContent = '×';
+    remove.addEventListener('click', async () => {
+      remove.disabled = true;
+      try {
+        await request(`${assistantAttachmentUrl(attachment.id)}?chatId=${encodeURIComponent(activeAssistantChat().id)}`, {
+          method: 'DELETE',
+        });
+        assistantPendingAttachments = assistantPendingAttachments.filter((item) => item.id !== attachment.id);
+        byId('assistant-status').textContent = '';
+        renderPendingAssistantAttachments();
+      } catch (error) {
+        byId('assistant-status').textContent = `移除失败：${error.message}`;
+        remove.disabled = false;
+      }
+    });
+    item.append(detail, remove);
+    container.append(item);
+  }
+  updateAssistantAttachmentControls();
+}
+
+async function uploadAssistantFiles(fileList) {
+  if (byId('assistant-send').disabled) return;
+  const chatId = activeAssistantChat().id;
+  const available = Math.max(0, 5 - assistantPendingAttachments.length - assistantUploadsInFlight);
+  const files = [...fileList].filter(Boolean).slice(0, available);
+  if (!files.length) {
+    byId('assistant-status').textContent = available ? '没有可上传的文件。' : '每条消息最多添加 5 个附件。';
+    return;
+  }
+  const skipped = fileList.length - files.length;
+  assistantUploadsInFlight += files.length;
+  updateAssistantAttachmentControls();
+  byId('assistant-status').textContent = `正在上传 ${files.length} 个附件…`;
+  const errors = [];
+  await Promise.all(files.map(async (file, index) => {
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name || '附件'}超过 10 MB`);
+      const filename = file.name || `pasted-image-${Date.now()}-${index + 1}.png`;
+      const response = await fetch(`/api/assistant/attachments?chatId=${encodeURIComponent(chatId)}`, {
+        method: 'POST',
+        headers: {
+          'content-type': file.type || 'application/octet-stream',
+          'x-file-name': encodeURIComponent(filename),
+        },
+        body: file,
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || `上传失败 (${response.status})`);
+      assistantPendingAttachments.push(payload.attachment);
+    } catch (error) {
+      errors.push(error.message);
+    } finally {
+      assistantUploadsInFlight -= 1;
+    }
+  }));
+  renderPendingAssistantAttachments();
+  if (errors.length) {
+    byId('assistant-status').textContent = errors.join('；');
+  } else if (skipped > 0) {
+    byId('assistant-status').textContent = `已添加 ${files.length} 个附件；每条消息最多 5 个。`;
+  } else {
+    byId('assistant-status').textContent = `已添加 ${files.length} 个附件。`;
+  }
+  updateAssistantAttachmentControls();
+}
+
+async function respondAssistantInteraction(chatId, interaction, choice, customText = '') {
+  const state = assistantRequestStates.get(chatId);
+  if (!state || interaction.status !== 'pending' || interaction.responding) return;
+  const normalizedCustomText = choice.id === '__custom__' ? customText.trim() : '';
+  if (choice.id === '__custom__' && !normalizedCustomText) {
+    interaction.error = '请输入其他方案';
+    if (assistantState.activeChatId === chatId) renderAssistantMessages();
+    return;
+  }
+  interaction.responding = true;
+  interaction.error = '';
+  if (assistantState.activeChatId === chatId) renderAssistantMessages();
+  try {
+    const result = await request(`/api/assistant/interactions/${interaction.id}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ chatId, choiceId: choice.id, customText: normalizedCustomText }),
+    });
+    interaction.status = 'answered';
+    interaction.choiceId = choice.id;
+    interaction.choiceLabel = choice.label;
+    interaction.customText = result.interaction?.response?.customText || normalizedCustomText;
+    interaction.responding = false;
+    recordAssistantProgress(state, choice.id === '__custom__'
+      ? '已提交其他方案，智能体继续执行…'
+      : `已选择“${choice.label}”，智能体继续执行…`);
+    renderAssistantConversations();
+  } catch (error) {
+    interaction.responding = false;
+    interaction.error = error.message;
+  }
+  if (assistantState.activeChatId === chatId) {
+    byId('assistant-status').textContent = state.status || '';
+    renderAssistantMessages();
+  }
+}
+
+function mergeAssistantInteractions(chatId, interactions) {
+  const state = assistantRequestStates.get(chatId);
+  if (!state || !Array.isArray(interactions)) return false;
+  let changed = false;
+  for (const interaction of interactions) {
+    if (!interaction?.id || state.interactions.some((item) => item.id === interaction.id)) continue;
+    state.interactions.push(interaction);
+    changed = true;
+  }
+  if (changed) {
+    recordAssistantProgress(state, '等待你确认后继续执行…');
+    renderAssistantConversations();
+    if (assistantState.activeChatId === chatId) {
+      byId('assistant-status').textContent = state.status;
+      renderAssistantMessages();
+    }
+  }
+  return changed;
+}
+
+async function pollAssistantInteractions(chatId) {
+  const state = assistantRequestStates.get(chatId);
+  if (!state || state.interactionPollInFlight) return;
+  state.interactionPollInFlight = true;
+  try {
+    const taskQuery = state.taskId ? `&taskId=${encodeURIComponent(state.taskId)}` : '';
+    const data = await request(`/api/assistant/interactions?chatId=${encodeURIComponent(chatId)}${taskQuery}`);
+    mergeAssistantInteractions(chatId, data.interactions);
+  } catch {}
+  finally { state.interactionPollInFlight = false; }
+}
+
+function createAssistantInteractionCard(chatId, interaction) {
+  const card = document.createElement('section');
+  card.className = 'assistant-interaction-card';
+  const heading = document.createElement('div');
+  heading.className = 'assistant-interaction-heading';
+  const title = document.createElement('strong');
+  title.textContent = interaction.title;
+  const state = document.createElement('span');
+  state.textContent = interaction.status === 'answered'
+    ? `已选择：${interaction.choiceLabel || '已确认'}`
+    : '需要你的确认';
+  heading.append(title, state);
+  const message = document.createElement('p');
+  message.textContent = interaction.message;
+  const choices = document.createElement('div');
+  choices.className = 'assistant-interaction-choices';
+  for (const choice of interaction.options || []) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `assistant-interaction-choice ${choice.tone || 'default'}`;
+    button.disabled = interaction.responding || interaction.status !== 'pending';
+    const label = document.createElement('strong');
+    label.textContent = choice.label;
+    button.append(label);
+    if (choice.description) {
+      const description = document.createElement('small');
+      description.textContent = choice.description;
+      button.append(description);
+    }
+    if (interaction.choiceId === choice.id) button.classList.add('selected');
+    button.addEventListener('click', () => void respondAssistantInteraction(chatId, interaction, choice));
+    choices.append(button);
+  }
+  const custom = document.createElement('div');
+  custom.className = `assistant-interaction-custom${interaction.choiceId === '__custom__' ? ' selected' : ''}`;
+  const customLabel = document.createElement('label');
+  customLabel.textContent = interaction.status === 'answered' && interaction.choiceId === '__custom__'
+    ? '已提交的其他方案'
+    : '其他方案';
+  const customControls = document.createElement('div');
+  customControls.className = 'assistant-interaction-custom-controls';
+  const customInput = document.createElement('textarea');
+  customInput.rows = 2;
+  customInput.maxLength = 2000;
+  customInput.placeholder = '输入你的处理方式或补充要求';
+  customInput.value = interaction.customText || interaction.customDraft || '';
+  customInput.disabled = interaction.responding || interaction.status !== 'pending';
+  customInput.setAttribute('aria-label', '其他方案');
+  const customSubmit = document.createElement('button');
+  customSubmit.type = 'button';
+  customSubmit.textContent = '提交';
+  customSubmit.disabled = customInput.disabled || !customInput.value.trim();
+  customInput.addEventListener('input', () => {
+    interaction.customDraft = customInput.value;
+    interaction.error = '';
+    customSubmit.disabled = !customInput.value.trim();
+  });
+  customSubmit.addEventListener('click', () => void respondAssistantInteraction(
+    chatId,
+    interaction,
+    { id: '__custom__', label: '自定义方案' },
+    customInput.value,
+  ));
+  customControls.append(customInput, customSubmit);
+  custom.append(customLabel, customControls);
+  card.append(heading, message, choices);
+  if (interaction.status === 'pending' || interaction.choiceId === '__custom__') card.append(custom);
+  if (interaction.responding || interaction.error || interaction.status === 'answered') {
+    const feedback = document.createElement('div');
+    feedback.className = `assistant-interaction-feedback${interaction.error ? ' error' : ''}${interaction.status === 'answered' ? ' continuing' : ''}`;
+    if (interaction.status === 'answered' && !interaction.error) {
+      const indicator = document.createElement('span');
+      indicator.className = 'assistant-progress-indicator';
+      indicator.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.textContent = interaction.choiceId === '__custom__'
+        ? '已提交其他方案，智能体正在继续执行…'
+        : `已确认“${interaction.choiceLabel || '当前选项'}”，智能体正在继续执行…`;
+      feedback.append(indicator, text);
+    } else {
+      feedback.textContent = interaction.error || '正在提交选择…';
+    }
+    card.append(feedback);
+  }
+  return card;
+}
+
+function createAssistantMessageActions(source, { markdown = false, messageElement } = {}) {
+  const actions = document.createElement('div');
+  actions.className = 'assistant-message-actions';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'assistant-message-copy';
+  const copyLabel = markdown ? '复制 Markdown' : '复制消息';
+  copy.title = copyLabel;
+  copy.setAttribute('aria-label', copyLabel);
+  const icon = document.createElement('span');
+  icon.className = 'assistant-copy-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  copy.append(icon);
+  const resetCopyState = () => {
+    copy.classList.remove('copied');
+    copy.title = copyLabel;
+    copy.setAttribute('aria-label', copyLabel);
+  };
+  (messageElement || actions).addEventListener('mouseenter', resetCopyState);
+  copy.addEventListener('focus', resetCopyState);
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(source);
+      copy.classList.add('copied');
+      copy.title = '已复制';
+      copy.setAttribute('aria-label', '已复制');
+    } catch {
+      await window.siteDialog.prompt(`浏览器未允许自动复制，请手动复制${markdown ? ' Markdown' : '消息'}内容。`, source, {
+        title: copyLabel, inputLabel: markdown ? 'Markdown 内容' : '消息内容', confirmLabel: '关闭', readOnly: true,
+      });
+    }
+  });
+  actions.append(copy);
+  return actions;
+}
+
+function appendStandingMemoryWarning(parent, standing) {
+  if (!standing?.warning) return;
+  const notice = document.createElement('div');
+  notice.className = 'assistant-standing-warning';
+  notice.setAttribute('role', 'status');
+  notice.textContent = standing.warning;
+  if (Array.isArray(standing.omitted) && standing.omitted.length) {
+    const details = document.createElement('details');
+    const heading = document.createElement('summary');
+    heading.textContent = '查看本次未携带的规范';
+    const list = document.createElement('ul');
+    for (const entry of standing.omitted) {
+      const row = document.createElement('li'); row.textContent = entry.title; list.append(row);
+    }
+    details.append(heading, list); notice.append(details);
+  }
+  parent.append(notice);
+}
+
+function renderAssistantMessages(pendingText) {
+  const list = byId('assistant-messages');
+  const chat = activeAssistantChat();
+  const messages = chat.messages;
+  const requestState = assistantRequestStates.get(chat.id);
+  const effectivePendingText = pendingText === undefined
+    ? (requestState?.streamedText ?? null)
+    : pendingText;
+  list.replaceChildren();
+  if (!messages.length && effectivePendingText === null) {
+    const empty = document.createElement('section');
+    empty.className = 'assistant-empty';
+    const heading = document.createElement('h2');
+    heading.textContent = '与你配置的智能体直接交流';
+    const capabilities = document.createElement('ol');
+    for (const capability of [
+      '沿用“智能配置”中的智能体与模型，若未配置模型需先前往“智能配置”中进行配置；',
+      '支持关联本地知识库，读取智能工具箱中的内容，能够立即成为懂你的私人助手；',
+      '兼具编程助手能力，内置 Harness 机制及记忆能力，辅助完成开发、验证与经验积累；',
+      '支持控制本机，可执行自定义规则与工作流，灵活处理日常操作和自动化任务；',
+      '经过个性化改造，支持问题确认、文档及图片预览下载等；',
+      '以上能力也可通过机器人交互使用。',
+    ]) {
+      const item = document.createElement('li');
+      item.textContent = capability;
+      capabilities.append(item);
+    }
+    empty.append(heading, capabilities);
+    list.append(empty);
+    return;
+  }
+  for (const message of messages) {
+    const item = document.createElement('article');
+    item.className = `assistant-message ${message.role === 'user' ? 'user' : (message.role === 'error' ? 'assistant error' : 'assistant')}`;
+    const role = document.createElement('span');
+    role.className = 'assistant-message-meta';
+    const speaker = document.createElement('span');
+    speaker.className = 'assistant-message-role';
+    speaker.textContent = message.role === 'user' ? '你' : '在线助手';
+    const time = document.createElement('time');
+    time.className = 'assistant-message-time';
+    if (message.createdAt) time.dateTime = message.createdAt;
+    time.textContent = formatAssistantMessageTime(message.createdAt);
+    role.append(speaker, time);
+    const content = document.createElement('div');
+    content.className = 'assistant-message-content';
+    if (message.role === 'assistant' && window.marked && window.DOMPurify) {
+      content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(message.text, { gfm: true, breaks: false }), { USE_PROFILES: { html: true } });
+      void renderAssistantMermaidNodes(extractAssistantMermaidBlocks(content, { copySource: true }));
+    } else {
+      content.textContent = message.text;
+    }
+    item.append(role);
+    appendStandingMemoryWarning(item, message.standingMemory);
+    if (message.text) item.append(content);
+    if (message.attachments?.length) item.append(createAssistantMessageAttachments(message.attachments));
+    if (message.generatedFiles?.length) item.append(createAssistantGeneratedFiles(message.generatedFiles, chat.id));
+    if (message.role === 'assistant' && message.knowledgeCandidate?.id && window.mountDevelopmentMemoryConfirmation) {
+      const memory = document.createElement('div');
+      item.append(memory);
+      window.mountDevelopmentMemoryConfirmation(memory, message.knowledgeCandidate.id, {
+        currentProjectId: assistantProjectById(chat.projectId)?.memoryProjectId || '',
+      });
+    }
+    if (message.text) item.append(createAssistantMessageActions(message.text, { markdown: message.role === 'assistant', messageElement: item }));
+    list.append(item);
+  }
+  if (effectivePendingText !== null) {
+    const item = document.createElement('article');
+    item.className = 'assistant-message assistant pending';
+    const role = document.createElement('span');
+    role.className = 'assistant-message-role';
+    role.textContent = '在线助手';
+    const content = document.createElement('div');
+    content.className = 'assistant-message-content';
+    if (effectivePendingText) {
+      content.textContent = effectivePendingText;
+    } else {
+      const heading = document.createElement('div');
+      heading.className = 'assistant-progress-heading';
+      const indicator = document.createElement('span');
+      indicator.className = 'assistant-progress-indicator';
+      indicator.setAttribute('aria-hidden', 'true');
+      const title = document.createElement('strong');
+      title.textContent = '执行进度';
+      heading.append(indicator, title);
+      const progress = document.createElement('ol');
+      progress.className = 'assistant-progress-list';
+      const steps = requestState?.progressSteps?.length
+        ? requestState.progressSteps
+        : [requestState?.status || '正在启动智能体…'];
+      for (const [index, step] of steps.entries()) {
+        const row = document.createElement('li');
+        row.classList.toggle('current', index === steps.length - 1);
+        row.textContent = step;
+        progress.append(row);
+      }
+      content.append(heading, progress);
+    }
+    for (const interaction of requestState?.interactions || []) {
+      content.append(createAssistantInteractionCard(chat.id, interaction));
+    }
+    item.append(role);
+    appendStandingMemoryWarning(item, requestState?.standingMemory);
+    item.append(content);
+    list.append(item);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+function recordAssistantProgress(state, text) {
+  const normalized = typeof text === 'string' ? text.trim() : '';
+  if (!state || !normalized) return;
+  state.status = normalized;
+  state.progressSteps ||= [];
+  if (state.progressSteps.at(-1) !== normalized) {
+    state.progressSteps.push(normalized);
+    state.progressSteps = state.progressSteps.slice(-5);
+  }
+}
+
+async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds = [], projectId = '') {
+  const response = await fetch('/api/assistant/chat', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId }),
+  });
+  if (!response.ok) {
+    const data = await response.json();
+    throw new Error(data.error || `请求失败 (${response.status})`);
+  }
+
+  const responseTaskId = response.headers.get('x-assistant-task-id') || '';
+  const responseState = assistantRequestStates.get(chatId);
+  if (responseState && responseTaskId) {
+    responseState.taskId = responseTaskId;
+    updateAssistantAttachmentControls();
+  }
+
+  const reader = response.body.getReader();
+  const interactionPollTimer = window.setInterval(() => void pollAssistantInteractions(chatId), 750);
+  void pollAssistantInteractions(chatId);
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result = null;
+  function consume(eventBlock) {
+    let eventName = '';
+    const data = [];
+    for (const line of eventBlock.split(/\r?\n/)) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+    }
+    if (!data.length) return;
+    const payload = JSON.parse(data.join('\n'));
+    if (eventName === 'start') {
+      assistantAgentLabel = `${payload.agentLabel || payload.agent}${payload.model ? ` · ${payload.model}` : ' · CLI 默认模型'}`;
+      byId('assistant-agent-label').textContent = assistantAgentLabel;
+      if (payload.project) {
+        const index = assistantProjects.findIndex((project) => project.id === payload.project.id);
+        if (index >= 0) assistantProjects[index] = payload.project;
+        renderAssistantProjectContext();
+      }
+      const state = assistantRequestStates.get(chatId);
+      if (state) { state.taskId = payload.taskId || ''; state.standingMemory = payload.standingMemory || null; }
+      updateAssistantAttachmentControls();
+      if (assistantState.activeChatId === chatId) {
+        byId('assistant-status').textContent = state?.status || '';
+        renderAssistantMessages();
+      }
+    } else if (eventName === 'delta') {
+      const state = assistantRequestStates.get(chatId);
+      if (state) {
+        state.streamedText += payload.text || '';
+        state.status = '正在生成回复…';
+      }
+      if (assistantState.activeChatId === chatId) {
+        byId('assistant-status').textContent = state?.status || '';
+        renderAssistantMessages();
+      }
+    } else if (eventName === 'progress') {
+      const state = assistantRequestStates.get(chatId);
+      recordAssistantProgress(state, payload.text || '正在调用工具…');
+      if (assistantState.activeChatId === chatId) {
+        byId('assistant-status').textContent = state?.status || '';
+        renderAssistantMessages();
+      }
+    } else if (eventName === 'interaction') {
+      const interaction = payload.interaction;
+      mergeAssistantInteractions(chatId, interaction ? [interaction] : []);
+    } else if (eventName === 'done') {
+      result = payload;
+    } else if (eventName === 'error') {
+      throw new Error(payload.error || '智能体处理失败');
+    }
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        consume(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) consume(buffer);
+  } finally {
+    window.clearInterval(interactionPollTimer);
+  }
+  if (!result) throw new Error('智能体连接已中断');
+  return result;
+}
+
+async function refreshAssistantAgentLabel() {
+  try {
+    const data = await request('/api/automation');
+    const agent = data.agents.find((item) => item.id === data.settings.agent);
+    assistantAgentLabel = data.settings.agentMode === 'api'
+      ? `${data.settings.apiProtocol === 'anthropic' ? 'Anthropic API' : 'OpenAI 兼容 API'} · ${data.settings.apiModel}`
+      : `${agent?.label || data.settings.agent}${data.settings.model ? ` · ${data.settings.model}` : ' · CLI 默认模型'}`;
+    byId('assistant-agent-label').textContent = assistantAgentLabel;
+  } catch (error) {
+    byId('assistant-agent-label').textContent = `读取配置失败：${error.message}`;
+  }
+}
+
+byId('assistant-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const input = byId('assistant-input');
+  const sendButton = byId('assistant-send');
+  const status = byId('assistant-status');
+  const text = input.value.trim();
+  if (assistantUploadsInFlight) {
+    status.textContent = '请等待附件上传完成。';
+    return;
+  }
+  if ((!text && !assistantPendingAttachments.length) || sendButton.disabled) return;
+  const chat = activeAssistantChat();
+  const attachments = assistantPendingAttachments.map((attachment) => ({ ...attachment }));
+  const skillIds = [...chat.skillIds];
+  chat.messages.push({ role: 'user', text, attachments, createdAt: new Date().toISOString() });
+  chat.messages = chat.messages.slice(-200);
+  if (chat.title === '新对话') chat.title = deriveAssistantChatTitle(text, attachments);
+  chat.draft = '';
+  chat.updatedAt = new Date().toISOString();
+  const initialProgress = `${assistantAgentLabel} 已开始处理`;
+  assistantRequestStates.set(chat.id, {
+    streamedText: '',
+    status: initialProgress,
+    progressSteps: [initialProgress],
+    interactions: [],
+  });
+  persistAssistantState();
+  renderAssistantConversations();
+  renderAssistantProjectContext();
+  input.value = '';
+  assistantPendingAttachments = [];
+  renderPendingAssistantAttachments();
+  byId('assistant-skill-panel').hidden = true;
+  byId('assistant-skill-toggle').classList.remove('active');
+  updateAssistantAttachmentControls();
+  status.textContent = assistantRequestStates.get(chat.id).status;
+  renderAssistantMessages();
+  try {
+    const result = await streamAssistantMessage(chat.id, text, attachments.map((attachment) => attachment.id), skillIds, chat.projectId);
+    chat.messages.push({
+      role: 'assistant',
+      text: result.text,
+      generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles),
+      knowledgeCandidate: result.knowledgeCandidate || null,
+      standingMemory: result.standingMemory || null,
+      createdAt: new Date().toISOString(),
+    });
+    chat.messages = chat.messages.slice(-200);
+    chat.updatedAt = new Date().toISOString();
+    persistAssistantState();
+    renderAssistantConversations();
+    assistantAgentLabel = `${result.agentLabel || result.agent}${result.model ? ` · ${result.model}` : ' · CLI 默认模型'}`;
+    byId('assistant-agent-label').textContent = assistantAgentLabel;
+    void refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    if (assistantState.activeChatId === chat.id) {
+      status.textContent = result.knowledgeCandidate
+        ? result.knowledgeCandidate.status === 'active' ? '此条约定已在本网站知识记忆中生效。' : '已整理一条知识记忆，请在回复下方确认适用范围。'
+        : '';
+    }
+  } catch (error) {
+    chat.messages.push({ role: 'error', text: error.message, standingMemory: assistantRequestStates.get(chat.id)?.standingMemory || null, createdAt: new Date().toISOString() });
+    chat.messages = chat.messages.slice(-200);
+    chat.updatedAt = new Date().toISOString();
+    persistAssistantState();
+    renderAssistantConversations();
+    if (assistantState.activeChatId === chat.id) status.textContent = '请求失败';
+  } finally {
+    assistantRequestStates.delete(chat.id);
+    renderAssistantConversations();
+    renderAssistantProjectContext();
+    updateAssistantAttachmentControls();
+    if (assistantState.activeChatId === chat.id) {
+      renderAssistantMessages();
+      input.focus();
+    }
+  }
+});
+
+byId('assistant-stop').addEventListener('click', async () => {
+  const chat = activeAssistantChat();
+  const state = assistantRequestStates.get(chat.id);
+  if (!state?.taskId || state.stopping) return;
+  state.stopping = true;
+  recordAssistantProgress(state, '正在终止任务…');
+  updateAssistantAttachmentControls();
+  renderAssistantMessages();
+  try {
+    await request(`/api/assistant/tasks/${encodeURIComponent(state.taskId)}/stop`, {
+      method: 'POST',
+      body: JSON.stringify({ chatId: chat.id }),
+    });
+  } catch (error) {
+    state.stopping = false;
+    state.status = `终止失败：${error.message}`;
+    updateAssistantAttachmentControls();
+    renderAssistantMessages();
+  }
+});
+
+byId('assistant-input').addEventListener('input', (event) => {
+  activeAssistantChat().draft = event.currentTarget.value.slice(0, 8000);
+  persistAssistantState();
+});
+byId('assistant-input').addEventListener('compositionstart', () => {
+  assistantInputComposing = true;
+});
+byId('assistant-input').addEventListener('compositionend', () => {
+  assistantInputComposing = false;
+});
+byId('assistant-input').addEventListener('keydown', (event) => {
+  if (assistantInputComposing || event.isComposing || event.key === 'Process' || event.keyCode === 229) return;
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    byId('assistant-form').requestSubmit();
+  }
+});
+
+byId('assistant-attach').addEventListener('click', () => byId('assistant-file-input').click());
+byId('assistant-skill-toggle').addEventListener('click', async () => {
+  const panel = byId('assistant-skill-panel');
+  const opening = panel.hidden;
+  if (opening) await refreshAssistantExtensions();
+  panel.hidden = !opening;
+  byId('assistant-skill-toggle').classList.toggle('active', opening);
+});
+byId('assistant-skill-close').addEventListener('click', () => {
+  byId('assistant-skill-panel').hidden = true;
+  byId('assistant-skill-toggle').classList.remove('active');
+});
+byId('assistant-file-input').addEventListener('change', (event) => {
+  void uploadAssistantFiles(event.currentTarget.files || []);
+  event.currentTarget.value = '';
+});
+byId('assistant-input').addEventListener('paste', (event) => {
+  const files = [...(event.clipboardData?.items || [])]
+    .filter((item) => item.kind === 'file')
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  if (!files.length) return;
+  event.preventDefault();
+  void uploadAssistantFiles(files);
+});
+const assistantComposer = byId('assistant-form');
+assistantComposer.addEventListener('dragover', (event) => {
+  if (![...(event.dataTransfer?.items || [])].some((item) => item.kind === 'file')) return;
+  event.preventDefault();
+  assistantComposer.classList.add('drag-active');
+});
+assistantComposer.addEventListener('dragleave', (event) => {
+  if (!assistantComposer.contains(event.relatedTarget)) assistantComposer.classList.remove('drag-active');
+});
+assistantComposer.addEventListener('drop', (event) => {
+  assistantComposer.classList.remove('drag-active');
+  const files = event.dataTransfer?.files || [];
+  if (!files.length) return;
+  event.preventDefault();
+  void uploadAssistantFiles(files);
+});
+
+function createNewAssistantChat(projectId = recentAssistantProjectId()) {
+  if (assistantInteractionBlocked()) return;
+  const current = activeAssistantChat();
+  current.draft = byId('assistant-input').value.slice(0, 8000);
+  if (!current.messages.length && !current.draft) {
+    current.projectId = projectId;
+    persistAssistantState();
+    renderAssistantConversations();
+    renderAssistantProjectContext();
+    byId('assistant-input').focus();
+    return;
+  }
+  if (current.title === '新对话' && current.draft.trim()) current.title = deriveAssistantChatTitle(current.draft, []);
+  if (assistantState.chats.length >= MAX_ASSISTANT_CHATS) {
+    byId('assistant-status').textContent = `最多保留 ${MAX_ASSISTANT_CHATS} 个会话，请先删除不需要的会话。`;
+    return;
+  }
+  const chat = newAssistantChat(projectId);
+  assistantState.chats.unshift(chat);
+  assistantState.activeChatId = chat.id;
+  assistantConversationMenuChatId = '';
+  assistantProjectMenuId = '';
+  assistantRenamingChatId = '';
+  assistantPendingAttachments = [];
+  persistAssistantState();
+  byId('assistant-status').textContent = '';
+  byId('assistant-input').value = '';
+  renderAssistantConversations();
+  renderAssistantProjectContext();
+  renderPendingAssistantAttachments();
+  renderAssistantSkillOptions();
+  renderAssistantMessages();
+  byId('assistant-input').focus();
+}
+
+byId('assistant-new-chat').addEventListener('click', () => createNewAssistantChat());
+byId('assistant-project-add').addEventListener('click', () => openAssistantProjectDialog());
+byId('assistant-project-select').addEventListener('change', async (event) => {
+  const chat = activeAssistantChat();
+  if (chat.messages.length || assistantRequestStates.has(chat.id)) {
+    renderAssistantProjectContext();
+    return;
+  }
+  chat.projectId = event.currentTarget.value;
+  chat.updatedAt = new Date().toISOString();
+  persistAssistantState();
+  renderAssistantConversations();
+  renderAssistantProjectContext();
+  if (!chat.projectId) return;
+  try {
+    await request(`/api/assistant/projects/${encodeURIComponent(chat.projectId)}/use`, { method: 'POST' });
+    await refreshAssistantProjects({ assignRecentToEmptyChat: false });
+  } catch (error) {
+    byId('assistant-status').textContent = `项目选择失败：${error.message}`;
+  }
+});
+byId('assistant-project-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const id = byId('assistant-project-id').value;
+  const name = byId('assistant-project-name').value.trim();
+  const repositories = [...new Set(byId('assistant-project-repositories-input').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean))];
+  const directory = repositories[0] || '';
+  const message = byId('assistant-project-message');
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  if (!repositories.length) {
+    message.textContent = '请至少填写一个代码仓库目录。';
+    return;
+  }
+  message.textContent = '正在校验仓库目录…';
+  submit.disabled = true;
+  try {
+    const data = await request(id ? `/api/assistant/projects/${encodeURIComponent(id)}` : '/api/assistant/projects', {
+      method: id ? 'PATCH' : 'POST',
+      body: JSON.stringify({ name, directory, repositories: repositories.map((repoPath) => ({ path: repoPath })), memoryProjectId: byId('assistant-project-memory').value }),
+    });
+    const isNew = !id;
+    closeAssistantProjectDialog();
+    await refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    if (window.loadDevelopmentKnowledge) void window.loadDevelopmentKnowledge({ refreshProjects: true });
+    const chat = activeAssistantChat();
+    if (isNew && !chat.messages.length && !chat.draft) {
+      chat.projectId = data.project.id;
+      persistAssistantState();
+      renderAssistantProjectContext();
+      renderAssistantConversations();
+    }
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+byId('assistant-project-dialog-close').addEventListener('click', closeAssistantProjectDialog);
+byId('assistant-file-preview-close').addEventListener('click', () => byId('assistant-file-preview-dialog').close());
+byId('assistant-file-preview-dialog').addEventListener('click', (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
+byId('assistant-project-cancel').addEventListener('click', closeAssistantProjectDialog);
+byId('assistant-conversation-collapse').addEventListener('click', () => {
+  assistantConversationPanelCollapsed = !assistantConversationPanelCollapsed;
+  assistantConversationMenuChatId = '';
+  assistantProjectMenuId = '';
+  assistantRenamingChatId = '';
+  try { localStorage.setItem(ASSISTANT_PANEL_COLLAPSED_KEY, String(assistantConversationPanelCollapsed)); } catch {}
+  renderAssistantConversationPanel();
+  renderAssistantConversations();
+});
+document.addEventListener('click', (event) => {
+  if ((!assistantConversationMenuChatId && !assistantProjectMenuId)
+    || event.target.closest('.assistant-conversation-actions')
+    || event.target.closest('.assistant-project-group-header')) return;
+  assistantConversationMenuChatId = '';
+  assistantProjectMenuId = '';
+  renderAssistantConversations();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || (!assistantConversationMenuChatId && !assistantProjectMenuId)) return;
+  assistantConversationMenuChatId = '';
+  assistantProjectMenuId = '';
+  renderAssistantConversations();
+});
+byId('assistant-conversation-list').addEventListener('scroll', () => {
+  if (!assistantConversationMenuChatId && !assistantProjectMenuId) return;
+  assistantConversationMenuChatId = '';
+  assistantProjectMenuId = '';
+  renderAssistantConversations();
+});
+persistAssistantState();
+byId('assistant-input').value = activeAssistantChat().draft;
+renderAssistantConversationPanel();
+renderAssistantConversations();
+renderAssistantProjectContext();
+renderPendingAssistantAttachments();
+renderAssistantSkillOptions();
+renderAssistantMessages();
+void refreshAssistantExtensions();
+void refreshAssistantProjects();
+
+function renderConversations(conversations) {
+  const nextState = JSON.stringify(conversations.map((item) => [item.conversation, item.expiresAt]));
+  if (nextState === renderedConversationIds) return;
+  renderedConversationIds = nextState;
+  const select = byId('conversation-select');
+  const selected = select.value;
+  select.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = conversations.length ? '选择目标会话' : '暂无有效会话';
+  select.append(placeholder);
+  for (const item of conversations) {
+    const option = document.createElement('option');
+    option.value = item.conversation;
+    const type = item.conversationType === '1' ? '单聊' : '群聊';
+    const senderName = item.sender || '未知用户';
+    const senderId = item.senderStaffId ? `（工号：${item.senderStaffId}）` : '';
+    const sender = ` · ${senderName}${senderId}`;
+    option.textContent = `${type}${sender} · 有效至 ${new Date(item.expiresAt).toLocaleTimeString()}`;
+    select.append(option);
+  }
+  if (conversations.some((item) => item.conversation === selected)) select.value = selected;
+  byId('send-test').disabled = conversations.length === 0;
+}
+
+function renderDevices(devices) {
+  const nextState = JSON.stringify(devices.map((device) => [device.id, device.staffId, device.name, device.enabled, device.online, device.lastSeenAt]));
+  if (nextState === renderedDeviceState) return;
+  renderedDeviceState = nextState;
+  const list = byId('device-list');
+  list.replaceChildren();
+  if (!devices.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-automation';
+    empty.textContent = '还没有执行设备连接。执行器启动后会自动登记到这里。';
+    list.append(empty);
+    return;
+  }
+  for (const device of devices) {
+    const row = document.createElement('article');
+    row.className = 'device-row';
+    const identity = document.createElement('div');
+    identity.className = 'device-identity';
+    const name = document.createElement('strong');
+    name.textContent = device.name;
+    const detail = document.createElement('span');
+    detail.textContent = `工号 ${device.staffId} · 设备 ${device.id.slice(0, 8)} · 最近连接 ${new Date(device.lastSeenAt).toLocaleString()}`;
+    identity.append(name, detail);
+    const state = document.createElement('span');
+    state.className = `device-state ${device.online ? 'online' : 'offline'}`;
+    state.textContent = device.online ? '在线' : '离线';
+    const button = document.createElement('button');
+    button.className = device.enabled ? 'secondary-button' : 'primary-button';
+    button.type = 'button';
+    button.dataset.deviceId = device.id;
+    button.dataset.enabled = String(!device.enabled);
+    button.textContent = device.enabled ? '停用' : '启用';
+    row.append(identity, state, button);
+    list.append(row);
+  }
+}
+
+async function refresh() {
+  try {
+    const [status, data, conversationData] = await Promise.all([
+      request('/api/status'),
+      request('/api/messages'),
+      request('/api/conversations'),
+    ]);
+    latestStatus = status;
+    renderConnectionStatus(status.connected);
+    byId('connection-label').textContent = status.configured
+      ? (status.connected ? '已连接' : '连接中 / 未连接')
+      : '尚未配置';
+    byId('client-id-label').textContent = status.configured
+      ? `Client ID：${status.clientId}`
+      : '配置 Client ID 后启动连接';
+    setIndicator('connection-indicator', status.configured ? (status.connected ? 'online' : 'warning') : 'idle');
+    byId('listen-label').textContent = status.connected ? '正在监听' : (status.configured ? '等待连接' : '等待配置');
+    setIndicator('listen-indicator', status.connected ? 'online' : (status.configured ? 'warning' : 'idle'));
+    byId('message-count').innerHTML = `${status.messageCount} <small>条消息</small>`;
+    document.querySelector('.app-shell').dataset.mode = status.mode || 'worker';
+    byId('runtime-role-label').textContent = status.mode === 'central' ? '中央服务' : '执行器服务';
+    document.querySelector('.app-shell').dataset.connectionMode = status.connectionMode || (status.mode === 'worker' ? 'central' : 'direct');
+    byId('device-management').hidden = status.mode !== 'central';
+    byId('agent-config').hidden = false;
+    byId('connection-mode-section').hidden = status.mode !== 'worker';
+    byId('worker-status').hidden = status.mode !== 'worker' || status.connectionMode !== 'central';
+    byId('worker-config').hidden = status.mode !== 'worker' || status.connectionMode !== 'central';
+    byId('connection-mode-section').querySelectorAll('[data-connection-mode]').forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.connectionMode === status.connectionMode));
+    });
+    if (status.mode === 'worker') {
+      if (!byId('worker-central-url').matches(':focus')) byId('worker-central-url').value = status.worker?.centralUrl || '';
+      if (!byId('worker-staff-id').matches(':focus')) byId('worker-staff-id').value = status.worker?.staffId || '';
+      if (!byId('worker-name').matches(':focus')) byId('worker-name').value = status.worker?.name || '';
+    }
+    byId('direct-access-field').hidden = status.mode !== 'worker' || status.connectionMode !== 'direct';
+    if (!directAccessDirty && !byId('direct-access-mode').matches(':focus')) {
+      byId('direct-access-mode').value = status.worker?.directAccessMode || 'staff';
+    }
+    updateDirectAccessFields();
+    if (!directAccessDirty && !byId('direct-staff-id').matches(':focus')) {
+      byId('direct-staff-id').value = status.worker?.directStaffId || '';
+    }
+    if (status.connectionMode === 'direct' && status.mode === 'worker') {
+      if (!credentialsDirty && !byId('client-id').matches(':focus')) byId('client-id').value = status.clientId || '';
+      byId('connection-label').textContent = status.configured
+        ? (status.connected ? '已连接' : '连接中 / 未连接')
+        : '尚未配置';
+      byId('client-id-label').textContent = status.configured
+        ? `Client ID：${status.clientId}`
+        : '配置 Client ID 和 Client Secret 后启动直连';
+      setIndicator('connection-indicator', status.configured ? (status.connected ? 'online' : 'warning') : 'idle');
+      byId('listen-label').textContent = status.connected ? '正在监听' : (status.configured ? '等待连接' : '等待配置');
+      setIndicator('listen-indicator', status.connected ? 'online' : (status.configured ? 'warning' : 'idle'));
+      document.querySelector('.page-heading h1').textContent = '配置中心';
+      document.querySelector('.page-heading .subheading').textContent = '管理机器人直连、消息回复与本机智能体能力。';
+      byId('worker-status-label').textContent = status.connected ? '机器人直连已建立' : '等待机器人直连';
+      byId('worker-status-detail').textContent = status.error || '消息由本机直接接收和处理。';
+    } else if (status.mode === 'worker') {
+      document.querySelector('.status-grid .status-panel:first-child .panel-label').textContent = '中央服务';
+      document.querySelector('.status-grid .status-panel:nth-child(2) .panel-label').textContent = '任务接收';
+      byId('connection-label').textContent = status.connected ? '中央服务已连接' : '正在连接中央服务';
+      byId('client-id-label').textContent = `${status.worker?.name || '执行器'} · 工号：${status.worker?.staffId || ''}`;
+      setIndicator('connection-indicator', status.connected ? 'online' : 'warning');
+      byId('listen-label').textContent = status.connected ? '待命接收任务' : '连接中';
+      setIndicator('listen-indicator', status.connected ? 'online' : 'warning');
+      byId('worker-status-label').textContent = status.connected ? '已连接中央服务' : '无法连接中央服务';
+      byId('worker-status-detail').textContent = status.error || `${status.worker?.centralUrl || ''} · 工号 ${status.worker?.staffId || ''}`;
+      setIndicator('worker-indicator', status.connected ? 'online' : (status.error ? 'error' : 'warning'));
+      document.querySelector('.page-heading h1').textContent = '配置中心';
+      document.querySelector('.page-heading .subheading').textContent = '管理中央服务连接与当前电脑上的智能体能力。';
+      byId('client-id-label').textContent = `${status.worker?.name || '执行器'} · 工号：${status.worker?.staffId || ''}`;
+    } else {
+      if (!credentialsDirty && !byId('client-id').matches(':focus')) byId('client-id').value = status.clientId || '';
+      document.querySelector('.status-grid .status-panel:first-child .panel-label').textContent = '钉钉应用';
+      document.querySelector('.status-grid .status-panel:nth-child(2) .panel-label').textContent = '消息监听';
+      document.querySelector('.page-heading h1').textContent = '配置中心';
+      document.querySelector('.page-heading .subheading').textContent = status.mode === 'central'
+        ? '管理中央机器人连接、消息回复与服务端智能体能力。'
+        : '管理机器人连接、消息回复与本机智能体能力。';
+    }
+    if (status.error) {
+      if (status.mode !== 'worker' || status.connectionMode === 'direct') {
+        byId('connection-label').textContent = '连接异常';
+        byId('client-id-label').textContent = status.error;
+        setIndicator('connection-indicator', 'error');
+      }
+    }
+    renderTaskStatus(status.activeTaskCount);
+    renderMessages(data.messages);
+    renderConversations(conversationData.conversations);
+    if (status.mode === 'central') {
+      const deviceData = await request('/api/devices');
+      renderDevices(deviceData.devices);
+    }
+  } catch (error) {
+    byId('connection-label').textContent = '本地服务不可用';
+    byId('client-id-label').textContent = error.message;
+    renderConnectionStatus(false);
+    setIndicator('connection-indicator', 'error');
+  }
+}
+
+credentialForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = byId('save-credentials');
+  const message = byId('credential-message');
+  button.disabled = true;
+  message.textContent = '正在保存并建立连接…';
+  message.className = 'form-message';
+  try {
+    const data = await request('/api/credentials', {
+      method: 'POST',
+      body: JSON.stringify({
+        clientId: byId('client-id').value,
+        clientSecret: byId('client-secret').value,
+        staffId: byId('direct-staff-id').value,
+        directAccessMode: byId('direct-access-mode').value,
+      }),
+    });
+    credentialsDirty = false;
+    directAccessDirty = false;
+    byId('client-secret').value = '';
+    byId('secret-hint').textContent = '凭证已保存在本机；页面不会回显 Secret。';
+    message.textContent = data.connected ? '保存成功，Stream 已连接。' : '已保存，正在连接钉钉 Stream…';
+    message.classList.add('success');
+    await refresh();
+  } catch (error) {
+    message.textContent = error.message;
+    message.classList.add('error-text');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function updateDirectAccessFields() {
+  const isDirectWorker = latestStatus?.mode === 'worker' && latestStatus?.connectionMode === 'direct';
+  const specifiedStaff = byId('direct-access-mode').value !== 'all';
+  byId('direct-staff-field').hidden = !isDirectWorker || !specifiedStaff;
+  byId('direct-staff-id').required = isDirectWorker && specifiedStaff;
+  byId('direct-staff-id').disabled = !isDirectWorker || !specifiedStaff;
+}
+
+byId('direct-access-mode').addEventListener('change', () => {
+  directAccessDirty = true;
+  updateDirectAccessFields();
+});
+byId('direct-staff-id').addEventListener('input', () => { directAccessDirty = true; });
+byId('client-id').addEventListener('input', () => { credentialsDirty = true; });
+byId('client-secret').addEventListener('input', () => { credentialsDirty = true; });
+
+byId('simulate-test').addEventListener('click', async () => {
+  const button = byId('simulate-test');
+  const message = byId('test-message');
+  const text = byId('test-text').value.trim();
+  if (!text) {
+    message.textContent = '请输入测试消息';
+    message.className = 'form-message error-text';
+    return;
+  }
+  button.disabled = true;
+  message.textContent = '本地模拟中…';
+  message.className = 'form-message';
+  try {
+    await request('/api/test-message', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+    message.textContent = '测试消息已进入本地处理流程。';
+    message.classList.add('success');
+    await refresh();
+  } catch (error) {
+    message.textContent = error.message;
+    message.classList.add('error-text');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+testForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = byId('send-test');
+  const message = byId('test-message');
+  button.disabled = true;
+  message.textContent = '发送中…';
+  message.className = 'form-message';
+  try {
+    await request('/api/send-message', {
+      method: 'POST',
+      body: JSON.stringify({
+        conversation: byId('conversation-select').value,
+        text: byId('test-text').value,
+        markdown: byId('test-markdown').checked,
+      }),
+    });
+    byId('test-text').value = '';
+    message.textContent = '消息已发送到钉钉会话。';
+    message.classList.add('success');
+    await refresh();
+  } catch (error) {
+    message.textContent = error.message;
+    message.classList.add('error-text');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+byId('refresh-button').addEventListener('click', async () => {
+  await refresh();
+});
+byId('clear-messages').addEventListener('click', async () => {
+  if (!(await window.siteDialog.confirm('确定清除当前服务最近 1000 条消息记录吗？正在执行的任务不会中断。', {
+    title: '清空消息记录', confirmLabel: '确认清空', danger: true, tone: 'danger',
+  }))) return;
+  const button = byId('clear-messages');
+  button.disabled = true;
+  try {
+    await request('/api/messages', { method: 'DELETE' });
+    renderedMessageIds = '';
+    await refresh();
+  } catch (error) {
+    await window.siteDialog.alert(error.message, { title: '清空失败', tone: 'danger' });
+  } finally {
+    button.disabled = false;
+  }
+});
+byId('check-update-button').addEventListener('click', () => refreshUpdateStatus(true));
+byId('copy-update-command').addEventListener('click', async () => {
+  if (!updateCommand) return;
+  try {
+    await navigator.clipboard.writeText(updateCommand);
+    byId('copy-update-command').textContent = '已复制';
+    window.setTimeout(() => { byId('copy-update-command').textContent = '复制升级命令'; }, 1800);
+  } catch {
+    await window.siteDialog.prompt('浏览器未允许自动复制，请手动复制以下命令。', updateCommand, {
+      title: '复制升级命令', inputLabel: '升级命令', confirmLabel: '关闭', readOnly: true,
+    });
+  }
+});
+byId('refresh-devices').addEventListener('click', refresh);
+byId('device-list').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-device-id]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await request(`/api/devices/${encodeURIComponent(button.dataset.deviceId)}/enabled`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled: button.dataset.enabled === 'true' }),
+    });
+    await refresh();
+  } catch (error) {
+    button.disabled = false;
+    await window.siteDialog.alert(error.message, { title: '操作失败', tone: 'danger' });
+  }
+});
+byId('worker-config-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = byId('save-worker-config');
+  const message = byId('worker-config-message');
+  button.disabled = true;
+  message.textContent = '正在保存并连接…';
+  message.className = 'form-message';
+  try {
+    await request('/api/worker/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        centralUrl: byId('worker-central-url').value,
+        staffId: byId('worker-staff-id').value,
+        name: byId('worker-name').value,
+      }),
+    });
+    message.textContent = '配置已保存，正在连接中央服务。';
+    message.classList.add('success');
+    await refresh();
+  } catch (error) {
+    message.textContent = error.message;
+    message.classList.add('error-text');
+  } finally {
+    button.disabled = false;
+  }
+});
+byId('connection-mode-section').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-connection-mode]');
+  if (!button || button.getAttribute('aria-pressed') === 'true') return;
+  button.disabled = true;
+  try {
+    await request('/api/worker/mode', {
+      method: 'POST',
+      body: JSON.stringify({ connectionMode: button.dataset.connectionMode }),
+    });
+    await refresh();
+  } catch (error) {
+    await window.siteDialog.alert(error.message, { title: '切换失败', tone: 'danger' });
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function setDataBackupMessage(text, state = '') {
+  const message = byId('data-backup-message');
+  message.textContent = text;
+  message.className = `form-message data-backup-message${state ? ` ${state}` : ''}`;
+}
+
+function collectBrowserBackupStorage() {
+  return {
+    [ASSISTANT_STORAGE_KEY]: JSON.stringify(assistantState),
+    [ASSISTANT_PANEL_COLLAPSED_KEY]: String(assistantConversationPanelCollapsed),
+    [ASSISTANT_PROJECTS_COLLAPSED_KEY]: JSON.stringify([...assistantCollapsedProjectIds]),
+  };
+}
+
+function restoreBrowserBackupStorage(storage) {
+  if (!storage || typeof storage !== 'object') return;
+  for (const key of [ASSISTANT_STORAGE_KEY, ASSISTANT_PANEL_COLLAPSED_KEY, ASSISTANT_PROJECTS_COLLAPSED_KEY]) {
+    if (typeof storage[key] === 'string') localStorage.setItem(key, storage[key]);
+    else localStorage.removeItem(key);
+  }
+  localStorage.removeItem(ASSISTANT_LEGACY_STORAGE_KEY);
+}
+
+async function checksumBackupPayload(payload) {
+  if (!globalThis.crypto?.subtle) throw new Error('当前浏览器不支持生成安全备份校验值');
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+async function exportDataBackup() {
+  const button = byId('export-data-backup');
+  button.disabled = true;
+  setDataBackupMessage('正在生成完整备份…');
+  try {
+    const response = await fetch('/api/data-backup/export', { headers: { accept: 'application/json' } });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || `导出失败 (${response.status})`);
+    }
+    const disposition = response.headers.get('content-disposition') || '';
+    const filename = disposition.match(/filename="([^"]+)"/i)?.[1] || `dingrobot-backup-${Date.now()}.dingbackup.json`;
+    const backup = await response.json();
+    const { checksum: _checksum, ...serverPayload } = backup;
+    const payload = { ...serverPayload, browserStorage: collectBrowserBackupStorage() };
+    const completeBackup = { ...payload, checksum: await checksumBackupPayload(payload) };
+    const url = URL.createObjectURL(new Blob([`${JSON.stringify(completeBackup)}\n`], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setDataBackupMessage('备份已导出，请妥善保管文件中的敏感配置。', 'success');
+    return true;
+  } catch (error) {
+    setDataBackupMessage(error.message, 'error-text');
+    return false;
+  } finally {
+    button.disabled = false;
+  }
+}
+byId('export-data-backup').addEventListener('click', () => void exportDataBackup());
+
+byId('import-data-backup').addEventListener('click', async () => {
+  const action = await window.siteDialog.choose({
+    title: '导入还原',
+    message: '导入还原会覆盖本地当前数据，是否先对本地数据进行备份？',
+    tone: 'warning',
+    initialFocus: 'secondary',
+    actions: [
+      { value: 'restore', label: '继续还原', style: 'secondary' },
+      { value: 'backup', label: '备份数据', style: 'primary' },
+    ],
+  });
+  if (!action) return;
+  if (action === 'backup') {
+    await exportDataBackup();
+    return;
+  } else if (!(await window.siteDialog.confirm('继续还原将覆盖本地当前数据，覆盖后无法直接撤销。是否确认继续？', {
+    title: '二次确认', confirmLabel: '确认继续还原', danger: true, tone: 'danger',
+  }))) return;
+  byId('data-backup-file').click();
+});
+byId('data-backup-file').addEventListener('change', async (event) => {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const backupBeforeRestore = false;
+  const importButton = byId('import-data-backup');
+  const exportButton = byId('export-data-backup');
+  importButton.disabled = true;
+  exportButton.disabled = true;
+  setDataBackupMessage(backupBeforeRestore ? '正在校验文件并备份当前本地数据…' : '正在校验文件并还原本地数据…');
+  try {
+    const selectedBackup = JSON.parse(await file.text());
+    const response = await fetch('/api/data-backup/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        backup: selectedBackup,
+        currentBrowserStorage: collectBrowserBackupStorage(),
+        backupBeforeRestore,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `导入失败 (${response.status})`);
+    restoreBrowserBackupStorage(data.browserStorage);
+    setDataBackupMessage(
+      data.backupFilename
+        ? `还原成功。导入前数据已备份为 ${data.backupFilename}，页面即将刷新。`
+        : '还原成功，页面即将刷新。',
+      'success',
+    );
+    window.setTimeout(() => window.location.reload(), 1500);
+  } catch (error) {
+    setDataBackupMessage(error.message, 'error-text');
+    importButton.disabled = false;
+    exportButton.disabled = false;
+  }
+});
+
+function updateMainTab() {
+  const terminal = window.location.hash === '#terminal';
+  const json = window.location.hash === '#json';
+  const markdown = window.location.hash === '#markdown';
+  const qrcode = window.location.hash === '#qrcode';
+  const timestamp = window.location.hash === '#timestamp';
+  const fileBrowser = window.location.hash === '#file-browser';
+  const automation = window.location.hash === '#automation';
+  const assistant = window.location.hash === '#assistant';
+  const navigation = window.location.hash === '#navigation';
+  const favorites = window.location.hash === '#favorites';
+  const experiences = window.location.hash === '#experiences';
+  const network = window.location.hash === '#network';
+  const developmentKnowledge = window.location.hash === '#development-knowledge';
+  const mainContent = document.querySelector('.main-content');
+  mainContent.classList.toggle('terminal-mode', terminal);
+  mainContent.classList.toggle('json-mode', json);
+  mainContent.classList.toggle('markdown-mode', markdown);
+  mainContent.classList.toggle('qrcode-mode', qrcode);
+  mainContent.classList.toggle('timestamp-mode', timestamp);
+  mainContent.classList.toggle('file-browser-mode', fileBrowser);
+  mainContent.classList.toggle('automation-mode', automation);
+  mainContent.classList.toggle('assistant-mode', assistant);
+  mainContent.classList.toggle('navigation-mode', navigation);
+  mainContent.classList.toggle('favorites-mode', favorites);
+  mainContent.classList.toggle('experiences-mode', experiences);
+  mainContent.classList.toggle('network-mode', network);
+  mainContent.classList.toggle('development-knowledge-mode', developmentKnowledge);
+  const targetHash = [
+    [terminal, '#terminal'], [json, '#json'], [markdown, '#markdown'],
+    [qrcode, '#qrcode'], [timestamp, '#timestamp'], [fileBrowser, '#file-browser'], [automation, '#automation'],
+    [assistant, '#assistant'], [navigation, '#navigation'], [favorites, '#favorites'],
+    [experiences, '#experiences'], [network, '#network'],
+    [developmentKnowledge, '#development-knowledge'],
+  ].find(([active]) => active)?.[1] || '#console';
+  document.querySelectorAll('.nav-subitem').forEach((item) => {
+    const active = item.hash === targetHash;
+    item.classList.toggle('active', active);
+  });
+  document.querySelectorAll('.nav-group').forEach((group) => {
+    const active = Boolean(group.querySelector('.nav-subitem.active'));
+    const groupToggle = group.querySelector('.nav-group-toggle');
+    groupToggle.classList.toggle('active', active);
+    if (active) {
+      groupToggle.setAttribute('aria-expanded', 'true');
+      document.getElementById(groupToggle.getAttribute('aria-controls')).hidden = false;
+    }
+  });
+  if (automation && window.refreshAutomation) window.refreshAutomation();
+  if (network && window.loadNetworkData) void window.loadNetworkData();
+  if (navigation && window.loadNavigationLinks) void window.loadNavigationLinks();
+  if (favorites && window.loadSmartFavorites) void window.loadSmartFavorites();
+  if (experiences && window.loadSmartExperiences) void window.loadSmartExperiences();
+  if (developmentKnowledge && window.loadDevelopmentKnowledge) void window.loadDevelopmentKnowledge({ refreshProjects: true });
+  if (assistant) {
+    renderAssistantMessages();
+    void refreshAssistantAgentLabel();
+    void refreshAssistantExtensions();
+    void refreshAssistantProjects({ assignRecentToEmptyChat: false });
+  }
+}
+for (const toggle of document.querySelectorAll('.nav-group-toggle')) {
+  toggle.addEventListener('click', () => {
+    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+    toggle.setAttribute('aria-expanded', String(!expanded));
+    document.getElementById(toggle.getAttribute('aria-controls')).hidden = expanded;
+  });
+}
+byId('sidebar-toggle').addEventListener('click', (event) => {
+  const button = event.currentTarget;
+  const collapsed = document.querySelector('.app-shell').classList.toggle('sidebar-collapsed');
+  button.textContent = collapsed ? '›' : '‹';
+  button.title = collapsed ? '展开侧边栏' : '收起侧边栏';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-expanded', String(!collapsed));
+});
+window.addEventListener('hashchange', updateMainTab);
+updateMainTab();
+byId('client-secret').addEventListener('focus', () => {
+  byId('client-secret').placeholder = '留空则保留当前已保存的 Secret';
+});
+
+if (window.EventSource) {
+  const taskEvents = new EventSource('/api/task-status');
+  taskEvents.addEventListener('task-status', (event) => {
+    try {
+      renderTaskStatus(JSON.parse(event.data).activeTaskCount);
+    } catch {}
+  });
+}
+
+refresh();
+refreshUpdateStatus();
+window.setInterval(refresh, 2500);
+window.setInterval(() => refreshUpdateStatus(true), 6 * 60 * 60 * 1000);

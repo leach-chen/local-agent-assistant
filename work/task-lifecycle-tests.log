@@ -1,0 +1,16 @@
+✔ ordinary DingTalk tasks expose progress and can be stopped through HTTP without an AI card (601.5468ms)
+✔ DingTalk stop bypasses execution and cancels only the sender tasks in the same conversation (3.4796ms)
+✔ cancelling a conversation waiter settles immediately while later work still waits for the active task (437.2024ms)
+✔ central stop reaches the worker and frees both task registries without an AI card (840.3099ms)
+✔ central timeouts cancel remote execution and late results cannot overwrite the final status (1.3566ms)
+✔ a cancellation requested while preparing the AI card prevents remote work from starting (0.8989ms)
+✔ execution timeout and restart are recorded distinctly from successful completion (344.6522ms)
+✔ Windows cancellation terminates the agent and its descendant process (679.6684ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3675.148

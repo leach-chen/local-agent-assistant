@@ -1,0 +1,7 @@
+node_modules/
+.npm/
+.local-data/
+coverage/
+.DS_Store
+.npm-cache/
+.idea
