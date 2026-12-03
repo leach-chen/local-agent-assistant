@@ -2,8 +2,6 @@
 
 (() => {
   const openButton = document.getElementById('file-browser-open');
-  const fallbackInput = document.getElementById('file-browser-fallback-input');
-  const fallbackButton = document.querySelector('label[for="file-browser-fallback-input"]');
   const directoryTabs = document.getElementById('file-browser-directory-tabs');
   const backButton = document.getElementById('file-browser-back');
   const breadcrumbs = document.getElementById('file-browser-breadcrumbs');
@@ -14,10 +12,6 @@
   const fileMeta = document.getElementById('file-browser-file-meta');
   const content = document.getElementById('file-browser-content');
   const markdownToggle = document.getElementById('file-browser-markdown-toggle');
-  const downloadLink = document.getElementById('file-browser-download');
-  const editButton = document.getElementById('file-browser-edit');
-  const saveButton = document.getElementById('file-browser-save');
-  const cancelEditButton = document.getElementById('file-browser-edit-cancel');
   const refreshButton = document.getElementById('file-browser-refresh');
   const status = document.getElementById('file-browser-status');
   const operations = window.fileBrowserOperations;
@@ -40,25 +34,26 @@
   let menu = null;
   let draggedFile = null;
   let dropPending = false;
-  let leaveConfirmation = null;
   const FILE_DRAG_TYPE = 'application/x-dingrobot-file';
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
   const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
   const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif']);
   let rootHandle = null;
   let handleStack = [];
-  let fallbackRoot = null;
-  let fallbackPath = [];
-  let activeObjectUrl = '';
+  let activeImageUrl = '';
+  const localImageUrls = new Set();
   let currentFile = null;
   let currentText = '';
-  let activeView = 'source';
+  let activeView = 'both';
   let openSequence = 0;
+  let markdownRenderSequence = 0;
+  let autoSaveTimer = 0;
+  let savePromise = null;
+  let scrollSync = null;
   const openDirectories = [];
   let activeDirectoryId = '';
   let directoryDatabasePromise = null;
-  const supportsDirectoryInput = 'webkitdirectory' in fallbackInput;
-  fallbackButton.hidden = !supportsDirectoryInput;
+  const nativeDirectories = window.localDirectoryHandles;
 
   function notice(message = '', error = false) {
     status.textContent = message;
@@ -73,31 +68,16 @@
   function dirty() { return isEditing && editorText !== currentText.replace(/\r\n?/g, '\n'); }
 
   function updateEditorControls() {
-    editButton.hidden = !editableText || !currentEntry?.handle || isEditing;
-    saveButton.hidden = !isEditing;
-    cancelEditButton.hidden = !isEditing;
-    saveButton.disabled = busy || !dirty();
-    saveButton.textContent = busy && isEditing ? '保存中…' : '保存';
-    cancelEditButton.disabled = busy;
-    editButton.disabled = busy;
-    markdownToggle.hidden = isEditing || !hasTextPreview || !currentFile || !['.md', '.markdown'].includes(extensionOf(currentFile.name));
+    markdownToggle.hidden = !hasTextPreview || !currentFile || !['.md', '.markdown'].includes(extensionOf(currentFile.name));
     for (const button of markdownToggle.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.fileView === activeView));
   }
 
-  async function canLeaveFile({ promptIfEditing = false } = {}) {
+  async function canLeaveFile() {
     if (busy) return false;
-    if (!dirty() && !(promptIfEditing && isEditing)) return true;
-    // Do not queue duplicate dialogs while a navigation decision is pending.
-    if (leaveConfirmation) return false;
-    const changed = dirty();
-    leaveConfirmation = window.siteDialog.confirm(changed
-      ? '文件有未保存的修改，切换将放弃这些修改，是否继续？'
-      : '当前文件处于编辑状态，是否结束编辑并切换？', {
-      title: changed ? '未保存的修改' : '正在编辑文件',
-      confirmLabel: changed ? '放弃修改并切换' : '结束编辑并切换', cancelLabel: '继续编辑',
-    });
-    try { return await leaveConfirmation; }
-    finally { leaveConfirmation = null; }
+    while (savePromise || dirty()) {
+      if (!await (savePromise || saveEditedText())) return false;
+    }
+    return true;
   }
 
   function clearDragState() {
@@ -132,16 +112,38 @@
     });
   }
 
+  async function relocateDirectory(handle, destination, name = handle.name) {
+    if (typeof handle.move !== 'function') throw new Error('当前浏览器不支持移动或重命名目录，请在系统文件管理器中操作。');
+    if (await handle.isSameEntry(destination) || (handle.resolve && await handle.resolve(destination) !== null)) {
+      throw new Error('不能将目录移动到自身或其子目录。');
+    }
+    let exists = false;
+    try { await destination.getDirectoryHandle(name); exists = true; }
+    catch (error) {
+      if (error.name === 'TypeMismatchError') exists = true;
+      else if (error.name !== 'NotFoundError') throw error;
+    }
+    if (exists) throw new Error('目标目录已有同名文件或目录。');
+    await handle.move(destination, name);
+  }
+
   async function moveDroppedFile(source, target) {
     if (busy || dropPending) return;
     dropPending = true;
     const movingCurrentFile = isCurrentEntry(source.entry);
     try {
-      if (movingCurrentFile && !await canLeaveFile({ promptIfEditing: true })) return;
-      if (await source.entry.parent.isSameEntry(target.destination)) { notice('文件已经在目标目录中，无需移动。'); return; }
+      if (movingCurrentFile && !await canLeaveFile()) return;
+      if (await source.entry.parent.isSameEntry(target.destination)) { notice('项目已经在目标目录中，无需移动。'); return; }
       // Request both permissions from the drop gesture before copying any data.
       await operations.requireWritePermission(source.permissionRoot);
       await operations.requireWritePermission(target.permissionRoot);
+      if (source.entry.kind === 'directory') {
+        setBusy(true);
+        await relocateDirectory(source.entry.handle, target.destination);
+        if (activeDirectoryId === source.directoryId || activeDirectoryId === target.directoryId) await renderDirectory();
+        notice(`已将目录“${source.entry.name}”移动到 ${target.pathLabel}`);
+        return;
+      }
       const expectedFile = source.expectedFile || await source.entry.handle.getFile();
       setBusy(true);
       await operations.relocateFile({ parent: source.entry.parent, handle: source.entry.handle,
@@ -158,26 +160,77 @@
   function setBusy(value) {
     busy = value;
     if (value) clearDragState();
-    for (const button of document.querySelectorAll('#file-browser-directory-tabs button, #file-browser-list button, #file-browser-breadcrumbs button')) button.disabled = value;
+    for (const button of document.querySelectorAll('#file-browser-directory-tabs button, #file-browser-list button, #file-browser-breadcrumbs button, #file-browser-create-file, #file-browser-create-folder')) button.disabled = value;
     openButton.disabled = value;
     refreshButton.disabled = value;
-    fallbackButton.classList.toggle('disabled', value);
-    backButton.disabled = value || (rootHandle ? handleStack.length <= 1 : fallbackPath.length === 0);
+    backButton.disabled = value || handleStack.length <= 1;
     const editor = content.querySelector('.file-browser-editor');
-    if (editor) editor.readOnly = value;
+    if (editor) editor.readOnly = value || !isEditing;
     updateEditorControls();
   }
 
   function showEditor() {
+    scrollSync?.dispose();
+    scrollSync = null;
+    const isMarkdown = ['.md', '.markdown'].includes(extensionOf(currentFile?.name || ''));
+    const layout = document.createElement('div');
+    layout.className = isMarkdown ? 'file-browser-markdown-edit-layout' : 'file-browser-edit-layout';
+    layout.dataset.view = activeView;
     const editor = document.createElement('textarea');
     editor.className = 'file-browser-editor';
     editor.setAttribute('aria-label', '编辑文件内容');
     editor.spellcheck = false;
+    editor.readOnly = busy || !isEditing;
     editor.value = editorText;
-    editor.addEventListener('input', () => { editorText = editor.value; updateEditorControls(); notice(dirty() ? '有未保存的修改' : ''); });
-    content.replaceChildren(editor);
+    editor.addEventListener('input', () => {
+      editorText = editor.value;
+      updateEditorControls();
+      if (isMarkdown) renderMarkdownPreview(layout.querySelector('.file-browser-markdown-preview'), editorText, openSequence);
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = window.setTimeout(() => void saveEditedText(), 500);
+    });
+    layout.append(editor);
+    if (isMarkdown) {
+      const preview = document.createElement('article');
+      preview.className = 'file-browser-markdown-preview';
+      layout.append(preview);
+      renderMarkdownPreview(preview, editorText, openSequence);
+    }
+    content.replaceChildren(layout);
+    if (isMarkdown) scrollSync = window.markdownScroll.bind(editor, layout.querySelector('.file-browser-markdown-preview'), () => activeView === 'both');
     updateEditorControls();
-    editor.focus();
+    if (isEditing && (!isMarkdown || activeView !== 'preview')) editor.focus();
+  }
+
+  function locationEntry(entry = null) {
+    const parts = handleStack.slice(1).map((handle) => handle.name);
+    if (entry) parts.push(entry.name);
+    return { ...entry, directoryId: activeDirectoryId, locationParts: parts, kind: entry?.kind || 'directory' };
+  }
+
+  async function runLocationAction(entry, action) {
+    closeMenu();
+    const directory = openDirectories.find((item) => item.id === entry.directoryId);
+    if (!directory) return;
+    try {
+      if (!['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) {
+        throw new Error('请在本机打开执行器网页后使用本机文件定位功能。');
+      }
+      if (!directory.rootHandle?.localRoot) throw new Error('请重新选择此目录，以自动获取完整路径。');
+      if (action === 'reveal') notice('正在打开文件管理器…');
+      const data = await nativeDirectories.request(action === 'reveal' ? 'reveal' : 'location', {
+        rootId: directory.rootHandle.localRoot.id, parts: entry.locationParts,
+      });
+      if (action === 'reveal') notice();
+      if (action === 'copy-path') {
+        try { await navigator.clipboard.writeText(data.path); }
+        catch {
+          await window.siteDialog.prompt('请复制以下完整路径。', data.path, {
+            title: '复制绝对路径', inputLabel: '完整路径', readOnly: true, confirmLabel: '完成',
+          });
+        }
+      }
+    } catch (error) { notice(error.message, true); }
   }
 
   async function runFileAction(entry, action) {
@@ -188,7 +241,7 @@
     const permissionRoot = rootHandle;
     try {
       await operations.requireWritePermission(permissionRoot);
-      const expectedFile = isCurrentEntry(entry) ? currentFile : await entry.handle.getFile();
+      const expectedFile = entry.kind === 'file' ? (isCurrentEntry(entry) ? currentFile : await entry.handle.getFile()) : null;
       if (action === 'move') {
         await openMoveDialog({ entry, expectedFile, sourceDirectoryId, sourceRoot: permissionRoot });
         return;
@@ -199,9 +252,21 @@
         if (answer === null) return;
         name = operations.validateFileName(answer.trim());
         if (name === entry.name) return;
-      } else if (!await window.siteDialog.confirm(`确定永久删除“${entry.name}”？此操作直接删除本机文件，不会移入回收站。`, { title: '删除文件', confirmLabel: '删除文件', danger: true })) return;
+      } else {
+        const description = `永久删除“${entry.name}”（不会移入系统回收站）`;
+        if (!await window.siteDialog.confirm(`确定${description}？`, {
+          title: entry.kind === 'directory' ? '删除目录' : '删除文件', confirmLabel: '继续', danger: true,
+        })) return;
+        if (!await window.siteDialog.confirm(`请再次确认：${description}。`, {
+          title: '二次确认', confirmLabel: '确认删除', danger: true,
+        })) return;
+      }
       setBusy(true);
-      if (action === 'rename') await operations.relocateFile({ parent, handle: entry.handle, destination: parent, name, expectedFile });
+      if (action === 'rename' && entry.kind === 'directory') {
+        await relocateDirectory(entry.handle, parent, name);
+      } else if (action === 'rename') await operations.relocateFile({ parent, handle: entry.handle, destination: parent, name, expectedFile });
+      else if (entry.kind === 'directory' && entry.handle.localRoot) await entry.handle.remove(null, { recursive: true });
+      else if (entry.kind === 'directory') await parent.removeEntry(entry.name, { recursive: true });
       else await operations.deleteFile({ parent, handle: entry.handle, expectedFile });
       if (sourceDirectoryId === activeDirectoryId) {
         if (currentEntry?.name === entry.name) clearPreview();
@@ -212,7 +277,7 @@
     finally { setBusy(false); }
   }
 
-  function openEntryMenu(entry, button) {
+  function openEntryMenu(entry, button, location = locationEntry(entry)) {
     if (busy) return;
     if (menu?.dataset.entryName === entry.name) { closeMenu(); return; }
     closeMenu();
@@ -220,17 +285,22 @@
     menu.className = 'file-browser-entry-menu';
     menu.dataset.entryName = entry.name;
     menu.setAttribute('role', 'menu');
-    for (const [action, label] of [['rename', '重命名'], ['move', '移动到…'], ['delete', '删除']]) {
+    const actions = [['reveal', '在文件管理器中显示'], ['copy-path', '复制绝对路径']];
+    if (entry.handle) actions.push(['rename', '重命名'], ['move', '移动到…'], ['delete', '删除']);
+    for (const [action, label] of actions) {
       const item = document.createElement('button');
       item.type = 'button'; item.textContent = label; item.setAttribute('role', 'menuitem');
       if (action === 'delete') item.className = 'danger';
-      item.addEventListener('click', () => void runFileAction(entry, action));
+      item.addEventListener('click', () => {
+        if (['reveal', 'copy-path'].includes(action)) void runLocationAction(location, action);
+        else void runFileAction(entry, action);
+      });
       menu.append(item);
     }
     const bounds = button.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(bounds.right - 130, window.innerWidth - 138))}px`;
-    menu.style.top = `${Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - 130))}px`;
     document.body.append(menu);
+    menu.style.top = `${Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
     menu.querySelector('button').focus();
   }
 
@@ -290,7 +360,7 @@
   }
 
   async function persistDirectoryHandle(directory) {
-    if (!directory.rootHandle) return;
+    if (!directory.rootHandle?.localRoot) return;
     try {
       const database = await openDirectoryDatabase();
       await new Promise((resolve, reject) => {
@@ -299,13 +369,15 @@
         const request = store.getAll();
         request.onsuccess = () => {
           for (const item of request.result || []) {
-            if (item.id !== directory.id && item.active) store.put({ ...item, active: false });
+            if (!item.localDirectory) store.delete(item.id);
+            else if (item.id !== directory.id && item.active) store.put({ ...item, active: false });
           }
           store.put({
           id: directory.id,
           name: directory.name,
-          handle: directory.rootHandle,
-          handleStack: directory.handleStack,
+          localDirectory: directory.rootHandle.localRoot,
+          localStackParts: directory.handleStack.map((handle) => handle.parts),
+          absolutePath: directory.absolutePath || '',
           active: directory.id === activeDirectoryId,
           });
         };
@@ -337,16 +409,18 @@
         request.onsuccess = () => resolve(request.result || []);
         request.onerror = () => reject(request.error || new Error('无法读取目录记忆'));
       });
+      let needsReselect = false;
       for (const item of saved) {
-        if (!item.handle || openDirectories.some((directory) => directory.id === item.id)) continue;
-        openDirectories.push({
-          id: item.id,
-          name: item.name || item.handle.name,
-          rootHandle: item.handle,
-          handleStack: Array.isArray(item.handleStack) && item.handleStack.length ? item.handleStack : [item.handle],
-          fallbackRoot: null,
-          fallbackPath: [],
-        });
+        if (!item.localDirectory) { needsReselect = true; continue; }
+        if (openDirectories.some((directory) => directory.id === item.id)) continue;
+        try {
+          const { directory: selected } = await nativeDirectories.request('describe', { rootId: item.localDirectory.id });
+          const handle = nativeDirectories.fromRoot(selected);
+          const stack = Array.isArray(item.localStackParts) && item.localStackParts.length
+            ? item.localStackParts.map((parts) => nativeDirectories.fromRoot(selected, parts)) : [handle];
+          openDirectories.push({ id: item.id, name: selected.name, rootHandle: handle, handleStack: stack,
+            absolutePath: selected.path });
+        } catch { needsReselect = true; }
       }
       renderDirectoryTabs();
       if (!activeDirectoryId && openDirectories.length) {
@@ -354,6 +428,7 @@
         setActiveDirectoryState(openDirectories.find((directory) => directory.id === lastActive?.id) || openDirectories[0]);
         await renderDirectory();
       }
+      if (needsReselect) notice('目录选择方式已更新，未恢复的目录请重新选择一次。');
     } catch {}
   }
 
@@ -367,8 +442,6 @@
     Object.assign(directory, {
       rootHandle,
       handleStack: [...handleStack],
-      fallbackRoot,
-      fallbackPath: [...fallbackPath],
     });
     if (directory.rootHandle) void persistDirectoryHandle(directory);
   }
@@ -378,8 +451,6 @@
     activeDirectoryId = directory?.id || '';
     rootHandle = directory?.rootHandle || null;
     handleStack = [...(directory?.handleStack || [])];
-    fallbackRoot = directory?.fallbackRoot || null;
-    fallbackPath = [...(directory?.fallbackPath || [])];
   }
 
   function renderDirectoryTabs() {
@@ -395,7 +466,12 @@
       select.setAttribute('role', 'tab');
       select.setAttribute('aria-selected', String(directory.id === activeDirectoryId));
       select.textContent = directory.name;
-      select.title = directory.name;
+      select.title = directory.absolutePath || directory.name;
+      select.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        openEntryMenu({ name: directory.name, kind: 'directory' }, select,
+          { directoryId: directory.id, locationParts: [], kind: 'directory' });
+      });
       select.addEventListener('click', () => void activateDirectory(directory));
       if (directory.rootHandle) attachDropTarget(select, { destination: directory.rootHandle, permissionRoot: directory.rootHandle,
         pathLabel: directory.name, directoryId: directory.id });
@@ -412,12 +488,12 @@
   }
 
   async function activateDirectory(directory) {
-    if (!openDirectories.includes(directory) || !await canLeaveFile({ promptIfEditing: true })) return;
+    if (!openDirectories.includes(directory) || !await canLeaveFile()) return;
     if (directory.rootHandle?.requestPermission) {
       let permission = 'denied';
-      try { permission = await directory.rootHandle.requestPermission({ mode: 'read' }); } catch {}
+      try { permission = await directory.rootHandle.requestPermission({ mode: 'readwrite' }); } catch {}
       if (permission !== 'granted') {
-        content.textContent = `浏览器尚未授权读取“${directory.name}”。请重新选择该目录。`;
+        content.textContent = `浏览器尚未授权读写“${directory.name}”。请重新选择该目录。`;
         return;
       }
     }
@@ -429,7 +505,7 @@
     await renderDirectory();
   }
 
-  async function addDirectory({ name, rootHandle: handle = null, fallbackRoot: tree = null }) {
+  async function addDirectory({ name, rootHandle: handle }) {
     saveActiveDirectoryState();
     const existing = handle && openDirectories.find((item) => item.rootHandle?.isSameEntry && item.name === name);
     if (existing) {
@@ -445,8 +521,7 @@
       name,
       rootHandle: handle,
       handleStack: handle ? [handle] : [],
-      fallbackRoot: tree,
-      fallbackPath: [],
+      absolutePath: handle?.localRoot?.path || '',
     };
     openDirectories.push(directory);
     setActiveDirectoryState(directory);
@@ -454,11 +529,10 @@
     renderDirectoryTabs();
     if (handle) void persistDirectoryHandle(directory);
     await renderDirectory();
-    if (!handle) notice('此目录以只读快照打开。重命名、删除、移动和保存需在 Chrome 或 Edge 中通过“选择目录”授权。');
   }
 
   async function closeDirectory(directory) {
-    if (busy || (directory.id === activeDirectoryId && !await canLeaveFile({ promptIfEditing: true }))) return;
+    if (busy || (directory.id === activeDirectoryId && !await canLeaveFile())) return;
     const index = openDirectories.indexOf(directory);
     if (index < 0) return;
     await removeDirectoryHandle(directory.id);
@@ -492,11 +566,16 @@
     return `${(size / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  function currentFallbackDirectory() {
-    return fallbackPath.reduce((directory, name) => directory?.directories.get(name), fallbackRoot);
+  function updateFileMeta(file) {
+    const modified = file.lastModified ? new Date(file.lastModified).toLocaleString('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }) : '';
+    fileMeta.textContent = `${formatSize(file.size)}${modified ? ` · 修改于 ${modified}` : ''}`;
   }
 
   function clearPreview() {
+    scrollSync?.dispose();
+    scrollSync = null;
     openSequence += 1;
     closeMenu();
     currentEntry = null;
@@ -506,45 +585,75 @@
     hasTextPreview = false;
     textBom = false;
     textCrlf = false;
-    editButton.hidden = true; saveButton.hidden = true; cancelEditButton.hidden = true;
     notice();
-    if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
-    activeObjectUrl = '';
+    if (activeImageUrl) URL.revokeObjectURL(activeImageUrl);
+    activeImageUrl = '';
+    for (const url of localImageUrls) URL.revokeObjectURL(url);
+    localImageUrls.clear();
     currentFile = null;
     currentText = '';
-    activeView = 'source';
+    activeView = 'both';
     markdownToggle.hidden = true;
-    downloadLink.hidden = true;
-    downloadLink.removeAttribute('href');
     fileName.textContent = '选择文件以查看内容';
     fileMeta.textContent = '';
     content.innerHTML = '<div class="file-browser-empty">选择左侧文件进行查看</div>';
   }
 
-  function addDownload(file) {
-    if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
-    activeObjectUrl = URL.createObjectURL(file);
-    downloadLink.href = activeObjectUrl;
-    downloadLink.download = file.name;
-    downloadLink.hidden = false;
-  }
-
   function showText() {
     if (extensionOf(currentFile.name) === '.md' || extensionOf(currentFile.name) === '.markdown') {
-      markdownToggle.hidden = false;
-    }
-    if (activeView === 'preview' && markdownToggle.hidden === false) {
-      const preview = document.createElement('article');
-      preview.className = 'file-browser-markdown-preview';
-      const html = window.marked ? window.marked.parse(currentText, { gfm: true, breaks: false }) : currentText;
-      preview.innerHTML = window.DOMPurify ? window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } }) : '';
-      content.replaceChildren(preview);
+      showEditor();
       return;
     }
     const pre = document.createElement('pre');
     pre.className = 'file-browser-text';
     pre.textContent = currentText;
     content.replaceChildren(pre);
+  }
+
+  function renderMarkdownPreview(preview, source, sequence) {
+    if (!preview) return;
+    for (const url of localImageUrls) URL.revokeObjectURL(url);
+    localImageUrls.clear();
+    const renderSequence = ++markdownRenderSequence;
+    const html = window.marked ? window.marked.parse(source, { gfm: true, breaks: false }) : source;
+    preview.innerHTML = window.DOMPurify ? window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } }) : '';
+    for (const image of preview.querySelectorAll('img[src]')) {
+      const source = image.getAttribute('src') || '';
+      if (source && !/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(source)) {
+        image.dataset.relativeSrc = source;
+        image.removeAttribute('src');
+      }
+    }
+    void loadMarkdownImages(preview, sequence, renderSequence);
+    scrollSync?.refresh();
+  }
+
+  async function loadMarkdownImages(preview, sequence, renderSequence) {
+    if (!rootHandle || !handleStack.length) return;
+    for (const image of preview.querySelectorAll('img[data-relative-src]')) {
+      const source = image.dataset.relativeSrc || '';
+      if (!source || /^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(source)) continue;
+      try {
+        const relativeSource = source.split(/[?#]/, 1)[0];
+        const parts = decodeURIComponent(relativeSource).split(/[\\/]/).filter(Boolean);
+        let stack = handleStack.slice();
+        let fileName = '';
+        for (const [index, part] of parts.entries()) {
+          if (part === '.') continue;
+          if (part === '..') {
+            if (stack.length <= 1) throw new Error('图片路径超出所选目录');
+            stack.pop();
+          } else if (index === parts.length - 1) fileName = part;
+          else stack.push(await stack.at(-1).getDirectoryHandle(part));
+        }
+        if (!fileName) continue;
+        const file = await stack.at(-1).getFileHandle(fileName).then((handle) => handle.getFile());
+        if (sequence !== openSequence || renderSequence !== markdownRenderSequence) return;
+        const objectUrl = URL.createObjectURL(file);
+        localImageUrls.add(objectUrl);
+        image.src = objectUrl;
+      } catch { image.alt = `${image.alt || '图片'}（相对路径文件未找到）`; }
+    }
   }
 
   async function openFile(entry) {
@@ -561,13 +670,12 @@
     currentFile = file;
     currentEntry = entry;
     fileName.textContent = file.name;
-    fileMeta.textContent = `${formatSize(file.size)}${file.lastModified ? ` · 修改于 ${new Date(file.lastModified).toLocaleString()}` : ''}`;
-    addDownload(file);
+    updateFileMeta(file);
     const extension = extensionOf(file.name);
     const isImage = file.type.startsWith('image/') || IMAGE_EXTENSIONS.has(extension);
     if (isImage) {
       if (file.size > MAX_IMAGE_BYTES) {
-        content.innerHTML = '<div class="file-browser-message">图片超过 30 MB，暂不提供预览，可下载后查看。</div>';
+        content.innerHTML = '<div class="file-browser-message">图片超过 30 MB，暂不提供预览，请使用本机其他工具打开。</div>';
         return;
       }
       const wrap = document.createElement('div');
@@ -575,13 +683,14 @@
       const image = document.createElement('img');
       image.className = 'file-browser-image';
       image.alt = file.name;
-      image.src = activeObjectUrl;
+      activeImageUrl = URL.createObjectURL(file);
+      image.src = activeImageUrl;
       wrap.append(image);
       content.replaceChildren(wrap);
       return;
     }
     if (file.size > MAX_TEXT_BYTES) {
-      content.innerHTML = '<div class="file-browser-message">文本文件超过 5 MB，暂不提供预览，可下载后查看。</div>';
+      content.innerHTML = '<div class="file-browser-message">文本文件超过 5 MB，暂不提供预览，请使用本机其他工具打开。</div>';
       return;
     }
     try {
@@ -596,10 +705,14 @@
         editableText = false;
       }
       hasTextPreview = true;
+      editorText = currentText.replace(/\r\n?/g, '\n');
       textCrlf = currentText.includes('\r\n') && !/(?:^|[^\r])\n/.test(currentText);
-      showText();
+      if (editableText && entry.handle) {
+        isEditing = true;
+        showEditor();
+      } else showText();
       updateEditorControls();
-      if (!editableText) notice('已按文本预览；内容包含二进制数据或非 UTF-8 编码，暂不支持编辑，可下载后查看。');
+      if (!editableText) notice('已按文本预览；内容包含二进制数据或非 UTF-8 编码，暂不支持编辑，请使用本机其他工具打开。');
     } catch (error) {
       content.textContent = `无法读取文件：${error.message}`;
     }
@@ -638,11 +751,10 @@
     }
     button.addEventListener('click', async () => {
       if (isCurrentEntry(entry)) return;
-      if (!await canLeaveFile({ promptIfEditing: true })) return;
+      if (!await canLeaveFile()) return;
       if (entry.kind === 'directory') {
         clearPreview();
-        if (entry.handle) handleStack.push(entry.handle);
-        else fallbackPath.push(entry.name);
+        handleStack.push(entry.handle);
         saveActiveDirectoryState();
         void renderDirectory();
       } else {
@@ -655,11 +767,11 @@
     row.className = 'file-browser-entry-row';
     row.setAttribute('role', 'listitem');
     row.append(button);
-    if (entry.kind === 'file' && entry.handle) {
+    if (entry.handle) {
       button.draggable = true;
-      button.title = '拖拽到文件夹、上级路径或已打开目录以移动';
+      button.title = entry.kind === 'directory' ? '拖拽目录到目标目录以移动' : '拖拽文件到目标目录以移动';
       button.addEventListener('dragstart', (event) => {
-        if (busy || leaveConfirmation || !event.dataTransfer) { event.preventDefault(); return; }
+        if (busy || !event.dataTransfer) { event.preventDefault(); return; }
         closeMenu();
         draggedFile = { token: crypto.randomUUID(), entry, permissionRoot: rootHandle,
           directoryId: activeDirectoryId, expectedFile: isCurrentEntry(entry) ? currentFile : null };
@@ -668,11 +780,12 @@
         row.classList.add('file-browser-dragging');
       });
       button.addEventListener('dragend', clearDragState);
-    } else if (entry.kind === 'directory' && entry.handle) {
+    }
+    if (entry.kind === 'directory' && entry.handle) {
       attachDropTarget(row, { destination: entry.handle, permissionRoot: rootHandle,
         pathLabel: [...handleStack.map((handle) => handle.name), entry.name].join(' / '), directoryId: activeDirectoryId });
     }
-    if (entry.kind === 'file' && entry.handle) {
+    {
       const more = document.createElement('button');
       more.type = 'button'; more.className = 'file-browser-entry-more'; more.textContent = '•••';
       more.setAttribute('aria-label', `文件操作：${entry.name}`); more.setAttribute('aria-haspopup', 'menu');
@@ -691,17 +804,12 @@
       }
       return entries;
     }
-    const directory = currentFallbackDirectory();
-    if (!directory) return [];
-    return [
-      ...[...directory.directories.keys()].map((name) => ({ name, kind: 'directory' })),
-      ...directory.files,
-    ];
+    return [];
   }
 
   function renderBreadcrumbs() {
     breadcrumbs.replaceChildren();
-    const names = rootHandle ? handleStack.map((handle) => handle.name) : [fallbackRoot?.name, ...fallbackPath].filter(Boolean);
+    const names = handleStack.map((handle) => handle.name);
     names.forEach((name, index) => {
       if (index) {
         const separator = document.createElement('span');
@@ -712,10 +820,9 @@
       part.type = 'button';
       part.textContent = name;
       part.addEventListener('click', async () => {
-        if (!await canLeaveFile({ promptIfEditing: true })) return;
+        if (!await canLeaveFile()) return;
         clearPreview();
-        if (rootHandle) handleStack = handleStack.slice(0, index + 1);
-        else fallbackPath = fallbackPath.slice(0, index);
+        handleStack = handleStack.slice(0, index + 1);
         saveActiveDirectoryState();
         void renderDirectory();
       });
@@ -723,7 +830,7 @@
         pathLabel: handleStack.slice(0, index + 1).map((handle) => handle.name).join(' / '), directoryId: activeDirectoryId });
       breadcrumbs.append(part);
     });
-    backButton.disabled = rootHandle ? handleStack.length <= 1 : fallbackPath.length === 0;
+    backButton.disabled = handleStack.length <= 1;
   }
 
   async function renderDirectory() {
@@ -741,7 +848,7 @@
       list.append(empty);
       return;
     }
-    const currentName = rootHandle ? handleStack.at(-1).name : (currentFallbackDirectory()?.name || '');
+    const currentName = handleStack.at(-1)?.name || '';
     directoryName.textContent = currentName || '尚未选择目录';
     renderBreadcrumbs();
     list.replaceChildren();
@@ -772,51 +879,42 @@
     for (const entry of entries) list.append(entryButton(entry));
   }
 
-  function buildFallbackTree(files) {
-    const first = files[0]?.webkitRelativePath || files[0]?.name || '所选目录';
-    const rootName = first.split('/')[0] || '所选目录';
-    const root = { name: rootName, directories: new Map(), files: [] };
-    for (const file of files) {
-      const parts = (file.webkitRelativePath || file.name).split('/').filter(Boolean).slice(1);
-      let directory = root;
-      for (const part of parts.slice(0, -1)) {
-        if (!directory.directories.has(part)) directory.directories.set(part, { name: part, directories: new Map(), files: [] });
-        directory = directory.directories.get(part);
-      }
-      directory.files.push({ name: parts.at(-1) || file.name, kind: 'file', file });
-    }
-    return root;
+  async function createEntry(kind) {
+    const parent = rootHandle ? handleStack.at(-1) : null;
+    if (!parent) { notice('请先选择一个可写目录。', true); return; }
+    const name = await window.siteDialog.prompt(kind === 'directory' ? '请输入新目录名称。' : '请输入新文件名称。', '', {
+      title: kind === 'directory' ? '新建目录' : '新建文件', inputLabel: '名称', confirmLabel: '创建',
+    });
+    if (name === null) return;
+    try {
+      const validName = operations.validateFileName(name.trim());
+      await operations.requireWritePermission(rootHandle);
+      if (kind === 'directory') await parent.getDirectoryHandle(validName, { create: true });
+      else await parent.getFileHandle(validName, { create: true });
+      await renderDirectory();
+      notice(`已创建${kind === 'directory' ? '目录' : '文件'}“${validName}”`);
+    } catch (error) { notice(`创建失败：${error.message}`, true); }
   }
 
-  openButton.addEventListener('click', async () => {
-    if (!await canLeaveFile({ promptIfEditing: true })) return;
-    if (!window.showDirectoryPicker) {
-      if (supportsDirectoryInput) fallbackInput.click();
-      else content.textContent = '当前浏览器不支持选择本机目录，请使用支持目录访问的最新版 Chrome、Edge 或 Safari。';
-      return;
-    }
-    try {
-      const handle = await window.showDirectoryPicker({ mode: 'read' });
-      await addDirectory({ name: handle.name, rootHandle: handle });
-    } catch (error) {
-      if (error.name !== 'AbortError') {
-        content.textContent = `无法打开目录：${error.message}`;
-      }
-    }
-  });
+  document.getElementById('file-browser-create-file').addEventListener('click', () => void createEntry('file'));
+  document.getElementById('file-browser-create-folder').addEventListener('click', () => void createEntry('directory'));
 
-  fallbackInput.addEventListener('change', async () => {
-    const files = [...fallbackInput.files];
-    fallbackInput.value = '';
-    if (!files.length || !await canLeaveFile({ promptIfEditing: true })) return;
-    const tree = buildFallbackTree(files);
-    await addDirectory({ name: tree.name, fallbackRoot: tree });
+  openButton.addEventListener('click', async () => {
+    if (!await canLeaveFile()) return;
+    openButton.disabled = true;
+    openButton.textContent = '等待选择…';
+    notice('请在系统弹出的窗口中选择目录。');
+    try {
+      const { directory } = await nativeDirectories.request('select');
+      if (directory && await canLeaveFile()) await addDirectory({ name: directory.name, rootHandle: nativeDirectories.fromRoot(directory) });
+      else if (!directory) notice();
+    } catch (error) { notice(error.message, true); }
+    finally { openButton.disabled = busy; openButton.textContent = '选择目录'; }
   });
 
   backButton.addEventListener('click', async () => {
-    if (!await canLeaveFile({ promptIfEditing: true })) return;
-    if (rootHandle && handleStack.length > 1) handleStack.pop();
-    else if (!rootHandle && fallbackPath.length) fallbackPath.pop();
+    if (!await canLeaveFile()) return;
+    if (handleStack.length > 1) handleStack.pop();
     saveActiveDirectoryState();
     clearPreview();
     void renderDirectory();
@@ -826,55 +924,38 @@
     const button = event.target.closest('[data-file-view]');
     if (!button || !currentFile) return;
     activeView = button.dataset.fileView;
-    markdownToggle.querySelectorAll('[data-file-view]').forEach((item) => {
-      item.setAttribute('aria-pressed', String(item === button));
-    });
-    showText();
-  });
-
-  editButton.addEventListener('click', async () => {
-    const entry = currentEntry;
-    const sequence = openSequence;
-    if (busy || !editableText || !entry?.handle) return;
-    try {
-      await operations.requireWritePermission(rootHandle);
-      if (sequence !== openSequence) return;
-      isEditing = true;
-      activeView = 'source';
-      editorText = currentText.replace(/\r\n?/g, '\n');
-      showEditor();
-      notice('编辑完成后点击保存，修改会直接写入本机文件。');
-    } catch (error) { notice(error.message, true); }
-  });
-
-  saveButton.addEventListener('click', async () => {
-    if (!dirty() || busy) return;
-    const entry = currentEntry;
-    try {
-      await operations.requireWritePermission(rootHandle);
-      setBusy(true);
-      currentFile = await operations.saveText({ parent: entry.parent, handle: entry.handle, expectedFile: currentFile, text: editorText, bom: textBom, crlf: textCrlf });
-      currentText = await currentFile.text();
-      addDownload(currentFile);
-      fileMeta.textContent = `${formatSize(currentFile.size)} · 修改于 ${new Date(currentFile.lastModified).toLocaleString()}`;
-      notice('已保存到本机文件');
-    } catch (error) { notice(`保存失败：${error.message}`, true); }
-    finally { setBusy(false); }
-  });
-
-  cancelEditButton.addEventListener('click', async () => {
-    if (!await canLeaveFile()) return;
-    isEditing = false;
-    showText();
+    const layout = content.querySelector('.file-browser-markdown-edit-layout');
+    if (layout) layout.dataset.view = activeView;
+    scrollSync?.refresh();
     updateEditorControls();
-    notice();
   });
+
+  function saveEditedText() {
+    clearTimeout(autoSaveTimer);
+    if (savePromise) return savePromise;
+    if (!dirty() || busy) return Promise.resolve(!dirty());
+    const entry = currentEntry;
+    const textToSave = editorText;
+    savePromise = (async () => {
+      try {
+        await operations.requireWritePermission(rootHandle);
+        currentFile = await operations.saveText({ parent: entry.parent, handle: entry.handle, expectedFile: currentFile, text: textToSave, bom: textBom, crlf: textCrlf });
+        currentText = await currentFile.text();
+        updateFileMeta(currentFile);
+        if (status.textContent.startsWith('自动保存失败：')) notice();
+        if (dirty()) autoSaveTimer = window.setTimeout(() => void saveEditedText(), 100);
+        return true;
+      } catch (error) { notice(`自动保存失败：${error.message}`, true); return false; }
+      finally { savePromise = null; }
+    })();
+    return savePromise;
+  }
 
   refreshButton.addEventListener('click', async () => {
-    if (!await canLeaveFile({ promptIfEditing: true })) return;
+    if (!await canLeaveFile()) return;
     clearPreview();
     await renderDirectory();
-    notice(rootHandle ? '目录已刷新' : '此目录以只读快照打开，重新选择文件夹可获取最新内容。');
+    notice('目录已刷新');
   });
 
   moveRoot.addEventListener('change', async () => {
@@ -906,7 +987,9 @@
       setBusy(true);
       moveRoot.disabled = true;
       for (const button of moveDialog.querySelectorAll('button')) button.disabled = true;
-      await operations.relocateFile({ parent: state.entry.parent, handle: state.entry.handle, destination, expectedFile: state.expectedFile });
+      if (state.entry.kind === 'directory') {
+        await relocateDirectory(state.entry.handle, destination);
+      } else await operations.relocateFile({ parent: state.entry.parent, handle: state.entry.handle, destination, expectedFile: state.expectedFile });
       if (state.sourceDirectoryId === activeDirectoryId) {
         if (currentEntry?.name === state.entry.name) clearPreview();
         await renderDirectory();
@@ -928,7 +1011,7 @@
   window.addEventListener('resize', closeMenu);
   list.addEventListener('scroll', closeMenu);
   window.addEventListener('hashchange', () => { closeMenu(); clearDragState(); });
-  window.addEventListener('beforeunload', (event) => { if (dirty() || busy) { event.preventDefault(); event.returnValue = ''; } });
+  window.addEventListener('beforeunload', (event) => { if (dirty() || savePromise || busy) { event.preventDefault(); event.returnValue = ''; } });
 
   void restoreDirectoryHandles();
 })();

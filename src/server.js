@@ -34,6 +34,8 @@ const { normalizeNetworkRequest, sendNetworkRequest } = require('./network-reque
 const { normalizeNavigationLink } = require('./navigation-links');
 const { normalizeSmartFavorite, normalizeSmartExperience, searchItems } = require('./smart-knowledge');
 const { normalizeMarkdownDocument } = require('./markdown-documents');
+const { resolveLocalLocation, revealLocalLocation } = require('./local-file-locations');
+const { LocalDirectoryService, MAX_LOCAL_DIRECTORY_BODY } = require('./local-directories');
 const {
   scanAssistantProject,
   prepareDevelopmentContext,
@@ -267,7 +269,7 @@ function configuredAgentMetadata(settings) {
 
 function createApp({
   mode = 'worker', workerConfig, store, listener, hub, sessions = new DingTalkSessions(), responder,
-  executionStore, updateChecker, agentRunner, modelApiTester = testModelApi,
+  executionStore, updateChecker, agentRunner, modelApiTester = testModelApi, localDirectoryPicker,
 } = {}) {
   if (!['central', 'worker'].includes(mode)) throw new Error('运行模式无效');
   const configStore = store || new ConfigStore(undefined, {
@@ -277,6 +279,7 @@ function createApp({
   const startedAt = new Date().toISOString();
   let listenerState = { connected: false, error: '' };
   const automation = executionStore || new ExecutionStore(configStore.directory);
+  const localDirectories = new LocalDirectoryService(configStore.directory, localDirectoryPicker ? { picker: localDirectoryPicker } : {});
   const mediaStore = new DingTalkMediaStore(configStore.directory);
   const assistantAttachments = new AssistantAttachmentStore(configStore.directory);
   const assistantGeneratedFiles = new AssistantGeneratedFileStore(configStore.directory, {
@@ -414,6 +417,47 @@ function createApp({
     }
 
     const url = new URL(request.url, 'http://localhost');
+    if (url.pathname.startsWith('/api/local-directories/')) {
+      const remote = request.socket.remoteAddress || '';
+      if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+        return sendJson(response, 403, { error: '请在本机打开执行器网页后使用本机目录。' });
+      }
+      if (request.method !== 'POST') return sendJson(response, 405, { error: '请通过本机页面发起目录操作。' });
+      try {
+        const raw = await readBuffer(request, MAX_LOCAL_DIRECTORY_BODY, '文件请求超过 30 MB。');
+        let body;
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); }
+        catch { return sendJson(response, 400, { error: '目录请求格式无效。' }); }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: '目录请求格式无效。' });
+        const action = url.pathname.slice('/api/local-directories/'.length);
+        if (action === 'select') return sendJson(response, 200, { directory: await localDirectories.select() });
+        if (action === 'describe') return sendJson(response, 200, { directory: await localDirectories.describe(body.rootId) });
+        if (action === 'list') return sendJson(response, 200, { entries: await localDirectories.list(body) });
+        if (action === 'stat') return sendJson(response, 200, await localDirectories.stat(body));
+        if (action === 'read') return sendJson(response, 200, await localDirectories.read(body));
+        if (action === 'write') return sendJson(response, 200, await localDirectories.write(body));
+        if (action === 'move') return sendJson(response, 200, await localDirectories.move(body));
+        if (action === 'remove') return sendJson(response, 200, await localDirectories.remove(body));
+        if (action === 'location' || action === 'reveal') return sendJson(response, 200, await localDirectories.location(body, action === 'reveal'));
+        return sendJson(response, 404, { error: '未找到目录接口' });
+      } catch (error) {
+        const name = error.code === 'ENOENT' ? 'NotFoundError' : error.name;
+        const message = error.code === 'ENOENT' ? '文件或目录已不存在，请刷新后重试。' : error.message;
+        return sendJson(response, error.statusCode || (error.code === 'ENOENT' ? 404 : 400), { error: message, name });
+      }
+    }
+    if (url.pathname.startsWith('/api/local-file-locations/')) {
+      const remote = request.socket.remoteAddress || '';
+      if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+        return sendJson(response, 403, { error: '请在本机打开执行器网页后使用本机文件定位功能。' });
+      }
+      if (request.method !== 'POST') return sendJson(response, 405, { error: '此操作需要通过本机页面发起。' });
+      const body = await readJson(request);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: '本机路径请求格式无效。' });
+      if (url.pathname === '/api/local-file-locations/resolve') return sendJson(response, 200, await resolveLocalLocation(body));
+      if (url.pathname === '/api/local-file-locations/reveal') return sendJson(response, 200, await revealLocalLocation(body));
+      return sendJson(response, 404, { error: '未找到接口' });
+    }
     if (request.method === 'GET' && url.pathname === '/api/task-status') {
       response.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
@@ -1914,7 +1958,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'style.css', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'automation.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'automation.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {

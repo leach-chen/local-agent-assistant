@@ -956,17 +956,19 @@ function assistantGeneratedFileUrl(file, chatId, { download = false } = {}) {
   return `/api/assistant/generated-files/${encodeURIComponent(file.id)}?chatId=${encodeURIComponent(chatId)}${download ? '&download=1' : ''}`;
 }
 
-let assistantMermaidInitialized = false;
+let assistantMermaidTheme = '';
 let assistantMermaidRenderSequence = 0;
 
 async function renderAssistantMermaidNodes(diagrams) {
   if (!diagrams.length || !window.mermaid) return;
-  if (!assistantMermaidInitialized) {
-    window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
-    assistantMermaidInitialized = true;
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'neutral';
+  if (assistantMermaidTheme !== theme) {
+    window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme });
+    assistantMermaidTheme = theme;
   }
   for (const diagram of diagrams) {
     const source = diagram.textContent || '';
+    diagram.dataset.mermaidSource = source;
     try {
       const renderId = `assistant-mermaid-${Date.now()}-${assistantMermaidRenderSequence += 1}`;
       const rendered = await window.mermaid.render(renderId, source);
@@ -2059,7 +2061,7 @@ function renderAssistantMessages(pendingText) {
       progress.className = 'assistant-progress-list';
       const steps = requestState?.progressSteps?.length
         ? requestState.progressSteps
-        : [requestState?.status || '正在启动智能体…'];
+        : [requestState?.status || '正在处理任务…'];
       for (const [index, step] of steps.entries()) {
         const row = document.createElement('li');
         row.classList.toggle('current', index === steps.length - 1);
@@ -2217,7 +2219,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   if (chat.title === '新对话') chat.title = deriveAssistantChatTitle(text, attachments);
   chat.draft = '';
   chat.updatedAt = new Date().toISOString();
-  const initialProgress = `${assistantAgentLabel} 已开始处理`;
+  const initialProgress = '正在处理任务…';
   assistantRequestStates.set(chat.id, {
     streamedText: '',
     status: initialProgress,
@@ -3040,6 +3042,66 @@ function updateMainTab() {
     void refreshAssistantProjects({ assignRecentToEmptyChat: false });
   }
 }
+const toolboxGroupIds = ['smart-toolbox-nav-group', 'toolbox-nav-group'];
+const toolboxOrderKey = 'dingrobot-toolbox-order-v1';
+const toolboxNav = document.getElementById('smart-toolbox-nav-group')?.parentElement;
+function applyToolboxOrder(ids) {
+  const groups = ids.map((id) => document.getElementById(id)).filter(Boolean);
+  if (!toolboxNav || groups.length !== 2) return;
+  toolboxNav.insertBefore(groups[0], groups[1]);
+}
+try {
+  const savedOrder = JSON.parse(localStorage.getItem(toolboxOrderKey) || 'null');
+  if (Array.isArray(savedOrder) && savedOrder.length === 2 && savedOrder.every((id) => toolboxGroupIds.includes(id))) applyToolboxOrder(savedOrder);
+} catch {}
+for (const id of toolboxGroupIds) {
+  const group = document.getElementById(id);
+  const toggle = group?.querySelector('.nav-group-toggle');
+  const submenu = document.getElementById(toggle?.getAttribute('aria-controls'));
+  if (!toggle || !submenu) continue;
+  toggle.setAttribute('aria-expanded', 'true');
+  submenu.hidden = false;
+  toggle.draggable = true;
+  toggle.title = '拖拽排序工具箱';
+  toggle.addEventListener('dragstart', (event) => {
+    event.dataTransfer?.setData('application/x-dingrobot-toolbox', id);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  });
+  group.addEventListener('dragover', (event) => {
+    if (event.dataTransfer?.types.includes('application/x-dingrobot-toolbox')) event.preventDefault();
+  });
+  group.addEventListener('drop', (event) => {
+    const sourceId = event.dataTransfer?.getData('application/x-dingrobot-toolbox');
+    if (!toolboxGroupIds.includes(sourceId) || sourceId === id) return;
+    event.preventDefault();
+    const source = document.getElementById(sourceId);
+    const sourceIndex = [...toolboxNav.children].indexOf(source);
+    const targetIndex = [...toolboxNav.children].indexOf(group);
+    if (sourceIndex < targetIndex) toolboxNav.insertBefore(source, group.nextSibling);
+    else toolboxNav.insertBefore(source, group);
+    const order = toolboxGroupIds.slice().sort((left, right) =>
+      [...toolboxNav.children].indexOf(document.getElementById(left)) - [...toolboxNav.children].indexOf(document.getElementById(right)));
+    localStorage.setItem(toolboxOrderKey, JSON.stringify(order));
+  });
+}
+const agentSection = document.getElementById('agent-settings');
+const robotSection = document.getElementById('robot-settings');
+const configNav = document.querySelector('.config-area-nav');
+if (agentSection && robotSection) robotSection.before(agentSection);
+if (configNav) {
+  const links = [...configNav.querySelectorAll('a')];
+  const agentLink = links.find((link) => link.hash === '#agent-settings');
+  const robotLink = links.find((link) => link.hash === '#robot-settings');
+  if (agentLink && robotLink) configNav.insertBefore(agentLink, robotLink);
+  const sectionNumbers = { 'agent-settings': '01', 'robot-settings': '02' };
+  for (const [id, number] of Object.entries(sectionNumbers)) {
+    const section = document.getElementById(id);
+    const index = section?.querySelector('.configuration-zone-index');
+    if (index) index.textContent = number;
+    const link = configNav.querySelector(`a[href="#${id}"]`);
+    if (link) link.querySelector('.config-area-nav-index').textContent = number;
+  }
+}
 for (const toggle of document.querySelectorAll('.nav-group-toggle')) {
   toggle.addEventListener('click', () => {
     const expanded = toggle.getAttribute('aria-expanded') === 'true';
@@ -3074,3 +3136,9 @@ refresh();
 refreshUpdateStatus();
 window.setInterval(refresh, 2500);
 window.setInterval(() => refreshUpdateStatus(true), 6 * 60 * 60 * 1000);
+
+window.addEventListener('themechange', () => {
+  const diagrams = [...document.querySelectorAll('[data-mermaid-source]')];
+  for (const diagram of diagrams) diagram.textContent = diagram.dataset.mermaidSource;
+  void renderAssistantMermaidNodes(diagrams);
+});

@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f7f8">
     <title>钉钉本地机器人</title>
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/vendor/xterm.css">
     <script src="/vendor/xterm.js" defer></script>
@@ -15,10 +16,12 @@
     <script src="/dialog.js" defer></script>
     <script src="/terminal.js" defer></script>
     <script src="/json.js" defer></script>
+    <script src="/markdown-scroll.js" defer></script>
     <script src="/markdown.js" defer></script>
     <script src="/qr-code.js" defer></script>
     <script src="/timestamp.js" defer></script>
     <script src="/file-browser-operations.js" defer></script>
+    <script src="/local-directory-handles.js" defer></script>
     <script src="/file-browser.js" defer></script>
     <script src="/automation.js" defer></script>
     <script src="/network.js" defer></script>
@@ -77,7 +80,7 @@
             </div>
           </div>
           <div class="nav-group" id="smart-toolbox-nav-group">
-            <button class="nav-item nav-group-toggle" type="button" aria-expanded="false" aria-controls="smart-toolbox-submenu">
+            <button class="nav-item nav-group-toggle" type="button" aria-expanded="true" aria-controls="smart-toolbox-submenu">
               <span class="nav-icon">▣</span><span>智能工具箱</span><span class="nav-caret" aria-hidden="true">⌄</span>
             </button>
             <div class="nav-submenu" id="smart-toolbox-submenu" hidden>
@@ -90,19 +93,28 @@
             </div>
           </div>
           <div class="nav-group" id="toolbox-nav-group">
-            <button class="nav-item nav-group-toggle" type="button" aria-expanded="false" aria-controls="toolbox-submenu">
+            <button class="nav-item nav-group-toggle" type="button" aria-expanded="true" aria-controls="toolbox-submenu">
               <span class="nav-icon">▣</span><span>本地工具箱</span><span class="nav-caret" aria-hidden="true">⌄</span>
             </button>
             <div class="nav-submenu" id="toolbox-submenu" hidden>
               <a class="nav-item nav-subitem" href="#terminal" title="本机终端"><span class="nav-sub-icon">&gt;_</span>本机终端</a>
+              <a class="nav-item nav-subitem" href="#file-browser" title="本机目录"><span class="nav-sub-icon">▱</span>本机目录</a>
               <a class="nav-item nav-subitem" href="#json" title="JSON格式化"><span class="nav-sub-icon">{ }</span>JSON格式化</a>
               <a class="nav-item nav-subitem" href="#qrcode" title="二维码生成"><span class="nav-sub-icon">▦</span>二维码生成</a>
               <a class="nav-item nav-subitem" href="#timestamp" title="时间戳转换"><span class="nav-sub-icon">◷</span>时间戳转换</a>
-              <a class="nav-item nav-subitem" href="#file-browser" title="目录浏览"><span class="nav-sub-icon">▱</span>目录浏览</a>
             </div>
           </div>
         </nav>
         <section class="sidebar-update" id="sidebar-update" aria-label="软件更新">
+          <label class="theme-control" for="theme-select">
+            <span class="theme-control-icon" aria-hidden="true">◐</span>
+            <span class="theme-control-label">外观主题</span>
+            <select id="theme-select" aria-label="外观主题" title="切换浅色、暗夜或跟随系统主题">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色模式</option>
+              <option value="dark">暗夜模式</option>
+            </select>
+          </label>
           <button class="sidebar-update-check" id="check-update-button" type="button" title="检查 npm 仓库更新" aria-label="检查更新">
             <span class="sidebar-update-icon" aria-hidden="true">↻</span><span class="sidebar-update-label">检查更新</span>
           </button>
@@ -114,7 +126,7 @@
       <main class="main-content">
         <div class="console-page" id="console-page">
         <header class="topbar">
-          <div class="breadcrumb">钉钉机器人 <span>/</span> 智能配置</div>
+          <div class="breadcrumb">智能助手 <span>/</span> 智能配置</div>
           <div class="local-badge"><span></span><span id="runtime-role-label">执行器服务</span></div>
         </header>
 
@@ -169,8 +181,8 @@
           <section class="connection-mode-section" id="connection-mode-section" hidden aria-label="客户端连接方式">
             <div class="connection-mode-heading"><strong>连接方式</strong><span>选择此电脑如何接收钉钉消息</span></div>
             <div class="connection-mode-control" role="group" aria-label="连接方式">
-              <button type="button" data-connection-mode="direct">机器人直连</button>
-              <button type="button" data-connection-mode="central">中央服务</button>
+              <button type="button" data-connection-mode="direct" aria-pressed="true">机器人直连</button>
+              <button type="button" data-connection-mode="central" aria-pressed="false">中央服务</button>
             </div>
             <div class="connection-mode-description">
               <p><strong>机器人直连</strong>：使用自己申请的机器人，需要填写 Client ID 和 Client Secret，连接稳定，机器人也可拉入群聊提供个性化服务，推荐使用该方式。</p>
@@ -642,13 +654,11 @@
             <p class="timestamp-status" id="timestamp-status" role="status" aria-live="polite"></p>
           </div>
         </section>
-        <section class="file-browser-page" id="file-browser-page" aria-label="目录浏览">
+        <section class="file-browser-page" id="file-browser-page" aria-label="本机目录">
           <header class="tool-page-header file-browser-header">
-            <div><h1>目录浏览</h1><p>选择本机目录，浏览、重命名、拖拽移动、删除文件或编辑文本。读写均在当前浏览器完成，内容不会上传。</p></div>
+            <div><h1>本机目录</h1><p>选择本机目录，管理文件与目录，支持自动保存和 Markdown 双栏预览。删除需二次确认，确认后永久删除，不会移入系统回收站。</p></div>
             <div class="file-browser-open-actions">
               <button class="primary-button" id="file-browser-open" type="button">选择目录</button>
-              <label class="secondary-button file-browser-fallback-button" for="file-browser-fallback-input">选择文件夹</label>
-              <input id="file-browser-fallback-input" type="file" webkitdirectory directory multiple hidden>
             </div>
           </header>
           <p class="file-browser-status" id="file-browser-status" role="status" aria-live="polite"></p>
@@ -659,22 +669,19 @@
                 <button class="icon-button" id="file-browser-back" type="button" title="返回上级目录" aria-label="返回上级目录" disabled>←</button>
                 <nav class="file-browser-breadcrumbs" id="file-browser-breadcrumbs" aria-label="当前路径"></nav>
               </div>
-              <div class="file-browser-list-heading"><span id="file-browser-directory-name">尚未选择目录</span><span id="file-browser-item-count"></span><button class="icon-button" id="file-browser-refresh" type="button" title="刷新目录" aria-label="刷新目录">↻</button></div>
+              <div class="file-browser-list-heading"><span id="file-browser-directory-name">尚未选择目录</span><span id="file-browser-item-count"></span><button class="icon-button" id="file-browser-create-file" type="button" title="新建文件" aria-label="新建文件">＋</button><button class="icon-button" id="file-browser-create-folder" type="button" title="新建目录" aria-label="新建目录">▱</button><button class="icon-button" id="file-browser-refresh" type="button" title="刷新目录" aria-label="刷新目录">↻</button></div>
               <div class="file-browser-list" id="file-browser-list" role="list"></div>
             </aside>
             <section class="file-browser-viewer" aria-label="文件预览">
               <header class="file-browser-viewer-header">
-                <div class="file-browser-viewer-title"><strong id="file-browser-file-name">选择文件以查看内容</strong><small id="file-browser-file-meta"></small></div>
                 <div class="file-browser-viewer-actions">
-                  <button class="secondary-button" id="file-browser-edit" type="button" hidden>编辑</button>
-                  <button class="secondary-button" id="file-browser-edit-cancel" type="button" hidden>结束编辑</button>
-                  <button class="primary-button" id="file-browser-save" type="button" hidden disabled>保存</button>
                   <div class="file-browser-view-toggle" id="file-browser-markdown-toggle" role="group" aria-label="Markdown 查看方式" hidden>
-                    <button type="button" data-file-view="source" aria-pressed="true">原文</button>
+                    <button type="button" data-file-view="both" aria-pressed="true">双栏</button>
+                    <button type="button" data-file-view="editor" aria-pressed="false">编辑</button>
                     <button type="button" data-file-view="preview" aria-pressed="false">预览</button>
                   </div>
-                  <a class="icon-button file-browser-download" id="file-browser-download" title="下载文件" aria-label="下载文件" hidden download>↓</a>
                 </div>
+                <div class="file-browser-viewer-title"><strong id="file-browser-file-name">选择文件以查看内容</strong><small id="file-browser-file-meta"></small></div>
               </header>
               <div class="file-browser-content" id="file-browser-content" aria-live="polite"><div class="file-browser-empty">选择左侧文件进行查看</div></div>
             </section>

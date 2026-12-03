@@ -2,6 +2,7 @@
 
 const { createApp } = require('./server');
 const { shutdownAgentProcesses } = require('./agent-runner');
+const { warmSystemWindows, closeSystemWindows } = require('./windows-native-helper');
 
 async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : '127.0.0.1', port = 3210, store, workerConfig } = {}) {
   const app = createApp({ mode, ...(store ? { store } : {}), ...(workerConfig ? { workerConfig } : {}) });
@@ -13,6 +14,7 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
   const address = app.server.address();
   const displayHost = address.address.includes(':') ? `[${address.address}]` : address.address;
   console.info(`DingTalk Local Agent is running at http://${displayHost}:${address.port}`);
+  void warmSystemWindows().catch((error) => console.warn(`[本机窗口] ${error.message}`));
   if (mode === 'worker') {
     if (app.connectionMode === 'central' && app.workerClient) {
       console.info(`Worker ${workerConfig?.name || app.workerClient.config.name} is assigned to staff ID ${workerConfig?.staffId || app.workerClient.config.staffId}.`);
@@ -44,6 +46,7 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
   }
 
   const shutdown = async () => {
+    closeSystemWindows();
     await shutdownAgentProcesses();
     app.terminal.close();
     await app.workerClient?.stop();

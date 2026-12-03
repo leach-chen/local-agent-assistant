@@ -135,6 +135,15 @@
     const fitAddon = new FitAddon.FitAddon();
     terminal.loadAddon(fitAddon);
     terminal.open(container);
+    container.addEventListener('dragover', (event) => {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+    });
+    container.addEventListener('drop', (event) => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setStatus('浏览器无法获取拖入文件的完整路径，请复制文件路径后粘贴到终端。', 'warning');
+    });
     terminal.writeln('本机终端已就绪。启动后可输入命令，Ctrl-C 中断当前进程。');
     const session = {
       id: ++sequence,

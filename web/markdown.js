@@ -20,6 +20,7 @@
   const editors = document.querySelector('.markdown-editors');
   const mainContent = input.closest('.main-content');
   const viewButtons = [...document.querySelectorAll('[data-markdown-view]')];
+  const scrollSync = window.markdownScroll.bind(input, preview, () => editors.dataset.view === 'both');
   const AUTO_SAVE_DELAY = 700;
   const UNCATEGORIZED_FILTER = '__uncategorized__';
   let documents = [];
@@ -84,10 +85,12 @@
       empty.className = 'markdown-preview-empty';
       empty.textContent = '预览内容会显示在这里';
       preview.append(empty);
+      scrollSync.refresh();
       return;
     }
     const html = marked.parse(source, { gfm: true, breaks: false });
     preview.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    scrollSync.refresh();
   }
 
   function filteredDocuments() {
@@ -714,6 +717,7 @@
     button.addEventListener('click', () => {
       const view = button.dataset.markdownView;
       editors.dataset.view = view;
+      scrollSync.refresh();
       for (const item of viewButtons) item.setAttribute('aria-pressed', String(item === button));
       if (view === 'editor') input.focus();
     });

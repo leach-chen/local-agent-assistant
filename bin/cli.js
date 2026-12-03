@@ -81,6 +81,7 @@ if (mode === 'worker') {
       centralUrl: option('--central-url', saved.centralUrl),
       staffId: option('--staff-id', saved.staffId),
       name: option('--name', saved.name),
+      connectionMode: args.includes('--central-url') || args.includes('--staff-id') ? 'central' : saved.connectionMode,
     });
     if (configured.centralUrl && configured.staffId) workerConfig = configured;
   } catch (error) {

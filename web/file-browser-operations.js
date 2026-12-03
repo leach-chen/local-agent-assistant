@@ -62,6 +62,7 @@
     if (await parent.isSameEntry(destination) && name === handle.name) return handle;
     const file = await currentSource(parent, handle, expectedFile);
     await ensureAbsent(destination, name);
+    if (handle.localRoot && destination.localRoot) return handle.move(destination, name, expectedFile || file);
     const target = await destination.getFileHandle(name, { create: true });
     try { await writeFile(target, file); }
     catch (error) {
@@ -83,6 +84,7 @@
 
   async function deleteFile({ parent, handle, expectedFile }) {
     await currentSource(parent, handle, expectedFile);
+    if (handle.localRoot) return handle.remove(expectedFile);
     // No recursive deletion: the file must still be the originally selected entry.
     await parent.removeEntry(handle.name);
   }

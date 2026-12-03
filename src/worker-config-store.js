@@ -5,6 +5,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
+function connectionModeFor(config) {
+  if (config.connectionMode === 'direct' || config.connectionMode === 'central') return config.connectionMode;
+  return config.centralUrl || config.staffId ? 'central' : 'direct';
+}
+
 class WorkerConfigStore {
   constructor(directory) {
     this.directory = directory;
@@ -21,11 +26,11 @@ class WorkerConfigStore {
         directStaffId: typeof saved.directStaffId === 'string' ? saved.directStaffId : (typeof saved.staffId === 'string' ? saved.staffId : ''),
         directAccessMode: saved.directAccessMode === 'all' ? 'all' : 'staff',
         name: typeof saved.name === 'string' && saved.name ? saved.name : os.hostname(),
-        connectionMode: saved.connectionMode === 'direct' ? 'direct' : 'central',
+        connectionMode: connectionModeFor(saved),
       };
     } catch (error) {
       if (error.code !== 'ENOENT') throw new Error(`无法读取执行器配置：${error.message}`);
-      return { deviceId: randomUUID(), centralUrl: '', staffId: '', directStaffId: '', directAccessMode: 'staff', name: os.hostname(), connectionMode: 'central' };
+      return { deviceId: randomUUID(), centralUrl: '', staffId: '', directStaffId: '', directAccessMode: 'staff', name: os.hostname(), connectionMode: 'direct' };
     }
   }
 
@@ -38,7 +43,7 @@ class WorkerConfigStore {
       directStaffId: Object.hasOwn(config, 'directStaffId') ? (config.directStaffId || '') : (config.staffId || ''),
       directAccessMode: config.directAccessMode === 'all' ? 'all' : 'staff',
       name: config.name || os.hostname(),
-      connectionMode: config.connectionMode === 'direct' ? 'direct' : 'central',
+      connectionMode: connectionModeFor(config),
     };
     const temporaryFile = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temporaryFile, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });

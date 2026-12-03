@@ -528,7 +528,6 @@ function runAgent({
   }
 
   return agentProcessQueue.run(() => new Promise((resolve, reject) => {
-    emitProgress(onProgress, `正在启动 ${config.label}…`, { phase: 'running' });
     const initialSessionId = agent === 'claude' && !sessionId ? randomUUID() : sessionId;
     const child = spawn(command, buildArgs(agent, model, prompt, initialSessionId, Boolean(sessionId), mcp.args, {
       cwd: agent === 'tddc' ? cwd : '',
