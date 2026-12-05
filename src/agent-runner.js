@@ -10,6 +10,12 @@ const { parse: parseJsonc, printParseErrorCode } = require('jsonc-parser');
 const TOML = require('@iarna/toml');
 const { createMcpInvocation } = require('./builtin-mcp-registry');
 const { runModelApi } = require('./model-api-runner');
+const { createExecutionTraceParser } = require('./execution-progress');
+const { StringDecoder } = require('node:string_decoder');
+const { ensureAppDirectories, temporaryEnvironment } = require('./app-paths');
+const { findAgentCommand } = require('./agent-discovery');
+const { resolveCliInvocation } = require('./cli-invocation');
+const { agentErrorMessage, explainAgentError } = require('./agent-errors');
 
 const execFileAsync = promisify(execFile);
 const MODEL_CACHE_TTL_MS = 30_000;
@@ -94,28 +100,14 @@ class AgentProcessQueue {
 const agentProcessQueue = new AgentProcessQueue(configuredAgentConcurrency());
 
 function locateCommand(command, env = process.env) {
-  const suffixes = process.platform === 'win32'
-    ? (env.PATHEXT || '.EXE;.CMD;.BAT').split(';')
-    : [''];
-  for (const directory of (env.PATH || '').split(path.delimiter)) {
-    if (!directory) continue;
-    for (const suffix of suffixes) {
-      const candidate = path.join(directory, `${command}${suffix}`);
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {}
-    }
-  }
-  return '';
+  return findAgentCommand(command, { env });
 }
 
-function listAgents() {
-  return Object.entries(AGENTS).map(([id, config]) => ({
-    id,
-    label: config.label,
-    available: Boolean(locateCommand(config.command)),
-  }));
+function listAgents(options = {}) {
+  return Object.entries(AGENTS).map(([id, config]) => {
+    const commandPath = findAgentCommand(config.command, options);
+    return { id, label: config.label, available: Boolean(commandPath), commandPath };
+  });
 }
 
 function readFilteredOpenCodeConfig(userConfigFile) {
@@ -184,9 +176,9 @@ function createOpenCodeEnvironment(isolatedRoot, sourceEnv = process.env) {
   };
 }
 
-function copyCodexRuntimeFile(sourceHome, runtimeHome, filename) {
+function copyCodexRuntimeFile(sourceHome, runtimeHome, filename, targetFilename = filename) {
   const source = path.join(sourceHome, filename);
-  const target = path.join(runtimeHome, filename);
+  const target = path.join(runtimeHome, targetFilename);
   if (source === target || !fs.existsSync(source)) return;
   const sourceStat = fs.statSync(source);
   if (!sourceStat.isFile()) return;
@@ -232,6 +224,15 @@ function createCodexEnvironment(runtimeHome, sourceEnv = process.env) {
   return { ...sourceEnv, CODEX_HOME: runtimeHome };
 }
 
+function createClaudeEnvironment(runtimeHome, sourceEnv = process.env) {
+  const sourceHome = sourceEnv.CLAUDE_CONFIG_DIR || path.join(sourceEnv.HOME || os.homedir(), '.claude');
+  fs.mkdirSync(runtimeHome, { recursive: true, mode: 0o700 });
+  for (const filename of ['.credentials.json', 'settings.json', 'settings.local.json']) copyCodexRuntimeFile(sourceHome, runtimeHome, filename);
+  const globalFile = `${sourceHome}.json`;
+  if (fs.existsSync(globalFile)) copyCodexRuntimeFile(path.dirname(globalFile), path.dirname(runtimeHome), path.basename(globalFile), `${path.basename(runtimeHome)}.json`);
+  return { ...sourceEnv, CLAUDE_CONFIG_DIR: runtimeHome };
+}
+
 function createModelListInvocation(agent, isolatedRoot = '', sourceEnv = process.env) {
   if (!['opencode', 'tddc'].includes(agent)) return { args: ['models'], env: sourceEnv };
   return {
@@ -240,7 +241,7 @@ function createModelListInvocation(agent, isolatedRoot = '', sourceEnv = process
   };
 }
 
-async function listAgentModels(agent) {
+async function listAgentModels(agent, directory) {
   if (!['opencode', 'tddc'].includes(agent)) throw new Error('该智能体不支持读取模型列表');
   const cached = modelCache.get(agent);
   if (cached && cached.expiresAt > Date.now()) return cached.models;
@@ -250,12 +251,13 @@ async function listAgentModels(agent) {
   if (!command) throw new Error(`${config.label} 未安装，或不在当前服务进程的 PATH 中`);
   let isolatedRoot = '';
   if (agent === 'opencode' || agent === 'tddc') {
-    isolatedRoot = fs.mkdtempSync(path.join(os.tmpdir(), `dingrobot-${agent}-models-`));
+    isolatedRoot = fs.mkdtempSync(path.join(ensureAppDirectories(directory).tmp, `${agent}-models-`));
   }
-  const { args, env } = createModelListInvocation(agent, isolatedRoot);
+  const { args, env } = createModelListInvocation(agent, isolatedRoot, temporaryEnvironment(directory));
   let stdout;
   try {
-    ({ stdout } = await execFileAsync(command, args, {
+    const invocation = resolveCliInvocation(command, args);
+    ({ stdout } = await execFileAsync(invocation.command, invocation.args, {
       timeout: 15000,
       maxBuffer: 1024 * 1024,
       windowsHide: true,
@@ -328,14 +330,19 @@ function readAgentEvents(stdout) {
   let structured = false;
   let permissionDenied = false;
   let toolFailure = false;
+  let error = '';
   const finalText = [];
   for (const line of stdout.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const event = JSON.parse(line);
       structured = true;
+      if (['error', 'turn.failed', 'response.failed', 'session.error'].includes(event.type)) {
+        const detail = agentErrorMessage(event.error || event.message || event.properties?.error);
+        if (detail) { error = detail; toolFailure = true; }
+      }
       sessionId ||= event.thread_id || event.threadId || event.sessionID || event.sessionId || event.session_id || '';
-      if (event.type === 'result' && typeof event.result === 'string') resultText = normalizeAgentText(event.result);
+      if (event.type === 'result' && typeof event.result === 'string') { resultText = normalizeAgentText(event.result); if (resultText && !event.is_error) error = ''; }
       const item = event.item || event.part || {};
       const state = item.state || {};
       const failureDetail = state.error || state.output || event.error?.message || event.error || '';
@@ -348,7 +355,7 @@ function readAgentEvents(stdout) {
       else if (item.type === 'text' && typeof item.text === 'string' && event.type !== 'text-delta') text = item.text;
       else if (event.type === 'text' && typeof event.text === 'string' && !event.delta) text = event.text;
       text = normalizeAgentText(text);
-      if (text) finalText.push(text);
+      if (text) { finalText.push(text); error = ''; }
     } catch {}
   }
   return {
@@ -357,14 +364,17 @@ function readAgentEvents(stdout) {
     structured,
     permissionDenied,
     toolFailure,
+    ...(error ? { error } : {}),
   };
 }
 
-function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {}) {
+function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {}, context = {}) {
   let buffer = '';
-  const emit = (callback, value) => {
+  const decoder = new StringDecoder('utf8');
+  const trace = createExecutionTraceParser(context);
+  const emit = (callback, value, detail) => {
     if (typeof value !== 'string' || !value) return;
-    try { callback(value); } catch {}
+    try { callback(value, detail); } catch {}
   };
   const processLine = (line) => {
     if (!line.trim()) return;
@@ -397,25 +407,29 @@ function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {})
     const failed = eventType.endsWith('failed') || ['error', 'failed'].includes(status);
     const rawToolName = block.name || block.tool_name || block.tool || event.name || event.tool || '';
     const toolName = String(rawToolName).replace(/[^A-Za-z0-9_.:/ -]/g, '').trim().slice(0, 80) || '工具';
+    let progress = '';
     if (['tool_use', 'tool', 'mcp_tool_call', 'tool_call', 'dynamic_tool_call'].includes(blockType)) {
-      emit(onProgress, failed ? `${toolName} 调用失败，正在处理错误…` : completed ? `${toolName} 调用完成，正在处理结果…` : `正在调用 ${toolName}…`);
+      progress = failed ? `${toolName} 调用失败，正在处理错误…` : completed ? `${toolName} 调用完成，正在处理结果…` : `正在调用 ${toolName}…`;
     } else if (blockType === 'command_execution') {
-      emit(onProgress, completed ? '命令执行完成，正在处理结果…' : '正在执行命令…');
+      progress = completed ? '命令执行完成，正在处理结果…' : '正在执行命令…';
     } else if (blockType === 'file_change') {
-      emit(onProgress, completed ? '文件更新完成，正在检查结果…' : '正在更新文件…');
+      progress = completed ? '文件更新完成，正在检查结果…' : '正在更新文件…';
     } else if (blockType === 'web_search') {
-      emit(onProgress, completed ? '资料搜索完成，正在整理结果…' : '正在搜索资料…');
+      progress = completed ? '资料搜索完成，正在整理结果…' : '正在搜索资料…';
     } else if (blockType === 'reasoning' && !completed) {
-      emit(onProgress, '正在分析问题…');
+      progress = '正在分析问题…';
     } else if (blockType === 'todo_list') {
-      emit(onProgress, '正在更新任务计划…');
+      progress = '正在更新任务计划…';
     } else if (event.type === 'tool.start' || event.type === 'tool_use') {
-      emit(onProgress, `正在调用 ${toolName}…`);
+      progress = `正在调用 ${toolName}…`;
     }
+    const steps = trace.consume(event);
+    if (steps.length) for (const step of steps) emit(onProgress, progress || step.title, { step, activity: true, phase: 'running' });
+    else if (progress) emit(onProgress, progress, { activity: true, phase: 'running' });
   };
   return {
     write(chunk) {
-      buffer += chunk.toString('utf8');
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
       let newline = buffer.indexOf('\n');
       while (newline >= 0) {
         processLine(buffer.slice(0, newline).replace(/\r$/, ''));
@@ -424,6 +438,7 @@ function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {})
       }
     },
     end() {
+      buffer += decoder.end();
       if (buffer) processLine(buffer.replace(/\r$/, ''));
       buffer = '';
     },
@@ -483,9 +498,9 @@ async function shutdownAgentProcesses() {
 
 function runAgent({
   providerMode = 'local', apiProtocol, apiBaseUrl, apiKey, agent, model = '', prompt, systemPrompt = '',
-  cwd, sessionId = '', enabledMcps = [], mcpContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
+  cwd, sessionId = '', enabledMcps = [], mcpContext = {}, progressContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
   autoApprovePermissions = false,
-  timeoutMs = 2 * 60 * 60 * 1000, progressIntervalMs = 15_000, maxOutputBytes = 2 * 1024 * 1024,
+  timeoutMs = 2 * 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
 }) {
   if (providerMode === 'api') {
     emitProgress(onProgress, '正在连接模型 API…');
@@ -502,6 +517,7 @@ function runAgent({
       mcpContext,
       onOutput,
       onProgress,
+      progressContext,
       signal,
       timeoutMs,
     });
@@ -511,28 +527,27 @@ function runAgent({
   const command = locateCommand(config.command);
   if (!command) throw new Error(`${config.label} 未安装，或不在当前服务进程的 PATH 中`);
   const mcp = createMcpInvocation(agent, enabledMcps, mcpContext);
-  let childEnv = { ...process.env, ...mcp.env };
+  const paths = ensureAppDirectories(mcpContext.directory);
+  const runtime = ['client', 'central', 'default'].includes(mcpContext.profile) ? path.join(paths.runtime, mcpContext.profile) : paths.runtime;
+  let childEnv = { ...temporaryEnvironment(paths.root), ...mcp.env };
   if (agent === 'opencode' || agent === 'tddc') {
-    const openCodeRuntimeRoot = path.join(
-      mcpContext.directory || path.join(os.tmpdir(), `dingrobot-${agent}-${process.pid}`),
-      `${agent}-runtime`,
-    );
+    const openCodeRuntimeRoot = path.join(runtime, agent);
     fs.mkdirSync(openCodeRuntimeRoot, { recursive: true, mode: 0o700 });
-    childEnv = createOpenCodeEnvironment(openCodeRuntimeRoot, childEnv);
+    childEnv = { ...createOpenCodeEnvironment(openCodeRuntimeRoot, childEnv), XDG_CACHE_HOME: path.join(paths.cache, agent) };
   } else if (agent === 'codex') {
-    const codexRuntimeHome = path.join(
-      mcpContext.directory || path.join(os.tmpdir(), `dingrobot-codex-${process.pid}`),
-      'codex-runtime',
-    );
+    const codexRuntimeHome = path.join(runtime, 'codex');
     childEnv = createCodexEnvironment(codexRuntimeHome, childEnv);
+  } else if (agent === 'claude') {
+    childEnv = createClaudeEnvironment(path.join(runtime, 'claude'), childEnv);
   }
 
   return agentProcessQueue.run(() => new Promise((resolve, reject) => {
     const initialSessionId = agent === 'claude' && !sessionId ? randomUUID() : sessionId;
-    const child = spawn(command, buildArgs(agent, model, prompt, initialSessionId, Boolean(sessionId), mcp.args, {
+    const invocation = resolveCliInvocation(command, buildArgs(agent, model, prompt, initialSessionId, Boolean(sessionId), mcp.args, {
       cwd: agent === 'tddc' ? cwd : '',
       autoApprovePermissions: ['tddc', 'claude', 'codex'].includes(agent) && autoApprovePermissions,
-    }), {
+    }));
+    const child = spawn(invocation.command, invocation.args, {
       cwd,
       env: childEnv,
       shell: false,
@@ -544,7 +559,7 @@ function runAgent({
     let stdout = '';
     let stderr = '';
     let stdoutBytes = 0;
-    const outputParser = createStreamingOutputParser(onOutput, (text) => emitProgress(onProgress, text, { activity: true, phase: 'running' }));
+    const outputParser = createStreamingOutputParser(onOutput, (text, detail) => emitProgress(onProgress, text, detail), { ...progressContext, cwd });
     const maxStderrBytes = 128 * 1024;
     let settled = false;
     let timer;
@@ -615,8 +630,9 @@ function runAgent({
       outputParser.end();
       const events = readAgentEvents(stdout);
       const output = events.output || (!events.structured ? stdout.trim() : '') || stderr.trim();
-      if (code !== 0) {
-        reject(new Error(`${config.label}执行失败（${closeSignal || `退出码 ${code}`}）${output ? `：\n${output}` : ''}`));
+      if (code !== 0 || events.error) {
+        const detail = explainAgentError(events.error || output);
+        reject(new Error(`${config.label}执行失败（${closeSignal || (code === 0 ? '模型返回错误' : `退出码 ${code}`)}）${detail ? `：\n${detail}` : ''}`));
         return;
       }
       if (events.permissionDenied) {
@@ -638,10 +654,10 @@ function runAgent({
     timer.unref?.();
     if (progressIntervalMs > 0) {
       progressTimer = setInterval(() => {
-        const elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-        const quietSeconds = Math.round((Date.now() - lastActivityAt) / 1000);
-        const quiet = quietSeconds >= 120 ? `，已有 ${quietSeconds} 秒没有新输出；长任务可能仍在运行，可手动取消` : '…';
-        emitProgress(onProgress, `${config.label} 仍在运行，已等待 ${elapsedSeconds} 秒${quiet}`);
+        const elapsedMinutes = Math.max(1, Math.floor((Date.now() - startedAt) / 60000));
+        const quietMinutes = Math.floor((Date.now() - lastActivityAt) / 60000);
+        const quiet = quietMinutes >= 2 ? `，已有 ${quietMinutes} 分钟没有新输出；长任务可能仍在运行，可手动取消` : '…';
+        emitProgress(onProgress, `${config.label} 仍在运行，已等待 ${elapsedMinutes} 分钟${quiet}`);
       }, progressIntervalMs);
       progressTimer.unref?.();
     }
@@ -662,6 +678,7 @@ module.exports = {
   createModelListInvocation,
   createOpenCodeEnvironment,
   createCodexEnvironment,
+  createClaudeEnvironment,
   AgentProcessQueue,
   DEFAULT_MAX_CONCURRENT_AGENT_PROCESSES,
   configuredAgentConcurrency,

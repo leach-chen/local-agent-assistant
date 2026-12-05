@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { appPaths } = require('./app-paths');
 
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_MESSAGE = 5;
@@ -50,7 +51,7 @@ function storedExtension(filename, mimeType) {
 
 class AssistantAttachmentStore {
   constructor(directory, { now = () => Date.now() } = {}) {
-    this.directory = path.join(directory, 'assistant-attachments');
+    this.directory = path.join(appPaths(directory).data, 'assistant-attachments');
     this.now = now;
     this.items = new Map();
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { appPaths } = require('./app-paths');
 
 const MAX_FILES = 12;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
@@ -76,9 +77,9 @@ function previewableMimeType(mimeType) {
 }
 
 function collectGeneratedOutputFiles(content, {
-  roots = [], sinceMs = 0, excludedPaths = [],
+  roots = [], sinceMs = 0, excludedPaths = [], directory,
 } = {}) {
-  const allowedRoots = [...new Set([...roots, os.tmpdir()].filter(Boolean).map((root) => {
+  const allowedRoots = [...new Set([...roots, appPaths(directory).tmp, os.tmpdir()].filter(Boolean).map((root) => {
     try { return fs.realpathSync(root); } catch { return ''; }
   }).filter(Boolean))];
   const excluded = new Set(excludedPaths.map((filePath) => {

@@ -37,6 +37,7 @@
   let renamingDocumentId = '';
   let movingDocumentId = '';
   let searchTimer = null;
+  const notifyDocument = () => window.dispatchEvent(new CustomEvent('markdown-document-change'));
 
   async function requestJson(url, options) {
     const response = await fetch(url, options);
@@ -78,6 +79,7 @@
   }
 
   function render() {
+    notifyDocument();
     const source = input.value;
     if (!source) {
       preview.replaceChildren();
@@ -372,6 +374,7 @@
       savedTitle = document.title;
       savedContent = document.content;
       currentCategoryId = document.categoryId || '';
+      notifyDocument();
       await loadDocuments(false);
       setStatus(immediate ? '已保存' : '', immediate ? 'success' : '');
       return true;
@@ -408,6 +411,7 @@
 
   async function startNew() {
     if (busy) return;
+    window.MarkdownAI?.beforeSwitch();
     if (!(await flushAutoSave({ createIfEmpty: false }))) return;
     busy = true;
     setStatus('正在新建文档…');
@@ -440,6 +444,7 @@
 
   async function openDocument(id) {
     if (busy || id === currentId) return;
+    window.MarkdownAI?.beforeSwitch();
     if (!(await flushAutoSave({ createIfEmpty: false }))) return;
     busy = true;
     setStatus('正在打开文档…');
@@ -645,7 +650,8 @@
     render();
     scheduleAutoSave();
   });
-  titleInput.addEventListener('input', scheduleAutoSave);
+  input.addEventListener('select', notifyDocument);
+  titleInput.addEventListener('input', () => { scheduleAutoSave(); notifyDocument(); });
   document.getElementById('markdown-new').addEventListener('click', () => void startNew());
   categoryFilter.addEventListener('change', () => {
     openDocumentMenuId = '';
@@ -694,9 +700,6 @@
       categorySubmit.disabled = false;
     }
   });
-  categoryDialog.addEventListener('click', (event) => {
-    if (event.target === categoryDialog) categoryDialog.close();
-  });
   document.addEventListener('click', (event) => {
     if (!openDocumentMenuId || event.target.closest('.markdown-document-actions')) return;
     openDocumentMenuId = '';
@@ -717,6 +720,7 @@
     button.addEventListener('click', () => {
       const view = button.dataset.markdownView;
       editors.dataset.view = view;
+      notifyDocument();
       scrollSync.refresh();
       for (const item of viewButtons) item.setAttribute('aria-pressed', String(item === button));
       if (view === 'editor') input.focus();
@@ -725,5 +729,26 @@
 
   render();
   updateEditorStatus();
+  window.MarkdownEditor = {
+    current() { return { id: currentId, title: titleInput.value.trim() || savedTitle || '未命名文档', content: input.value,
+      selection: editors.dataset.view !== 'preview' && input.selectionEnd > input.selectionStart ? { start: input.selectionStart, end: input.selectionEnd } : null }; },
+    async prepare() {
+      if (busy) throw new Error('文档正在切换，请稍后重试');
+      if (!(await flushAutoSave({ createIfEmpty: true }))) throw new Error('文档保存失败，请先处理保存错误');
+      notifyDocument(); return this.current();
+    },
+    lock(value) { input.readOnly = value; titleInput.readOnly = value; },
+    apply(document) {
+      if (currentId !== document.id) return false;
+      if (saveTimer) clearTimeout(saveTimer); saveTimer = null;
+      savedTitle = document.title; savedContent = document.content; currentCategoryId = document.categoryId || '';
+      titleInput.value = document.title; input.value = document.content; render(); setStatus('AI 内容已保存', 'success'); void loadDocuments(false); return true;
+    },
+    async restore(snapshot) {
+      if (currentId !== snapshot.id) throw new Error('当前文档已切换');
+      titleInput.value = snapshot.title; input.value = snapshot.content; render();
+      return flushAutoSave({ immediate: true });
+    },
+  };
   void loadDocuments();
 })();

@@ -82,6 +82,7 @@ test('Anthropic API runner parses message streaming events', async (t) => {
 
 test('OpenAI-compatible API executes an MCP tool call and continues the streamed answer', async (t) => {
   const requests = [];
+  const progress = [];
   const { server, baseUrl } = await startServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -111,9 +112,12 @@ test('OpenAI-compatible API executes an MCP tool call and continues the streamed
   const result = await runModelApi({
     protocol: 'openai', baseUrl, apiKey: 'secret-key', model: 'tool-model',
     prompt: '当前有什么能力？', mcpRuntime: runtime,
+    onProgress: (text, detail) => progress.push(detail?.step),
   });
 
   assert.equal(result.output, '当前运行端可用。');
+  assert.deepEqual(progress.filter(step => step.kind !== 'model').map(step => step.status), ['running', 'completed']);
+  assert.deepEqual(progress.filter(step => step.kind === 'model').map(step => step.status), ['running', 'completed', 'running', 'completed']);
   assert.deepEqual(calls, [{ name: 'dingrobot_get_capabilities', args: { include: 'rules' } }]);
   assert.equal(requests[0].tools[0].function.name, 'dingrobot_get_capabilities');
   assert.equal(requests[1].messages.at(-2).role, 'assistant');
@@ -123,6 +127,7 @@ test('OpenAI-compatible API executes an MCP tool call and continues the streamed
 
 test('Anthropic API executes an MCP tool_use block and returns tool_result for the final turn', async (t) => {
   const requests = [];
+  const progress = [];
   const { server, baseUrl } = await startServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -152,9 +157,12 @@ test('Anthropic API executes an MCP tool_use block and returns tool_result for t
   const result = await runModelApi({
     protocol: 'anthropic', baseUrl, apiKey: 'anthropic-key', model: 'tool-model',
     prompt: '打开网页', mcpRuntime: runtime,
+    onProgress: (text, detail) => progress.push(detail?.step),
   });
 
   assert.equal(result.output, '页面已打开。');
+  assert.deepEqual(progress.filter(step => step.kind !== 'model').map(step => step.status), ['running', 'completed']);
+  assert.deepEqual(progress.filter(step => step.kind === 'model').map(step => step.status), ['running', 'completed', 'running', 'completed']);
   assert.deepEqual(calls, [{ name: 'browser_navigate', args: { url: 'https://example.com' } }]);
   assert.equal(requests[0].tools[0].name, 'browser_navigate');
   assert.equal(requests[1].messages.at(-2).content[0].type, 'tool_use');

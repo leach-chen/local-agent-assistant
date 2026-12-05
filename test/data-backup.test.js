@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { ConfigStore } = require('../src/config-store');
+const { WorkerConfigStore } = require('../src/worker-config-store');
 const { ExecutionStore } = require('../src/execution-store');
 const { createApp } = require('./helpers/create-app');
 const {
@@ -28,39 +29,37 @@ function readBackupFile(backup, filename) {
 
 test('data backup exports and restores database records and managed files', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-backup-core-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new ExecutionStore(directory);
-  t.after(() => store.close());
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   new ConfigStore(directory).write({ clientId: 'backup-client', clientSecret: 'backup-secret' });
   store.saveSettings({ ...store.getSettings(), model: 'backup-model' });
   store.saveMarkdownDocument({ id: 'document-1', title: '备份文档', content: '# 原始内容', categoryId: '' });
-  fs.mkdirSync(path.join(directory, 'assistant-attachments'));
-  fs.writeFileSync(path.join(directory, 'assistant-attachments', 'note.txt'), 'attachment-data');
+  fs.mkdirSync(path.join(directory, 'data', 'assistant-attachments'));
+  fs.writeFileSync(path.join(directory, 'data', 'assistant-attachments', 'note.txt'), 'attachment-data');
 
   const originalBuffer = createDataBackup({ store, directory, appVersion: 'test', mode: 'worker' });
   const original = parseDataBackup(originalBuffer, store);
   assert.equal(original.format, 'dingrobot-data-backup');
-  assert.match(readBackupFile(original, 'config.json'), /backup-secret/);
-  assert.equal(readBackupFile(original, 'assistant-attachments/note.txt'), 'attachment-data');
+  assert.match(readBackupFile(original, 'config/config.json'), /backup-secret/);
+  assert.equal(readBackupFile(original, 'data/assistant-attachments/note.txt'), 'attachment-data');
 
   store.saveSettings({ ...store.getSettings(), model: 'changed-model' });
   store.saveMarkdownDocument({ id: 'document-1', title: '已修改', content: 'changed', categoryId: '' });
   new ConfigStore(directory).write({ clientId: 'changed-client', clientSecret: 'changed-secret' });
-  fs.writeFileSync(path.join(directory, 'assistant-attachments', 'note.txt'), 'changed-attachment');
+  fs.writeFileSync(path.join(directory, 'data', 'assistant-attachments', 'note.txt'), 'changed-attachment');
   const safety = parseDataBackup(createDataBackup({ store, directory }), store);
 
   restoreDataBackup({ store, directory, backup: original, safetyBackup: safety });
   assert.equal(store.getSettings().model, 'backup-model');
   assert.equal(store.listMarkdownDocuments()[0].title, '备份文档');
   assert.deepEqual(new ConfigStore(directory).read(), { clientId: 'backup-client', clientSecret: 'backup-secret' });
-  assert.equal(fs.readFileSync(path.join(directory, 'assistant-attachments', 'note.txt'), 'utf8'), 'attachment-data');
+  assert.equal(fs.readFileSync(path.join(directory, 'data', 'assistant-attachments', 'note.txt'), 'utf8'), 'attachment-data');
 });
 
 test('backup validation rejects tampering before mutation and failed restore rolls back', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-backup-validation-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new ExecutionStore(directory);
-  t.after(() => store.close());
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   store.saveSettings({ ...store.getSettings(), model: 'current-model' });
   const currentBuffer = createDataBackup({ store, directory });
   const safety = parseDataBackup(currentBuffer, store);
@@ -91,9 +90,9 @@ test('backup validation rejects tampering before mutation and failed restore rol
 
 test('HTTP import optionally backs up current data, supports direct restore, and blocks active tasks', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-backup-http-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const configStore = new ConfigStore(directory);
   configStore.write({ clientId: 'old-client', clientSecret: 'old-secret' });
+  new WorkerConfigStore(directory).write({ directAccessMode: 'all', connectionMode: 'direct' });
   const listener = {
     client: null,
     starts: [],
@@ -103,9 +102,11 @@ test('HTTP import optionally backs up current data, supports direct restore, and
   const app = createApp({ store: configStore, listener });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.terminal.close();
     app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   app.automation.saveSettings({ ...app.automation.getSettings(), model: 'old-model' });
@@ -136,7 +137,7 @@ test('HTTP import optionally backs up current data, supports direct restore, and
     body: JSON.stringify({ backup: oldBackupObject, currentBrowserStorage, backupBeforeRestore: true }),
   });
   assert.equal(blocked.status, 409);
-  assert.equal(fs.existsSync(path.join(directory, 'backups')), false);
+  assert.deepEqual(fs.readdirSync(path.join(directory, 'backups')), []);
   app.hub.setExecutionStatus(running.id, 'completed');
 
   const imported = await fetch(`${base}/api/data-backup/import`, {
@@ -152,7 +153,7 @@ test('HTTP import optionally backs up current data, supports direct restore, and
   assert.equal(fs.existsSync(automaticPath), true);
   const automatic = parseDataBackup(fs.readFileSync(automaticPath), app.automation);
   assert.deepEqual(automatic.browserStorage, currentBrowserStorage);
-  assert.match(readBackupFile(automatic, 'config.json'), /current-secret/);
+  assert.match(readBackupFile(automatic, 'config/config.json'), /current-secret/);
   const automaticSettings = automatic.database.tables.find((table) => table.name === 'settings').rows[0];
   assert.equal(JSON.parse(automaticSettings.value).model, 'current-model');
 

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { appPaths, ensureAppDirectories, temporaryEnvironment } = require('./app-paths');
 
 const mcpPackageRoot = path.dirname(require.resolve('@playwright/mcp/package.json'));
 const playwrightPackageJson = require.resolve('playwright/package.json', { paths: [mcpPackageRoot] });
@@ -25,6 +26,7 @@ function findSystemBrowser() {
         path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
         path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
         path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
       ]
       : [];
   for (const candidate of candidates) {
@@ -53,13 +55,18 @@ function findSystemBrowser() {
   return null;
 }
 
-function browserStatus() {
+function browserCache(directory) { return path.join(appPaths(directory).cache, 'playwright'); }
+
+function browserStatus({ directory } = {}) {
   let executablePath = '';
   try {
-    executablePath = require(playwrightPackageJson).chromium.executablePath();
+    const registered = require(playwrightPackageRoot).chromium.executablePath();
+    const coreRoot = path.dirname(require.resolve('playwright-core/package.json', { paths: [playwrightPackageRoot] }));
+    const { registryDirectory } = require(path.join(coreRoot, 'lib', 'server', 'registry', 'index.js'));
+    executablePath = path.join(browserCache(directory), path.relative(registryDirectory, registered));
   } catch {}
   if (executablePath && fs.existsSync(executablePath)) {
-    return { ready: true, browser: 'chromium', setupMessage: 'Playwright Chromium 已安装' };
+    return { ready: true, browser: 'chromium', executablePath, setupMessage: 'Playwright Chromium 已安装' };
   }
   const systemBrowser = findSystemBrowser();
   if (systemBrowser) {
@@ -68,26 +75,40 @@ function browserStatus() {
   return { ready: false, browser: 'chromium', setupMessage: '尚未安装 Chromium' };
 }
 
-function installBrowser({ stdio = 'inherit' } = {}) {
+function installBrowser({ stdio = 'inherit', directory } = {}) {
   const result = spawnSync(process.execPath, [playwrightCli, 'install', 'chromium'], {
     stdio,
     windowsHide: true,
+    env: { ...temporaryEnvironment(directory), PLAYWRIGHT_BROWSERS_PATH: browserCache(directory) },
   });
   if (result.error) throw result.error;
   return result.status ?? 1;
 }
 
-function playwrightServerConfig() {
-  const status = browserStatus();
+function playwrightServerConfig({ directory, profile = 'default', playwrightHeadless = false, playwrightIsolated = false, playwrightBrowserSource = 'project' } = {}) {
+  const paths = ensureAppDirectories(directory);
+  const env = temporaryEnvironment(directory);
+  const status = browserStatus({ directory });
+  if (playwrightBrowserSource === 'daily') {
+    const system = findSystemBrowser();
+    return { command: process.execPath,
+      args: [mcpCli, '--extension', '--browser', system?.browser === 'msedge' ? 'msedge' : 'chrome', '--output-dir', path.join(paths.data, 'browser-output')],
+      env: { ...Object.fromEntries(['DINGBOT_HOME', 'TMPDIR', 'TMP', 'TEMP', 'npm_config_cache'].map(key => [key, env[key]])),
+        PLAYWRIGHT_BROWSERS_PATH: browserCache(directory) } };
+  }
   const browserArgs = status.executablePath
     ? ['--executable-path', status.executablePath]
     : status.browser && status.browser !== 'chromium'
       ? ['--browser', status.browser]
       : [];
+  const scope = ['client', 'central', 'default'].includes(profile) ? profile : 'default';
+  const sessionArgs = playwrightIsolated === true ? ['--isolated']
+    : ['--user-data-dir', path.join(paths.data, 'browser-profiles', scope, status.browser || 'chromium')];
   return {
     command: process.execPath,
-    args: [mcpCli, ...browserArgs, '--headless', '--isolated'],
+    args: [mcpCli, ...browserArgs, ...(playwrightHeadless === true ? ['--headless'] : []), ...sessionArgs, '--output-dir', path.join(paths.data, 'browser-output')],
+    env: { ...Object.fromEntries(['DINGBOT_HOME', 'TMPDIR', 'TMP', 'TEMP', 'npm_config_cache'].map(key => [key, env[key]])), PLAYWRIGHT_BROWSERS_PATH: browserCache(directory) },
   };
 }
 
-module.exports = { browserStatus, installBrowser, playwrightServerConfig };
+module.exports = { browserStatus, installBrowser, playwrightServerConfig, browserCache };

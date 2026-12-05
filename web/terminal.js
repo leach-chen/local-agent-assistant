@@ -17,6 +17,14 @@
     green: '#78bf9d', yellow: '#d6b66b', blue: '#78a9ca',
     magenta: '#bd8fc0', cyan: '#71bdb7', white: '#d8e1e0',
   };
+  function terminalTheme() {
+    return document.documentElement.dataset.theme === 'dark'
+      ? { ...theme, background: '#080808', foreground: '#d8d8d8', cursor: '#c6d4cb', selectionBackground: '#3c4640', black: '#121212', white: '#d8d8d8' }
+      : theme;
+  }
+  window.addEventListener('themechange', () => {
+    for (const session of terminals) session.terminal.options.theme = terminalTheme();
+  });
 
   function setStatus(label, kind) {
     status.replaceChildren();
@@ -130,7 +138,7 @@
       scrollback: 5000,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       fontSize: 13,
-      theme,
+      theme: terminalTheme(),
     });
     const fitAddon = new FitAddon.FitAddon();
     terminal.loadAddon(fitAddon);

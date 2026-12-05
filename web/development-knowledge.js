@@ -178,10 +178,8 @@ window.addEventListener('development-memory-changed', (event) => {
 function renderDevKnowledgeRepositories() {
   const container = devKnowledgeById('development-knowledge-repositories');
   container.replaceChildren();
-  if (!devKnowledgeCurrentProject) {
-    appendDevText(container, 'div', 'development-knowledge-empty', '全局记忆适用于所有会话。选择记忆项目可查看专属经验及关联代码仓库。');
-    return;
-  }
+  container.hidden = !devKnowledgeCurrentProject;
+  if (!devKnowledgeCurrentProject) return;
   if (!devKnowledgeScan?.repositories?.length) {
     appendDevText(container, 'div', 'development-knowledge-empty', '可在在线助手的项目设置中关联此记忆项目，关联后可扫描代码仓库。');
     return;
@@ -308,7 +306,7 @@ function updateDevKnowledgeBatch() {
 
 function renderStandingSummary(standing) {
   const node = devKnowledgeById('development-standing-summary');
-  node.textContent = standing ? standing.warning || `当前范围常驻规范 ${standing.totalCount} 条（去重后），占用 ${standing.chars} / ${standing.budget} 字符。项目范围包含全局规范；实际会话只携带对应仓库的规范。` : '';
+  node.textContent = standing ? standing.warning || `常驻规范 ${standing.totalCount} 条 · 已用 ${standing.chars} / ${standing.budget} 字符` : '';
   node.classList.toggle('overflow', Boolean(standing?.warning));
 }
 
@@ -355,7 +353,7 @@ async function loadDevelopmentKnowledge({ refresh = false, refreshProjects = fal
     devKnowledgeById('development-knowledge-project-edit').disabled = !selectedProject;
     devKnowledgeById('development-memory-project-info').textContent = selectedProject
       ? [selectedProject.description, selectedProject.linkedProjects.length ? `关联在线助手项目：${selectedProject.linkedProjects.map((project) => project.name).join('、')}` : '尚未关联在线助手项目，可先整理知识记忆。'].filter(Boolean).join(' · ')
-      : '默认使用全局记忆；记忆项目独立管理，删除在线助手项目不会删除这里的记忆。';
+      : '全局记忆适用于所有会话；选择记忆项目可管理专属经验与关联仓库。';
     if (!devKnowledgeCurrentProject) devKnowledgeScan = null;
     const query = new URLSearchParams({ q: devKnowledgeById('development-knowledge-search').value.trim() });
     if (devKnowledgeCurrentProject) query.set('projectId', devKnowledgeCurrentProject);

@@ -1,7 +1,9 @@
 'use strict';
+const { appPaths } = require('./app-paths');
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { knowledgeChoices } = require('./text-analysis-tools');
 const { randomUUID } = require('node:crypto');
 const Database = require('better-sqlite3');
 
@@ -94,6 +96,10 @@ const DEFAULT_SETTINGS = Object.freeze({
   apiKey: '',
   apiModel: '',
   enabledMcps: ['playwright', 'dingrobot'],
+  playwrightHeadless: false,
+  playwrightIsolated: false,
+  playwrightCloseOnFinish: false,
+  playwrightBrowserSource: 'project',
   customSkills: [],
   customMcps: [],
   knowledgeBases: [],
@@ -115,9 +121,10 @@ const DEFAULT_SESSION_SETTINGS = Object.freeze({
 
 class ExecutionStore {
   constructor(directory) {
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.directory = directory;
-    this.file = path.join(directory, 'execution.sqlite');
+    this.paths = appPaths(directory);
+    fs.mkdirSync(this.paths.data, { recursive: true, mode: 0o700 });
+    this.directory = this.paths.root;
+    this.file = path.join(this.paths.data, 'execution.sqlite');
     this.db = new Database(this.file);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = FULL');
@@ -699,6 +706,14 @@ class ExecutionStore {
         this.db.pragma('user_version = 30');
       })();
     }
+    if (this.db.pragma('user_version', { simple: true }) < 31) {
+      this.db.transaction(() => {
+        if (!this.db.pragma('table_info(assistant_projects)').some(column => column.name === 'knowledge_base_ids_json')) {
+          this.db.exec('ALTER TABLE assistant_projects ADD COLUMN knowledge_base_ids_json TEXT DEFAULT NULL');
+        }
+        this.db.pragma('user_version = 31');
+      })();
+    }
   }
 
   getSettings() {
@@ -1101,35 +1116,45 @@ class ExecutionStore {
     return this.db.prepare(`
       SELECT id, name, directory, memory_project_id AS memoryProjectId,
         (SELECT name FROM assistant_memory_projects WHERE id = assistant_projects.memory_project_id) AS memoryProjectName,
-        repositories_json AS repositoriesJson, created_at AS createdAt, updated_at AS updatedAt,
+        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, created_at AS createdAt, updated_at AS updatedAt,
         last_used_at AS lastUsedAt
       FROM assistant_projects ORDER BY last_used_at DESC, updated_at DESC
-    `).all().map((project) => ({ ...project, repositories: JSON.parse(project.repositoriesJson || '[]') }));
+    `).all().map((project) => ({ ...project, repositories: JSON.parse(project.repositoriesJson || '[]'), knowledgeBaseIds: JSON.parse(project.knowledgeBaseIdsJson || 'null') }));
   }
 
   getAssistantProject(id) {
     const project = this.db.prepare(`
       SELECT id, name, directory, memory_project_id AS memoryProjectId,
         (SELECT name FROM assistant_memory_projects WHERE id = assistant_projects.memory_project_id) AS memoryProjectName,
-        repositories_json AS repositoriesJson, created_at AS createdAt, updated_at AS updatedAt,
+        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, created_at AS createdAt, updated_at AS updatedAt,
         last_used_at AS lastUsedAt
       FROM assistant_projects WHERE id = ?
     `).get(id);
-    return project ? { ...project, repositories: JSON.parse(project.repositoriesJson || '[]') } : null;
+    return project ? { ...project, repositories: JSON.parse(project.repositoriesJson || '[]'), knowledgeBaseIds: JSON.parse(project.knowledgeBaseIdsJson || 'null') } : null;
   }
 
-  saveAssistantProject({ id = randomUUID(), name, directory, repositories = [], memoryProjectId }) {
+  saveAssistantProject({ id = randomUUID(), name, directory, repositories = [], memoryProjectId, knowledgeBaseIds }) {
     const now = new Date().toISOString();
-    const current = this.db.prepare('SELECT created_at AS createdAt, last_used_at AS lastUsedAt, memory_project_id AS memoryProjectId FROM assistant_projects WHERE id = ?').get(id);
+    const current = this.db.prepare('SELECT created_at AS createdAt, last_used_at AS lastUsedAt, memory_project_id AS memoryProjectId, knowledge_base_ids_json AS knowledgeBaseIdsJson FROM assistant_projects WHERE id = ?').get(id);
+    let knowledgeBaseIdsJson = current?.knowledgeBaseIdsJson || null;
+    if (knowledgeBaseIds !== undefined) {
+      if (knowledgeBaseIds !== null) {
+        const allowed = new Set(knowledgeChoices(this.getSettings()).map(item => item.id));
+        if (!Array.isArray(knowledgeBaseIds) || knowledgeBaseIds.length > 20 || knowledgeBaseIds.some(value => typeof value !== 'string' || !allowed.has(value))) {
+          throw new Error('所选知识库已变化，请刷新后重新选择');
+        }
+      }
+      knowledgeBaseIdsJson = knowledgeBaseIds === null ? null : JSON.stringify([...new Set(knowledgeBaseIds)]);
+    }
     memoryProjectId ??= current?.memoryProjectId || '';
     if (memoryProjectId && !this.getAssistantMemoryProject(memoryProjectId)) throw new Error('所选记忆项目不存在');
     this.db.prepare(`
-      INSERT INTO assistant_projects (id, name, directory, repositories_json, memory_project_id, created_at, updated_at, last_used_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO assistant_projects (id, name, directory, repositories_json, memory_project_id, knowledge_base_ids_json, created_at, updated_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name, directory = excluded.directory, repositories_json = excluded.repositories_json,
-        memory_project_id = excluded.memory_project_id, updated_at = excluded.updated_at
-    `).run(id, name, directory, JSON.stringify(repositories), memoryProjectId, current?.createdAt || now, now, current?.lastUsedAt || now);
+        memory_project_id = excluded.memory_project_id, knowledge_base_ids_json = excluded.knowledge_base_ids_json, updated_at = excluded.updated_at
+    `).run(id, name, directory, JSON.stringify(repositories), memoryProjectId, knowledgeBaseIdsJson, current?.createdAt || now, now, current?.lastUsedAt || now);
     return this.getAssistantProject(id);
   }
 

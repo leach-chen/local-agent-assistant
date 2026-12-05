@@ -20,6 +20,7 @@
     "start:central": "node ./bin/cli.js central --host 0.0.0.0 --port 3218",
     "start:worker": "node ./bin/cli.js worker --host 127.0.0.1 --port 3210",
     "test": "node --test",
+    "build:text-editor": "node ./scripts/build-text-editor.js",
     "postinstall": "node ./scripts/fix-node-pty-permissions.js"
   },
   "engines": {
@@ -44,5 +45,15 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "buffer": "^6.0.3",
+    "esbuild": "^0.28.2",
+    "iconv-lite": "^0.6.3",
+    "string_decoder": "^1.4.0"
   }
 }

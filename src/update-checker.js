@@ -2,6 +2,7 @@
 
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { temporaryEnvironment } = require('./app-paths');
 
 async function readLatestVersion(packageName, execFileImpl = execFile) {
   if (!/^(@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+$/.test(packageName)) {
@@ -12,6 +13,7 @@ async function readLatestVersion(packageName, execFileImpl = execFile) {
     timeout: 10000,
     maxBuffer: 16 * 1024,
     windowsHide: true,
+    env: temporaryEnvironment(),
     ...(process.platform === 'win32' ? { shell: true } : {}),
   });
   const value = String(stdout).trim();

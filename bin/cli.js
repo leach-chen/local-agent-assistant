@@ -37,17 +37,22 @@ if (args[0] === 'mcp') {
   return;
 }
 if (args[0] === 'install-browser') {
-  const code = installBrowser();
+  const index = args.indexOf('--data-dir');
+  const code = installBrowser({ directory: index >= 0 ? args[index + 1] : undefined });
   if (code !== 0) process.exitCode = code;
   else console.info('Playwright Chromium 已安装。');
   return;
 }
 if (args.includes('--help') || args.includes('-h')) {
   console.info(`Usage:
-  dingrobot [worker] [--host HOST] [--port PORT]
-  dingrobot central [--host 0.0.0.0] [--port PORT]
+  dingrobot [worker] [--host HOST] [--port PORT] [--data-dir ROOT]
+  dingrobot central [--host 0.0.0.0] [--port PORT] [--data-dir ROOT]
   dingrobot worker --central-url URL --staff-id ID [--name NAME] [--host HOST] [--port PORT]
-  dingrobot install-browser`);
+  dingrobot install-browser [--data-dir ROOT]
+
+Default storage: ~/.dingtalk-local-agent
+Subdirectories: config, data, runtime, cache, tmp, logs, backups
+DINGBOT_HOME overrides the root; --data-dir takes precedence.`);
   process.exit(0);
 }
 if (args[0] === 'local') {
@@ -71,9 +76,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 let workerConfig;
+const configStore = new ConfigStore(option('--data-dir', undefined), { profile: mode === 'central' ? 'central' : 'client' });
+process.env.DINGBOT_HOME = configStore.directory;
 if (mode === 'worker') {
   try {
-    const configStore = new ConfigStore();
     const workerStore = new WorkerConfigStore(configStore.directory);
     const saved = workerStore.read();
     const configured = workerStore.write({
@@ -91,7 +97,7 @@ if (mode === 'worker') {
   }
 }
 
-start({ mode, port, host, workerConfig }).catch((error) => {
+start({ mode, port, host, workerConfig, store: configStore }).catch((error) => {
   console.error(`Unable to start DingTalk Local Agent: ${error.message}`);
   process.exit(1);
 });

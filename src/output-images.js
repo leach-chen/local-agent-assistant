@@ -1,8 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { appPaths } = require('./app-paths');
 
 const MAX_IMAGES = 4;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -46,12 +46,12 @@ function candidatePaths(content) {
   return candidates;
 }
 
-function resolveAbbreviatedTempPath(filePath) {
+function resolveAbbreviatedTempPath(filePath, directory) {
   if (!filePath.includes('...')) return filePath;
   const filename = path.basename(filePath);
   if (!filename || filename.includes('...') || !MIME_TYPES.has(path.extname(filename).toLowerCase())) return filePath;
   let root;
-  try { root = fs.realpathSync(os.tmpdir()); } catch { return filePath; }
+  try { root = fs.realpathSync(appPaths(directory).tmp); } catch { return filePath; }
   const stack = [root];
   const matches = [];
   let scanned = 0;
@@ -76,8 +76,8 @@ function resolveAbbreviatedTempPath(filePath) {
   return matches[0]?.path || filePath;
 }
 
-function inspectImage(inputPath) {
-  const filePath = resolveAbbreviatedTempPath(inputPath);
+function inspectImage(inputPath, directory) {
+  const filePath = resolveAbbreviatedTempPath(inputPath, directory);
   const extension = path.extname(filePath).toLowerCase();
   const mimeType = MIME_TYPES.get(extension);
   if (!mimeType) return null;
@@ -109,12 +109,12 @@ function cleanOutputText(content, images) {
   return text || '图片已生成。';
 }
 
-function collectOutputImages(content) {
+function collectOutputImages(content, { directory } = {}) {
   const images = [];
   let totalBytes = 0;
   for (const originalPath of candidatePaths(content)) {
     if (images.length >= MAX_IMAGES) break;
-    const image = inspectImage(originalPath);
+    const image = inspectImage(originalPath, directory);
     if (!image || totalBytes + image.size > MAX_TOTAL_BYTES) continue;
     totalBytes += image.size;
     images.push({ ...image, originalPath });

@@ -62,6 +62,7 @@ function normalizeAssistantMessages(value) {
         : '',
       attachments: normalizeAssistantAttachments(message.attachments),
       generatedFiles: normalizeAssistantGeneratedFiles(message.generatedFiles),
+      executionTrace: normalizeAssistantExecutionTrace(message.executionTrace),
     }));
 }
 function normalizeAssistantSkillIds(value) {
@@ -116,15 +117,21 @@ function loadAssistantState() {
   return { activeChatId: chat.id, chats: [chat] };
 }
 const assistantState = loadAssistantState();
+void fetch('/api/storage-paths').then(response => response.ok ? response.json() : Promise.reject()).then(data => {
+  if (byId('app-storage-root')) byId('app-storage-root').textContent = data.paths.root;
+}).catch(() => { if (byId('app-storage-root')) byId('app-storage-root').textContent = '目录读取失败，请刷新重试。'; });
 let assistantAgentLabel = '智能体';
 let assistantPendingAttachments = [];
 let assistantUploadsInFlight = 0;
 const assistantRequestStates = new Map();
 let assistantAvailableSkills = [];
+let assistantExtensionsLoaded = false;
 let assistantProjects = [];
 let assistantProjectsLoaded = false;
 let assistantConversationMenuChatId = '';
 let assistantProjectMenuId = '';
+let assistantProjectRepositoryPaths = [];
+let assistantProjectDirectoryPicking = false;
 let assistantRenamingChatId = '';
 let assistantConversationPanelCollapsed = false;
 let assistantCollapsedProjectIds = new Set();
@@ -490,6 +497,9 @@ function renderAssistantProjectContext() {
   select.disabled = chat.messages.length > 0 || assistantRequestStates.has(chat.id);
   select.title = select.disabled ? '发送第一条消息后，当前会话的项目不可更改' : '选择当前会话所属项目';
   const project = assistantProjectById(chat.projectId);
+  const openDirectory = byId('assistant-project-open');
+  openDirectory.hidden = !project;
+  openDirectory.title = project ? `在文件管理器中打开：${project.directory}` : '';
   const branch = byId('assistant-project-branch');
   branch.hidden = !project;
   branch.querySelector('span:last-child').textContent = project
@@ -519,34 +529,116 @@ async function openAssistantProjectDialog(project = null) {
   byId('assistant-project-dialog-title').textContent = project ? '编辑项目' : '创建项目';
   byId('assistant-project-id').value = project?.id || '';
   byId('assistant-project-name').value = project?.name || '';
-  byId('assistant-project-repositories-input').value = (project?.repositories?.length
+  assistantProjectRepositoryPaths = (project?.repositories?.length
     ? project.repositories.map((repository) => repository.path)
-    : project?.directory ? [project.directory] : []).join('\n');
+    : project?.directory ? [project.directory] : []);
+  renderAssistantProjectFolders();
   byId('assistant-project-message').textContent = '';
   const dialog = byId('assistant-project-dialog');
   const loadId = `${Date.now()}-${Math.random()}`;
   dialog.dataset.memoryLoad = loadId;
   const memorySelect = byId('assistant-project-memory');
+  const knowledgeMode = byId('assistant-project-knowledge-mode');
+  knowledgeMode.value = project?.knowledgeBaseIds == null ? 'all' : project.knowledgeBaseIds.length ? 'selected' : 'none';
+  knowledgeMode.disabled = true;
+  byId('assistant-project-knowledge-options').replaceChildren();
+  byId('assistant-project-knowledge-options').hidden = knowledgeMode.value !== 'selected';
+  byId('assistant-project-knowledge-hint').textContent = '正在读取智能配置中的知识库…';
   const submit = byId('assistant-project-form').querySelector('button[type="submit"]');
   memorySelect.replaceChildren(new Option('正在读取记忆项目…', ''));
   memorySelect.disabled = true; submit.disabled = true;
   dialog.showModal();
   requestAnimationFrame(() => byId('assistant-project-name').focus());
   try {
-    const data = await request('/api/assistant/memory-projects');
+    const [data, knowledge] = await Promise.all([
+      request('/api/assistant/memory-projects'), request('/api/assistant/knowledge-bases'),
+    ]);
     if (dialog.dataset.memoryLoad !== loadId || !dialog.open) return;
     memorySelect.replaceChildren(new Option('仅使用全局记忆', ''));
     for (const entry of data.projects) memorySelect.append(new Option(entry.name, entry.id));
     memorySelect.value = project?.memoryProjectId || '';
+    const options = byId('assistant-project-knowledge-options');
+    for (const root of knowledge.knowledgeBases) {
+      const label = document.createElement('label'); label.className = 'assistant-project-knowledge-option';
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.value = root.id;
+      checkbox.checked = project?.knowledgeBaseIds == null || project.knowledgeBaseIds.includes(root.id);
+      const text = document.createElement('span');
+      const title = document.createElement('strong'); title.textContent = root.name; title.title = root.path;
+      const description = document.createElement('small'); description.textContent = root.description || root.path;
+      text.append(title, description); label.append(checkbox, text); options.append(label);
+    }
+    if (!knowledge.knowledgeBases.length) {
+      const empty = document.createElement('small'); empty.style.padding = '10px'; empty.textContent = '暂无知识库，请先在智能配置中添加并保存。'; options.append(empty);
+    }
+    const selectedIds = new Set(knowledge.knowledgeBases.map(root => root.id));
+    byId('assistant-project-knowledge-hint').textContent = project?.knowledgeBaseIds?.some(id => !selectedIds.has(id))
+      ? '部分知识库已从智能配置中移除，保存后将取消这些关联。'
+      : '来源于智能配置，开发时根据问题按需只读查阅。';
+    knowledgeMode.disabled = false;
     memorySelect.disabled = false; submit.disabled = false;
   } catch (error) {
-    if (dialog.dataset.memoryLoad === loadId) byId('assistant-project-message').textContent = `记忆项目读取失败：${error.message}，请关闭后重试。`;
+    if (dialog.dataset.memoryLoad === loadId) byId('assistant-project-message').textContent = `项目知识配置读取失败：${error.message}，请关闭后重试。`;
   }
 }
 window.openAssistantProjectDialog = openAssistantProjectDialog;
 
 function closeAssistantProjectDialog() {
   byId('assistant-project-dialog').close();
+}
+
+function renderAssistantProjectFolders() {
+  const list = byId('assistant-project-folder-list');
+  list.replaceChildren();
+  assistantProjectRepositoryPaths.forEach((directory, index) => {
+    const name = directory.split(/[\\/]/).filter(Boolean).at(-1) || directory;
+    const row = document.createElement('li');
+    row.className = 'assistant-project-folder-row';
+    row.title = directory;
+    row.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 2h18"/></svg>';
+    const label = document.createElement('span');
+    label.className = 'assistant-project-folder-name'; label.textContent = name;
+    row.append(label);
+    if (index === 0) {
+      const badge = document.createElement('span'); badge.className = 'assistant-project-folder-default'; badge.textContent = '默认'; row.append(badge);
+    }
+    const remove = document.createElement('button');
+    remove.type = 'button'; remove.className = 'assistant-project-folder-remove'; remove.textContent = '×';
+    remove.title = '从项目移除此目录'; remove.setAttribute('aria-label', `移除目录 ${name}`);
+    remove.addEventListener('click', () => {
+      assistantProjectRepositoryPaths.splice(index, 1);
+      byId('assistant-project-message').textContent = '';
+      renderAssistantProjectFolders();
+      const buttons = list.querySelectorAll('.assistant-project-folder-remove');
+      (buttons[Math.min(index, buttons.length - 1)] || byId('assistant-project-pick-directory')).focus();
+    });
+    row.append(remove); list.append(row);
+  });
+  const picker = byId('assistant-project-pick-directory');
+  picker.disabled = assistantProjectDirectoryPicking || assistantProjectRepositoryPaths.length >= 10;
+  picker.querySelector('span').textContent = assistantProjectDirectoryPicking ? '正在选择…' : '添加目录';
+}
+
+async function pickAssistantProjectDirectory() {
+  const dialog = byId('assistant-project-dialog');
+  const picker = byId('assistant-project-pick-directory');
+  if (!dialog.open || picker.disabled) return;
+  const dialogVersion = dialog.dataset.memoryLoad;
+  const message = byId('assistant-project-message');
+  assistantProjectDirectoryPicking = true; renderAssistantProjectFolders(); message.textContent = '';
+  try {
+    const { directory } = await window.localDirectoryHandles.request('select');
+    if (!directory || !dialog.open || dialog.dataset.memoryLoad !== dialogVersion) return;
+    const repositories = assistantProjectRepositoryPaths;
+    const pathKey = value => /^(?:[a-z]:[\\/]|\\\\)/i.test(value)
+      ? value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : value.replace(/\/+$/, '') || '/';
+    if (repositories.some(value => pathKey(value) === pathKey(directory.path))) {
+      message.textContent = '该目录已在列表中。'; return;
+    }
+    if (repositories.length >= 10) { message.textContent = '每个项目最多关联 10 个代码仓库。'; return; }
+    repositories.push(directory.path);
+  } catch (error) {
+    if (dialog.open && dialog.dataset.memoryLoad === dialogVersion) message.textContent = `选择目录失败：${error.message}`;
+  } finally { assistantProjectDirectoryPicking = false; renderAssistantProjectFolders(); }
 }
 
 async function deleteAssistantProject(project) {
@@ -577,11 +669,25 @@ async function deleteAssistantProject(project) {
   }
 }
 
+async function openAssistantProjectDirectory(project, directory = project?.directory) {
+  if (!project || !directory) return;
+  assistantProjectMenuId = '';
+  renderAssistantConversations();
+  const status = byId('assistant-status');
+  status.textContent = '正在打开项目目录…';
+  try {
+    await request('/api/local-file-locations/open-directory', {
+      method: 'POST', body: JSON.stringify({ rootPath: directory, kind: 'directory' }),
+    });
+    status.textContent = '已在文件管理器中打开项目目录。';
+  } catch (error) { status.textContent = `打开项目目录失败：${error.message}`; }
+}
+
 function renderAssistantSkillOptions() {
   const list = byId('assistant-skill-options');
   const chat = activeAssistantChat();
   const availableIds = new Set(assistantAvailableSkills.map((skill) => skill.id));
-  const selected = chat.skillIds.filter((id) => availableIds.has(id));
+  const selected = assistantExtensionsLoaded ? chat.skillIds.filter((id) => availableIds.has(id)) : chat.skillIds;
   if (selected.length !== chat.skillIds.length) {
     chat.skillIds = selected;
     persistAssistantState();
@@ -591,7 +697,7 @@ function renderAssistantSkillOptions() {
   if (!assistantAvailableSkills.length) {
     const empty = document.createElement('div');
     empty.className = 'assistant-skill-empty';
-    empty.textContent = '请先在智能配置中添加 Skill';
+    empty.textContent = assistantExtensionsLoaded ? '请先在智能配置中添加 Skill' : '正在读取 Skill 配置…';
     list.append(empty);
     return;
   }
@@ -626,9 +732,8 @@ async function refreshAssistantExtensions() {
   try {
     const data = await request('/api/assistant/extensions');
     assistantAvailableSkills = Array.isArray(data.skills) ? data.skills : [];
-  } catch {
-    assistantAvailableSkills = [];
-  }
+    assistantExtensionsLoaded = true;
+  } catch {}
   renderAssistantSkillOptions();
 }
 
@@ -897,6 +1002,16 @@ function renderAssistantConversations() {
         const menu = document.createElement('div');
         menu.className = 'assistant-conversation-menu';
         menu.setAttribute('role', 'menu');
+        const repositories = groupData.project.repositories?.length ? groupData.project.repositories : [{ path: groupData.project.directory }];
+        for (const repository of repositories) {
+          const openDirectory = document.createElement('button');
+          openDirectory.type = 'button';
+          openDirectory.title = repository.path;
+          openDirectory.innerHTML = '<span aria-hidden="true">▱</span><span></span>';
+          openDirectory.querySelector('span:last-child').textContent = repositories.length === 1 ? '打开项目目录' : `打开目录：${repository.name || repository.path}`;
+          openDirectory.addEventListener('click', () => void openAssistantProjectDirectory(groupData.project, repository.path));
+          menu.append(openDirectory);
+        }
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.innerHTML = '<span aria-hidden="true">✎</span><span>编辑项目</span>';
@@ -1058,8 +1173,13 @@ function updateAssistantMermaidZoom(figure, zoom) {
   if (!svg || !viewport) return;
   const natural = assistantMermaidNaturalSize(svg);
   if (!natural) return;
-  const availableWidth = Math.max(160, viewport.clientWidth - 32);
+  const viewportStyle = getComputedStyle(viewport);
+  const horizontalPadding = parseFloat(viewportStyle.paddingLeft) + parseFloat(viewportStyle.paddingRight);
+  const verticalPadding = parseFloat(viewportStyle.paddingTop) + parseFloat(viewportStyle.paddingBottom);
+  const availableWidth = Math.max(1, viewport.clientWidth - horizontalPadding);
   const baseWidth = Math.min(natural.width, availableWidth);
+  // Keep the viewport at the fitted size; only the diagram grows when zooming.
+  viewport.style.height = `${baseWidth * natural.height / natural.width + verticalPadding}px`;
   const width = baseWidth * zoom;
   const height = width * natural.height / natural.width;
   figure.dataset.zoom = String(zoom);
@@ -1076,6 +1196,14 @@ function bindAssistantMermaidViewportGestures(figure) {
   const viewport = figure.querySelector('.assistant-mermaid-chart');
   if (!viewport || viewport.dataset.gesturesBound) return;
   viewport.dataset.gesturesBound = 'true';
+  let viewportWidth = viewport.getBoundingClientRect().width;
+  const resizeObserver = new ResizeObserver(() => {
+    const nextWidth = viewport.getBoundingClientRect().width;
+    if (!nextWidth || Math.abs(nextWidth - viewportWidth) < .5) return;
+    viewportWidth = nextWidth;
+    updateAssistantMermaidZoom(figure, Number(figure.dataset.zoom) || 1);
+  });
+  resizeObserver.observe(viewport);
   let dragState = null;
   let pinchState = null;
   let gestureStartZoom = 1;
@@ -1163,6 +1291,7 @@ function bindAssistantMermaidViewportGestures(figure) {
 
 function openAssistantMermaidLightbox(svg) {
   const dialog = document.createElement('dialog');
+  dialog.setAttribute('closedby', 'closerequest');
   dialog.className = 'assistant-mermaid-lightbox';
   const close = document.createElement('button');
   close.type = 'button';
@@ -1294,9 +1423,6 @@ function openAssistantMermaidLightbox(svg) {
   viewport.addEventListener('pointerup', releasePointer);
   viewport.addEventListener('pointercancel', releasePointer);
   viewport.addEventListener('lostpointercapture', releasePointer);
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
-  });
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   viewport.append(image);
   dialog.append(close, viewport);
@@ -1971,6 +2097,74 @@ function appendStandingMemoryWarning(parent, standing) {
   parent.append(notice);
 }
 
+function normalizeAssistantExecutionTrace(value) {
+  if (!value || !Array.isArray(value.steps)) return null;
+  return { elapsedMs: Math.max(0, Math.min(Number(value.elapsedMs) || 0, 7 * 86400000)), truncated: Boolean(value.truncated || value.steps.length > 40), outcome: ['completed', 'failed', 'stopped'].includes(value.outcome) ? value.outcome : 'completed',
+    steps: value.steps.filter(step => step && typeof step.title === 'string').slice(-40).map(step => ({
+      id: String(step.id || '').slice(0, 120), title: step.title.slice(0, 240), kind: String(step.kind || '').slice(0, 30),
+      status: ['completed', 'failed', 'info', 'waiting', 'ended'].includes(step.status) ? step.status : 'ended',
+      startedAt: Number(step.startedAt) || 0, finishedAt: Number(step.finishedAt) || 0,
+    })) };
+}
+
+function assistantTraceSnapshot(state, outcome = 'completed') {
+  if (!state) return null;
+  return normalizeAssistantExecutionTrace({ steps: state.executionSteps || [], truncated: state.executionTruncated, elapsedMs: Date.now() - state.startedAt, outcome });
+}
+
+function assistantDuration(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
+function createAssistantExecutionTrace(trace, requestState) {
+  const steps = requestState?.executionSteps || trace?.steps || [];
+  if (!steps.length) return null;
+  const details = document.createElement('details'); details.className = 'assistant-execution-trace';
+  details.open = Boolean(requestState?.traceOpen);
+  details.addEventListener('toggle', () => { if (requestState) requestState.traceOpen = details.open; });
+  const summary = document.createElement('summary');
+  const title = document.createElement('strong'); title.textContent = '执行过程';
+  const count = document.createElement('span'); count.className = 'assistant-execution-count'; count.textContent = `${requestState?.executionTruncated || trace?.truncated ? '最近 ' : ''}${steps.length} 步`;
+  const elapsed = document.createElement('span'); elapsed.className = 'assistant-execution-elapsed';
+  elapsed.textContent = `用时 ${assistantDuration(requestState ? Date.now() - requestState.startedAt : trace.elapsedMs)}`;
+  if (requestState) elapsed.dataset.assistantElapsed = activeAssistantChat().id;
+  summary.append(title, count, elapsed); details.append(summary);
+  const current = document.createElement('span'); current.className = 'assistant-execution-current';
+  current.textContent = requestState?.status || (trace.outcome === 'stopped' ? '任务已终止' : trace.outcome === 'failed' ? '本次执行失败' : '本次执行已结束');
+  summary.append(current);
+  const list = document.createElement('ol'); list.className = 'assistant-execution-steps';
+  for (const step of steps) {
+    const row = document.createElement('li'); row.className = `assistant-execution-step ${step.status}`;
+    const state = document.createElement('span'); state.className = 'assistant-execution-state';
+    state.textContent = ({ running: '进行中', completed: '完成', failed: '失败', info: '记录', waiting: '等待', ended: '已结束' })[step.status] || '记录';
+    const description = document.createElement('span'); description.textContent = step.title;
+    row.append(state, description);
+    if (step.finishedAt && step.startedAt) { const duration = document.createElement('small'); duration.textContent = assistantDuration(step.finishedAt - step.startedAt); row.append(duration); }
+    list.append(row);
+  }
+  details.append(list);
+  if (requestState) {
+    const quiet = document.createElement('span'); quiet.className = 'assistant-execution-quiet'; quiet.dataset.assistantQuiet = activeAssistantChat().id; quiet.hidden = true; summary.append(quiet);
+  }
+  return details;
+}
+
+setInterval(() => {
+  if (!assistantRequestStates.size) return;
+  for (const elapsed of document.querySelectorAll('[data-assistant-elapsed]')) {
+    const state = assistantRequestStates.get(elapsed.dataset.assistantElapsed);
+    if (state) elapsed.textContent = `用时 ${assistantDuration(Date.now() - state.startedAt)}`;
+  }
+  for (const quiet of document.querySelectorAll('[data-assistant-quiet]')) {
+    const state = assistantRequestStates.get(quiet.dataset.assistantQuiet); if (!state) continue;
+    const silence = Date.now() - state.lastEventAt;
+    quiet.hidden = silence < 60000 || state.interactions?.some(interaction => interaction.status === 'pending');
+    const waitingText = `距上次可见进展 ${Math.max(1, Math.floor(silence / 60000))} 分钟，正在等待智能体继续返回，可随时停止。`;
+    if (quiet.textContent !== waitingText) quiet.textContent = waitingText;
+  }
+}, 1000);
+
 function renderAssistantMessages(pendingText) {
   const list = byId('assistant-messages');
   const chat = activeAssistantChat();
@@ -2024,6 +2218,8 @@ function renderAssistantMessages(pendingText) {
       content.textContent = message.text;
     }
     item.append(role);
+    const trace = createAssistantExecutionTrace(message.executionTrace);
+    if (trace) item.append(trace);
     appendStandingMemoryWarning(item, message.standingMemory);
     if (message.text) item.append(content);
     if (message.attachments?.length) item.append(createAssistantMessageAttachments(message.attachments));
@@ -2046,9 +2242,11 @@ function renderAssistantMessages(pendingText) {
     role.textContent = '在线助手';
     const content = document.createElement('div');
     content.className = 'assistant-message-content';
+    const trace = createAssistantExecutionTrace(null, requestState);
+    if (trace) content.append(trace);
     if (effectivePendingText) {
-      content.textContent = effectivePendingText;
-    } else {
+      const reply = document.createElement('div'); reply.className = 'assistant-streamed-reply'; reply.textContent = effectivePendingText; content.append(reply);
+    } else if (!trace) {
       const heading = document.createElement('div');
       heading.className = 'assistant-progress-heading';
       const indicator = document.createElement('span');
@@ -2081,10 +2279,19 @@ function renderAssistantMessages(pendingText) {
   list.scrollTop = list.scrollHeight;
 }
 
-function recordAssistantProgress(state, text) {
+function recordAssistantProgress(state, text, step) {
   const normalized = typeof text === 'string' ? text.trim() : '';
   if (!state || !normalized) return;
   state.status = normalized;
+  state.lastEventAt = Date.now();
+  state.executionSteps ||= [];
+  const entry = step && typeof step.title === 'string' ? { ...step, title: step.title.slice(0, 240) }
+    : { id: `client-${++state.progressSequence}`, title: normalized.slice(0, 240), kind: 'stage', status: 'info', startedAt: Date.now() };
+  const index = state.executionSteps.findIndex(item => item.id === entry.id);
+  if (index >= 0) state.executionSteps[index] = entry;
+  else if (state.executionSteps.at(-1)?.title !== entry.title || state.executionSteps.at(-1)?.status !== entry.status) state.executionSteps.push(entry);
+  state.executionTruncated ||= state.executionSteps.length > 100;
+  state.executionSteps = state.executionSteps.slice(-100);
   state.progressSteps ||= [];
   if (state.progressSteps.at(-1) !== normalized) {
     state.progressSteps.push(normalized);
@@ -2134,7 +2341,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
         renderAssistantProjectContext();
       }
       const state = assistantRequestStates.get(chatId);
-      if (state) { state.taskId = payload.taskId || ''; state.standingMemory = payload.standingMemory || null; }
+      if (state) { state.taskId = payload.taskId || ''; state.standingMemory = payload.standingMemory || null; state.startedAt = Math.min(state.startedAt, Number(payload.startedAt) || state.startedAt); }
       updateAssistantAttachmentControls();
       if (assistantState.activeChatId === chatId) {
         byId('assistant-status').textContent = state?.status || '';
@@ -2145,6 +2352,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
       if (state) {
         state.streamedText += payload.text || '';
         state.status = '正在生成回复…';
+        state.lastEventAt = Date.now();
       }
       if (assistantState.activeChatId === chatId) {
         byId('assistant-status').textContent = state?.status || '';
@@ -2152,11 +2360,14 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
       }
     } else if (eventName === 'progress') {
       const state = assistantRequestStates.get(chatId);
-      recordAssistantProgress(state, payload.text || '正在调用工具…');
+      recordAssistantProgress(state, payload.text || '正在调用工具…', payload.step);
       if (assistantState.activeChatId === chatId) {
         byId('assistant-status').textContent = state?.status || '';
         renderAssistantMessages();
       }
+    } else if (eventName === 'heartbeat') {
+      const state = assistantRequestStates.get(chatId);
+      if (state) { state.startedAt = Math.min(state.startedAt, Date.now() - (Number(payload.elapsedMs) || 0)); state.lastEventAt = Date.now() - (Number(payload.quietMs) || 0); }
     } else if (eventName === 'interaction') {
       const interaction = payload.interaction;
       mergeAssistantInteractions(chatId, interaction ? [interaction] : []);
@@ -2225,7 +2436,9 @@ byId('assistant-form').addEventListener('submit', async (event) => {
     status: initialProgress,
     progressSteps: [initialProgress],
     interactions: [],
+    startedAt: Date.now(), lastEventAt: Date.now(), progressSequence: 0, executionSteps: [], traceOpen: false,
   });
+  recordAssistantProgress(assistantRequestStates.get(chat.id), initialProgress);
   persistAssistantState();
   renderAssistantConversations();
   renderAssistantProjectContext();
@@ -2245,6 +2458,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
       generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles),
       knowledgeCandidate: result.knowledgeCandidate || null,
       standingMemory: result.standingMemory || null,
+      executionTrace: assistantTraceSnapshot(assistantRequestStates.get(chat.id)),
       createdAt: new Date().toISOString(),
     });
     chat.messages = chat.messages.slice(-200);
@@ -2260,7 +2474,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
         : '';
     }
   } catch (error) {
-    chat.messages.push({ role: 'error', text: error.message, standingMemory: assistantRequestStates.get(chat.id)?.standingMemory || null, createdAt: new Date().toISOString() });
+    chat.messages.push({ role: 'error', text: error.message, executionTrace: assistantTraceSnapshot(assistantRequestStates.get(chat.id), assistantRequestStates.get(chat.id)?.stopping ? 'stopped' : 'failed'), standingMemory: assistantRequestStates.get(chat.id)?.standingMemory || null, createdAt: new Date().toISOString() });
     chat.messages = chat.messages.slice(-200);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
@@ -2396,6 +2610,11 @@ function createNewAssistantChat(projectId = recentAssistantProjectId()) {
 
 byId('assistant-new-chat').addEventListener('click', () => createNewAssistantChat());
 byId('assistant-project-add').addEventListener('click', () => openAssistantProjectDialog());
+byId('assistant-project-pick-directory').addEventListener('click', () => void pickAssistantProjectDirectory());
+byId('assistant-project-knowledge-mode').addEventListener('change', event => {
+  byId('assistant-project-knowledge-options').hidden = event.currentTarget.value !== 'selected';
+});
+byId('assistant-project-open').addEventListener('click', () => void openAssistantProjectDirectory(assistantProjectById(activeAssistantChat().projectId)));
 byId('assistant-project-select').addEventListener('change', async (event) => {
   const chat = activeAssistantChat();
   if (chat.messages.length || assistantRequestStates.has(chat.id)) {
@@ -2419,12 +2638,16 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const id = byId('assistant-project-id').value;
   const name = byId('assistant-project-name').value.trim();
-  const repositories = [...new Set(byId('assistant-project-repositories-input').value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean))];
+  const repositories = [...assistantProjectRepositoryPaths];
   const directory = repositories[0] || '';
+  const knowledgeMode = byId('assistant-project-knowledge-mode').value;
+  const knowledgeBaseIds = knowledgeMode === 'all' ? null : knowledgeMode === 'none' ? []
+    : [...byId('assistant-project-knowledge-options').querySelectorAll('input:checked')].map(input => input.value);
   const message = byId('assistant-project-message');
   const submit = event.currentTarget.querySelector('button[type="submit"]');
   if (!repositories.length) {
-    message.textContent = '请至少填写一个代码仓库目录。';
+    message.textContent = '请至少添加一个代码仓库目录。';
+    byId('assistant-project-pick-directory').focus();
     return;
   }
   message.textContent = '正在校验仓库目录…';
@@ -2432,7 +2655,7 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
   try {
     const data = await request(id ? `/api/assistant/projects/${encodeURIComponent(id)}` : '/api/assistant/projects', {
       method: id ? 'PATCH' : 'POST',
-      body: JSON.stringify({ name, directory, repositories: repositories.map((repoPath) => ({ path: repoPath })), memoryProjectId: byId('assistant-project-memory').value }),
+      body: JSON.stringify({ name, directory, repositories: repositories.map((repoPath) => ({ path: repoPath })), memoryProjectId: byId('assistant-project-memory').value, knowledgeBaseIds }),
     });
     const isNew = !id;
     closeAssistantProjectDialog();
@@ -2453,9 +2676,6 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
 });
 byId('assistant-project-dialog-close').addEventListener('click', closeAssistantProjectDialog);
 byId('assistant-file-preview-close').addEventListener('click', () => byId('assistant-file-preview-dialog').close());
-byId('assistant-file-preview-dialog').addEventListener('click', (event) => {
-  if (event.target === event.currentTarget) event.currentTarget.close();
-});
 byId('assistant-project-cancel').addEventListener('click', closeAssistantProjectDialog);
 byId('assistant-conversation-collapse').addEventListener('click', () => {
   assistantConversationPanelCollapsed = !assistantConversationPanelCollapsed;
@@ -2988,6 +3208,7 @@ function updateMainTab() {
   const qrcode = window.location.hash === '#qrcode';
   const timestamp = window.location.hash === '#timestamp';
   const fileBrowser = window.location.hash === '#file-browser';
+  const logs = window.location.hash === '#logs';
   const automation = window.location.hash === '#automation';
   const assistant = window.location.hash === '#assistant';
   const navigation = window.location.hash === '#navigation';
@@ -3002,6 +3223,7 @@ function updateMainTab() {
   mainContent.classList.toggle('qrcode-mode', qrcode);
   mainContent.classList.toggle('timestamp-mode', timestamp);
   mainContent.classList.toggle('file-browser-mode', fileBrowser);
+  mainContent.classList.toggle('logs-mode', logs);
   mainContent.classList.toggle('automation-mode', automation);
   mainContent.classList.toggle('assistant-mode', assistant);
   mainContent.classList.toggle('navigation-mode', navigation);
@@ -3011,7 +3233,7 @@ function updateMainTab() {
   mainContent.classList.toggle('development-knowledge-mode', developmentKnowledge);
   const targetHash = [
     [terminal, '#terminal'], [json, '#json'], [markdown, '#markdown'],
-    [qrcode, '#qrcode'], [timestamp, '#timestamp'], [fileBrowser, '#file-browser'], [automation, '#automation'],
+    [qrcode, '#qrcode'], [timestamp, '#timestamp'], [fileBrowser, '#file-browser'], [logs, '#logs'], [automation, '#automation'],
     [assistant, '#assistant'], [navigation, '#navigation'], [favorites, '#favorites'],
     [experiences, '#experiences'], [network, '#network'],
     [developmentKnowledge, '#development-knowledge'],

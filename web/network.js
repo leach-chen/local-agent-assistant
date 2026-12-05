@@ -511,9 +511,6 @@ networkById('network-copy-response').addEventListener('click', async () => {
 for (const button of document.querySelectorAll('[data-network-close]')) {
   button.addEventListener('click', () => networkById(button.dataset.networkClose).close());
 }
-for (const dialog of document.querySelectorAll('.network-dialog')) {
-  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
-}
 document.addEventListener('click', (event) => {
   if (!networkRequestMenuId || event.target.closest('.network-saved-actions')) return;
   networkRequestMenuId = '';

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { appPaths } = require('./app-paths');
 const { validateChatId } = require('./assistant-attachments');
 const { previewableMimeType } = require('./output-files');
 
@@ -11,7 +12,7 @@ const METADATA_FILENAME = /^[0-9a-f-]{36}\.json$/i;
 
 class AssistantGeneratedFileStore {
   constructor(directory, { now = () => Date.now(), getMarkdownDocument = () => null } = {}) {
-    this.directory = path.join(directory, 'assistant-generated-files');
+    this.directory = path.join(appPaths(directory).data, 'assistant-generated-files');
     this.now = now;
     this.getMarkdownDocument = getMarkdownDocument;
     this.items = new Map();

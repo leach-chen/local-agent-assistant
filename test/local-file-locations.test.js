@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { resolveLocalLocation, revealLocalLocation, fileManagerCommand } = require('../src/local-file-locations');
+const { resolveLocalLocation, revealLocalLocation, openLocalDirectory, fileManagerCommand, selectLocalFile, filePickerCommand } = require('../src/local-file-locations');
 const { ConfigStore } = require('../src/config-store');
 const { createApp } = require('../src/server');
 
@@ -21,6 +21,17 @@ function fixture(t) {
   fs.writeFileSync(path.join(root, 'sub', '文档 & notes.md'), '# document');
   return { directory, root, cleanups, input: { rootPath: root, rootName: 'docs', relativePath: ['sub', '文档 & notes.md'], kind: 'file' } };
 }
+
+test('native file association verifies Unicode names and bounded content fingerprints without reading the full log', async t => {
+  const { root, input } = fixture(t); const file = path.join(root, ...input.relativePath);
+  const result = await selectLocalFile({ pick: async () => file });
+  assert.equal(result.path, fs.realpathSync(file)); assert.equal(result.name, '文档 & notes.md');
+  assert.equal(result.edgeDigest, require('node:crypto').createHash('sha256').update('# document').update('# document').digest('hex'));
+  assert.equal(await selectLocalFile({ pick: async () => null }), null);
+  assert.match(filePickerCommand('darwin').args.join(' '), /choose file/);
+  const script = Buffer.from(require('../src/local-directories').directoryPickerCommand('win32', true).args.at(-1), 'base64').toString('utf16le');
+  assert.match(script, /Select-DingbotFile/); assert.match(script, /OpenFileDialog/); assert.match(script, /CommonDialog picker/);
+});
 
 test('location resolution returns absolute paths for existing files, directories and quoted root paths', async (t) => {
   const { root, input } = fixture(t);
@@ -89,4 +100,16 @@ test('local file HTTP endpoints require loopback requests and validate paths wit
   assert.equal(remote.status, 403);
   assert.equal((await fetch(url)).status, 405);
   assert.equal((await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'null' })).status, 400);
+});
+
+test('opening a project directory enters the folder and passes its path literally on each platform', async t => {
+  const { root, input } = fixture(t);
+  for (const [platform, file] of [['win32', 'explorer.exe'], ['darwin', '/usr/bin/open'], ['linux', 'xdg-open']]) {
+    let launched;
+    const location = await openLocalDirectory({ rootPath: root }, { platform, launch: async command => { launched = command; } });
+    assert.deepEqual(launched, { file, args: [fs.realpathSync(root)] });
+    assert.equal(location.kind, 'directory');
+  }
+  await assert.rejects(openLocalDirectory(input, { launch: async () => assert.fail('must not launch for a file') }), /类型不一致/);
+  await assert.rejects(openLocalDirectory({ rootPath: path.join(root, 'missing') }, { launch: async () => assert.fail('must not launch for a missing directory') }), /找不到/);
 });

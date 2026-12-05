@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { appPaths } = require('./app-paths');
 
 function connectionModeFor(config) {
   if (config.connectionMode === 'direct' || config.connectionMode === 'central') return config.connectionMode;
@@ -12,8 +13,10 @@ function connectionModeFor(config) {
 
 class WorkerConfigStore {
   constructor(directory) {
-    this.directory = directory;
-    this.file = path.join(directory, 'worker.json');
+    this.paths = appPaths(directory);
+    this.directory = this.paths.root;
+    this.file = path.join(this.paths.config, 'worker.json');
+    fs.mkdirSync(this.paths.config, { recursive: true, mode: 0o700 });
   }
 
   read() {
@@ -35,7 +38,7 @@ class WorkerConfigStore {
   }
 
   write(config) {
-    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.paths.config, { recursive: true, mode: 0o700 });
     const value = {
       deviceId: config.deviceId || randomUUID(),
       centralUrl: config.centralUrl || '',

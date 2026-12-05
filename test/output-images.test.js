@@ -34,11 +34,12 @@ test('missing image-like paths remain plain text and are never read', () => {
 test('recent temp images can be recovered when an agent abbreviates the middle of the path', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-abbreviated-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(directory, 'tmp'));
   const filename = `screenshot-${process.pid}-${Date.now()}.png`;
-  const imagePath = path.join(directory, filename);
+  const imagePath = path.join(directory, 'tmp', filename);
   fs.writeFileSync(imagePath, Buffer.from('recent-image'));
 
-  const output = collectOutputImages(`截图已保存到 /var/folders/example/.../${filename}`);
+  const output = collectOutputImages(`截图已保存到 /var/folders/example/.../${filename}`, { directory });
   assert.equal(output.images.length, 1);
   assert.equal(output.images[0].path, fs.realpathSync(imagePath));
   assert.equal(output.text, '截图已保存到');

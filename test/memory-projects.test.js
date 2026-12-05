@@ -13,19 +13,20 @@ const { createDataBackup, parseDataBackup, restoreDataBackup } = require('../src
 
 function directory(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-memory-projects-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return root;
+  const cleanups = [];
+  t.after(async () => { for (const cleanup of cleanups) await cleanup(); fs.rmSync(root, { recursive: true, force: true }); });
+  return { root, cleanups };
 }
 
 test('existing project memories become independent once and survive deletion of their former code project', (t) => {
-  const root = directory(t);
+  const { root, cleanups } = directory(t);
   const before = new ExecutionStore(root);
   const project = before.saveAssistantProject({ name: '原有项目', directory: root });
   const note = before.saveAssistantDevelopmentKnowledge({ scope: 'project', projectId: project.id, kind: 'convention', title: '原有记忆', content: '保留已积累的项目经验', status: 'active' });
   before.db.exec('DROP INDEX assistant_projects_memory; ALTER TABLE assistant_projects DROP COLUMN memory_project_id; DROP TABLE assistant_memory_projects; PRAGMA user_version = 28;');
   before.close();
   const after = new ExecutionStore(root);
-  t.after(() => after.close());
+  cleanups.push(() => after.close());
   assert.equal(after.getAssistantProject(project.id).memoryProjectId, project.id);
   assert.equal(after.getAssistantMemoryProject(project.id).name, project.name);
   after.deleteAssistantProject(project.id);
@@ -34,9 +35,9 @@ test('existing project memories become independent once and survive deletion of 
 });
 
 test('several code projects share independent memory, which survives removal and backup restore', (t) => {
-  const root = directory(t);
+  const { root, cleanups } = directory(t);
   const store = new ExecutionStore(root);
-  t.after(() => store.close());
+  cleanups.push(() => store.close());
   const memory = store.saveAssistantMemoryProject({ name: '物流研发', description: '移动端通用约定' });
   assert.equal(store.listAssistantProjects().length, 0);
   const first = store.saveAssistantProject({ name: '需求一', directory: root, memoryProjectId: memory.id });
@@ -59,10 +60,10 @@ test('several code projects share independent memory, which survives removal and
 });
 
 test('memory MCP resolves the code project association and leaves unlinked project candidates unassigned', (t) => {
-  const root = directory(t);
+  const { root, cleanups } = directory(t);
   const runtime = createProjectMcpRuntime({ directory: root, profile: 'default', interactionOnly: true,
     taskId: 'memory-linked-task', chatId: 'memory-linked-chat', developmentMemory: { projectId: 'code-project-one' } });
-  t.after(() => runtime.store.close());
+  cleanups.push(() => runtime.store.close());
   const memory = runtime.store.saveAssistantMemoryProject({ name: '共享经验' });
   runtime.store.saveAssistantProject({ id: 'code-project-one', name: '代码项目', directory: root, memoryProjectId: memory.id });
   const saved = runtime.callTool('dingrobot_save_development_memory', {
@@ -72,7 +73,7 @@ test('memory MCP resolves the code project association and leaves unlinked proje
   assert.equal(saved.knowledge.status, 'pending');
   const unlinked = createProjectMcpRuntime({ directory: root, profile: 'default', interactionOnly: true,
     taskId: 'memory-unlinked-task', chatId: 'memory-unlinked-chat', developmentMemory: {} });
-  t.after(() => unlinked.store.close());
+  cleanups.push(() => unlinked.store.close());
   const pending = unlinked.callTool('dingrobot_save_development_memory', {
     scope: 'project', kind: 'convention', title: '缓存策略', content: '缓存采用 Redis',
   });
@@ -82,7 +83,7 @@ test('memory MCP resolves the code project association and leaves unlinked proje
 });
 
 test('memory project APIs use explicit links for retrieval, saving and independent deletion', async (t) => {
-  const root = directory(t);
+  const { root, cleanups } = directory(t);
   let prompt = '';
   let calls = 0;
   const app = createApp({ store: new ConfigStore(root),
@@ -90,7 +91,7 @@ test('memory project APIs use explicit links for retrieval, saving and independe
     agentRunner: async (options) => { prompt = options.prompt; calls += 1; return { output: '收到', sessionId: 'memory-association-session' }; },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => { await new Promise((resolve) => app.server.close(resolve)); app.automation.close(); });
+  cleanups.push(async () => { await new Promise((resolve) => app.server.close(resolve)); app.automation.close(); });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const request = (route, body, method = 'POST') => fetch(`${base}${route}`, {
     method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),

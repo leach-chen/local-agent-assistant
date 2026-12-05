@@ -1,6 +1,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const { temporaryEnvironment } = require('./app-paths');
 
 class WindowsNativeHelper {
   constructor({ spawnProcess = spawn, command = () => require('./local-directories').directoryPickerCommand('win32', true) } = {}) {
@@ -22,7 +23,7 @@ class WindowsNativeHelper {
   start() {
     if (this.ready) return this.ready;
     const command = this.command();
-    const child = this.spawnProcess(command.file, command.args, { windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = this.spawnProcess(command.file, command.args, { windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'], env: temporaryEnvironment() });
     this.child = child;
     let output = '';
     let errors = '';

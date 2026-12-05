@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { appPaths, temporaryEnvironment } = require('./app-paths');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { revealLocalLocation } = require('./local-file-locations');
@@ -59,7 +60,7 @@ public static class DingbotDirectoryDialog {
     SetForegroundWindow(window);
     if (!wasTopmost) SetWindowPos(window, new IntPtr(-2), 0, 0, 0, 0, 0x0043);
   }
-  public static DialogResult Show(FolderBrowserDialog picker, Form owner) {
+  public static DialogResult Show(CommonDialog picker, Form owner) {
     uint process = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
     int presented = 0;
     using (System.Threading.Timer timer = new System.Threading.Timer(delegate(object state) {
@@ -111,6 +112,12 @@ public static class DingbotDirectoryDialog {
       'function Select-DingbotDirectory {',
       ...selection.map((line) => line.replace('[Console]::Write($picker.SelectedPath)', '$picker.SelectedPath')),
       '}',
+      'function Select-DingbotFile {',
+      ...selection.map(line => line.replace('FolderBrowserDialog', 'OpenFileDialog').replace('$picker.Description', '$picker.Title').replace('选择本机目录', '选择文本工具中对应的原文件').replace('$picker.ShowNewFolderButton = $true', '$picker.Multiselect = $false').replace('[Console]::Write($picker.SelectedPath)', '$picker.FileName')),
+      '}',
+      'function Select-DingbotFiles {',
+      ...selection.map(line => line.replace('FolderBrowserDialog', 'OpenFileDialog').replace('$picker.Description', '$picker.Title').replace('选择本机目录', '打开文本文件').replace('$picker.ShowNewFolderButton = $true', '$picker.Multiselect = $true').replace('[Console]::Write($picker.SelectedPath)', '$picker.FileNames')),
+      '}',
       'function Reveal-DingbotLocation([string]$target) {',
       '  $parent = [DingbotDirectoryDialog]::Reveal($target)',
       '  $shell = New-Object -ComObject Shell.Application',
@@ -129,16 +136,36 @@ public static class DingbotDirectoryDialog {
       '    throw "未能显示对应的资源管理器窗口，请重试。"',
       '  } finally { if ($null -ne $shell) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } }',
       '}',
+      'function Find-DingbotDroppedFiles($names) {',
+      '  $shell = New-Object -ComObject Shell.Application',
+      '  try {',
+      '    foreach ($window in $shell.Windows()) {',
+      '      try { foreach ($item in $window.Document.SelectedItems()) {',
+      '        if (!$item.IsFolder -and $names -contains [IO.Path]::GetFileName([string]$item.Path) -and [IO.File]::Exists([string]$item.Path)) { [string]$item.Path }',
+      '      } } catch {}',
+      '    }',
+      '    foreach ($folder in @([Environment]::GetFolderPath("DesktopDirectory"), [Environment]::GetFolderPath("CommonDesktopDirectory"))) {',
+      '      if ($folder) { foreach ($name in $names) {',
+      '        $candidate = [IO.Path]::Combine($folder, [string]$name)',
+      '        if ([IO.File]::Exists($candidate)) { $candidate }',
+      '      } }',
+      '    }',
+      '  } finally { if ($null -ne $shell) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } }',
+      '}',
       "[Console]::Out.WriteLine('{\"ready\":true}')",
       'while ($null -ne ($line = [Console]::ReadLine())) {',
       '  $command = $null',
       '  try {',
       '    $command = ConvertFrom-Json -InputObject $line',
       '    $selected = $null',
+      '    $paths = @()',
       '    if ($command.action -eq "select") { $selected = [string](Select-DingbotDirectory); if (!$selected) { $selected = $null } }',
+      '    elseif ($command.action -eq "select-file") { $selected = [string](Select-DingbotFile); if (!$selected) { $selected = $null } }',
+      '    elseif ($command.action -eq "select-files") { $paths = @(Select-DingbotFiles) }',
+      '    elseif ($command.action -eq "find-dropped-files") { $paths = @(Find-DingbotDroppedFiles @($command.names)) }',
       '    elseif ($command.action -eq "reveal") { Reveal-DingbotLocation ([string]$command.path) }',
       '    else { throw "不支持的系统窗口操作。" }',
-      '    $result = @{ id = $command.id; ok = $true; path = $selected }',
+      '    $result = @{ id = $command.id; ok = $true; path = $selected; paths = $paths }',
       '  } catch { $result = @{ id = $command.id; ok = $false; error = $_.Exception.Message } }',
       '  [Console]::Out.WriteLine((ConvertTo-Json -InputObject $result -Compress -Depth 5))',
       '}',
@@ -157,7 +184,7 @@ async function chooseSystemDirectory({ platform = process.platform, run = execFi
     return result.path || null;
   }
   const command = directoryPickerCommand(platform);
-  const { stdout } = await run(command.file, command.args, { encoding: 'utf8', windowsHide: true, shell: false, maxBuffer: 64 * 1024 });
+  const { stdout } = await run(command.file, command.args, { encoding: 'utf8', windowsHide: true, shell: false, maxBuffer: 64 * 1024, env: temporaryEnvironment() });
   const selected = stdout.replace(/^\ufeff/, '').replace(/[\r\n]+$/, '');
   return selected || null;
 }
@@ -173,7 +200,7 @@ function metadata(name, stat) {
 
 class LocalDirectoryService {
   constructor(directory, { picker = chooseSystemDirectory } = {}) {
-    this.file = path.join(directory, 'local-directories.json');
+    this.file = path.join(appPaths(directory).config, 'local-directories.json');
     this.picker = picker;
     this.roots = new Map();
     this.locks = new Map();

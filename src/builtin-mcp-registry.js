@@ -29,7 +29,7 @@ const BUILTIN_MCP_REGISTRY = Object.freeze([
   Object.freeze({
     id: 'playwright',
     name: 'Playwright 浏览器',
-    description: '让智能体通过隔离的无头浏览器访问网页、读取页面并执行浏览器交互。',
+    description: '让智能体访问网页、读取页面并交互，支持显示窗口或无头运行，可复用本项目浏览器资料或每次开启全新会话。',
     getSetupCommand: installBrowserCommand,
     getStatus: browserStatus,
     getServer: playwrightServerConfig,
@@ -38,10 +38,10 @@ const BUILTIN_MCP_REGISTRY = Object.freeze([
 
 const BUILTIN_MCP_IDS = new Set(BUILTIN_MCP_REGISTRY.map((item) => item.id));
 
-function listBuiltinMcps(enabledIds = []) {
+function listBuiltinMcps(enabledIds = [], context = {}) {
   const enabled = new Set(enabledIds);
   return BUILTIN_MCP_REGISTRY.map((item) => {
-    const status = item.getStatus ? item.getStatus() : { ready: true, setupMessage: '' };
+    const status = item.getStatus ? item.getStatus(context) : { ready: true, setupMessage: '' };
     return {
       id: item.id,
       name: item.name,
@@ -58,7 +58,8 @@ function listActiveMcpEntries(enabledIds = [], context = {}) {
   const enabled = new Set(enabledIds);
   const builtin = BUILTIN_MCP_REGISTRY
     .filter((item) => enabled.has(item.id))
-    .map((item) => ({ ...item, server: item.getServer(context) }));
+    .map((item) => ({ ...item, server: item.id === 'playwright' && context.playwrightServer
+      ? context.playwrightServer : item.getServer(context) }));
   const custom = (Array.isArray(context.customMcps) ? context.customMcps : [])
     .filter((item) => item?.enabled === true)
     .map((item) => {
@@ -89,7 +90,12 @@ function listActiveMcpEntries(enabledIds = [], context = {}) {
       server: projectMcpServerConfig({ ...context, workflowDispatch: context.workflowDispatch }),
     }]
     : [];
-  return [...builtin, ...custom, ...assistantInteraction, ...workflowDispatch];
+  const analysis = enabled.has('__text_analysis') && context.textAnalysis
+    ? [{ id: '__text_analysis', name: '日志与代码只读检索', server: context.textAnalysis }]
+    : [];
+  const writing = enabled.has('__markdown_writing') && context.markdownWriting
+    ? [{ id: '__markdown_writing', name: '当前 Markdown 文档创作', server: context.markdownWriting }] : [];
+  return [...builtin, ...custom, ...assistantInteraction, ...workflowDispatch, ...analysis, ...writing];
 }
 
 function createMcpInvocation(agent, enabledIds = [], context = {}) {
@@ -103,7 +109,7 @@ function createMcpInvocation(agent, enabledIds = [], context = {}) {
         : { command: server.command, args: server.args || [], env: server.env || {} },
     ]));
     return {
-      args: ['--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers })],
+      args: ['--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }), ...(servers.__text_analysis ? ['--allowedTools', 'mcp____text_analysis__*'] : [])],
       env: hasAssistantInteraction ? { MCP_TOOL_TIMEOUT: String(ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS) } : {},
     };
   }
@@ -114,14 +120,19 @@ function createMcpInvocation(agent, enabledIds = [], context = {}) {
       if (server.type === 'http' || server.type === 'sse') {
         args.push('-c', `mcp_servers.${id}.url=${JSON.stringify(server.url)}`);
         if (Object.keys(server.headers || {}).length) {
-          args.push('-c', `mcp_servers.${id}.http_headers=${JSON.stringify(server.headers)}`);
+          const headers = Object.entries(server.headers).map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(String(value))}`).join(', ');
+          args.push('-c', `mcp_servers.${id}.http_headers={${headers}}`);
         }
       } else {
         args.push('-c', `mcp_servers.${id}.command=${JSON.stringify(server.command)}`);
         args.push('-c', `mcp_servers.${id}.args=${JSON.stringify(server.args || [])}`);
-        if (Object.keys(server.env || {}).length) args.push('-c', `mcp_servers.${id}.env=${JSON.stringify(server.env)}`);
+        if (Object.keys(server.env || {}).length) {
+          const env = Object.entries(server.env).map(([key, value]) => `${JSON.stringify(key)} = ${JSON.stringify(String(value))}`).join(', ');
+          args.push('-c', `mcp_servers.${id}.env={${env}}`);
+        }
       }
       args.push('-c', `mcp_servers.${id}.enabled=true`);
+      if (id === '__text_analysis') args.push('-c', `mcp_servers.${id}.default_tools_approval_mode="auto"`, '-c', `mcp_servers.${id}.tools.save_experience.approval_mode="approve"`);
       if (id === ASSISTANT_INTERACTION_MCP_ID) args.push('-c', `mcp_servers.${id}.tool_timeout_sec=${ASSISTANT_INTERACTION_TOOL_TIMEOUT_SECONDS}`);
     }
     return { args, env: {} };
@@ -131,6 +142,7 @@ function createMcpInvocation(agent, enabledIds = [], context = {}) {
       args: [],
       env: {
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          ...(servers.__text_analysis ? { permission: { '__text_analysis_*': 'allow' } } : {}),
           mcp: Object.fromEntries(Object.entries(servers).map(([id, server]) => [id,
             server.type === 'http' || server.type === 'sse'
               ? { type: 'remote', url: server.url, headers: server.headers || {}, enabled: true }

@@ -2,6 +2,8 @@
 
 const path = require('node:path');
 const { ConfigStore } = require('./config-store');
+const { ASSISTANT_CONFIRMATION_POLICY } = require('./assistant-permissions');
+const { WORKFLOW_ROUTING_INSTRUCTIONS } = require('./workflow-routing');
 const { ExecutionStore } = require('./execution-store');
 const { normalizeHttpAction, restoreHttpSecrets, sanitizeHttpSecrets } = require('./http-action');
 const { normalizeNetworkRequest, sendNetworkRequest } = require('./network-request');
@@ -334,7 +336,7 @@ const TOOL_DEFINITIONS = [
 
 const ASSISTANT_INTERACTION_TOOL = Object.freeze({
   name: 'dingrobot_request_user_confirmation',
-  description: '在当前在线助手会话中向用户展示确认卡片并等待选择。删除、项目目录外访问或写入、安装软件、向外部系统发送或写入数据，以及需求存在多个会显著影响结果的选择时，必须先调用本工具。普通项目内读取、搜索和用户已明确要求的低风险修改不需要确认。',
+  description: `在当前在线助手会话中向用户展示确认卡片并等待选择。\n${ASSISTANT_CONFIRMATION_POLICY}`,
   inputSchema: {
     type: 'object',
     required: ['title', 'message', 'choices'],
@@ -378,7 +380,7 @@ const DEVELOPMENT_MEMORY_TOOL = Object.freeze({
 });
 const WORKFLOW_DISPATCH_TOOL = {
   name: 'dingrobot_run_enabled_workflow',
-  description: '运行本次消息上下文中最匹配的一个已启用工作流。只有在用户请求明确匹配该工作流用途时才调用；不要运行多个工作流。',
+  description: `运行本次消息上下文中最匹配的一个已启用工作流。不要运行多个工作流。\n${WORKFLOW_ROUTING_INSTRUCTIONS}`,
   inputSchema: {
     type: 'object', required: ['workflowId'],
     properties: { workflowId: { type: 'string', minLength: 1, maxLength: 128 } },
@@ -636,10 +638,20 @@ function createProjectMcpRuntime({
     if (interactionOnly) throw new Error(`未知工具：${name}`);
     if (name === 'dingrobot_get_capabilities') {
       const settings = store.getSettings();
+      const localKnowledgeBases = (Array.isArray(settings.knowledgeBases) ? settings.knowledgeBases : []).filter(item => typeof item?.path === 'string' && item.path.trim());
       return {
         mode: runtimeMode,
         automationEnabled: settings.enabled,
         agentFallbackEnabled: true,
+        browserMcp: { enabled: (settings.enabledMcps || []).includes('playwright'), headless: settings.playwrightBrowserSource !== 'daily' && settings.playwrightHeadless === true,
+          source: settings.playwrightBrowserSource || 'project',
+          connection: settings.playwrightBrowserSource === 'daily' ? '通过 Playwright MCP Bridge 扩展连接日常 Chrome/Edge，需安装扩展并允许连接，使用已有登录状态；未连接时不回退到项目浏览器' : '使用本项目专用浏览器，不导入日常浏览器资料',
+          isolated: settings.playwrightBrowserSource !== 'daily' && settings.playwrightIsolated === true,
+          closeOnFinish: settings.playwrightCloseOnFinish === true,
+          session: settings.playwrightBrowserSource === 'daily' ? '使用日常浏览器已有登录状态，为任务新建工作标签页' : settings.playwrightIsolated === true ? '每个任务使用独立临时会话，关闭浏览器后不保留资料' : '复用本项目专用浏览器的登录和浏览记录，不自动导入日常浏览器资料',
+          lifecycle: settings.playwrightCloseOnFinish === true ? (settings.playwrightBrowserSource === 'daily' ? '整个任务结束后仅关闭本任务新建的工作标签页，保留日常浏览器原有页面' : '整个任务结束后关闭本项目浏览器，工作流中途不关闭；若有其他任务正在使用，等待其结束再关闭') : '任务结束后保留窗口和标签页，供用户查看',
+          mode: settings.playwrightBrowserSource === 'daily' ? '连接执行端日常浏览器；无头和全新会话设置不适用' : settings.playwrightHeadless === true ? '无头模式，不显示窗口' : '显示执行端的浏览器窗口',
+          note: '这是配置状态，不表示已打开浏览器。窗口位于实际执行智能体的电脑，中央服务执行时显示在中央服务所在电脑。' },
         supportedRuleActions: [
           { id: 'system.time', name: '查询本机时间' },
           { id: 'http', name: '调用 HTTP 接口' },
@@ -653,6 +665,12 @@ function createProjectMcpRuntime({
         rules: store.list('rules').map(({ id, name, enabled, matchMode, triggers, action }) => ({ id, name, enabled, matchMode, triggers, actionType: action?.type })),
         workflows: store.list('workflows').map(({ id, name, enabled, steps }) => ({ id, name, enabled, stepCount: steps.length })),
         knowledge: {
+          localKnowledgeBases: {
+            configured: localKnowledgeBases.length > 0,
+            count: localKnowledgeBases.length,
+            items: localKnowledgeBases.map(item => ({ path: item.path.trim(), description: item.description || '' })),
+            note: '来自当前运行端的智能体配置，在线助手自动关联；仅代表配置状态，不代表已验证目录可读。与用户收藏、问题沉淀和知识记忆分别管理。',
+          },
           favorites: store.listSmartFavorites().length,
           experiences: store.listSmartExperiences().length,
           markdownDocuments: store.listMarkdownDocuments().length,

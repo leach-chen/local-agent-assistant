@@ -356,10 +356,4 @@ for (const buttonId of ['navigation-dialog-close', 'navigation-cancel']) {
 for (const button of document.querySelectorAll('[data-navigation-close]')) {
   button.addEventListener('click', () => navigationById(button.dataset.navigationClose).close());
 }
-navigationById('navigation-dialog').addEventListener('click', (event) => {
-  if (event.target === navigationById('navigation-dialog')) navigationById('navigation-dialog').close();
-});
-navigationById('navigation-category-dialog').addEventListener('click', (event) => {
-  if (event.target === navigationById('navigation-category-dialog')) navigationById('navigation-category-dialog').close();
-});
 window.loadNavigationLinks = loadNavigationLinks;

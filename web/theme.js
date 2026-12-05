@@ -16,7 +16,7 @@
     document.documentElement.dataset.theme = theme;
     document.documentElement.style.colorScheme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = theme === 'dark' ? '#111a22' : '#f5f7f8';
+    if (meta) meta.content = theme === 'dark' ? '#000000' : '#f5f7f8';
     const select = document.getElementById('theme-select');
     if (select) select.value = preference;
     if (changed) window.dispatchEvent(new CustomEvent('themechange', { detail: { theme } }));

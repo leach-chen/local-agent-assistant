@@ -3,7 +3,11 @@
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { createHash } = require('node:crypto');
+const execFileAsync = promisify(execFile);
+const { temporaryEnvironment } = require('./app-paths');
 
 function invalid(message) { return Object.assign(new Error(message), { statusCode: 400 }); }
 
@@ -62,4 +66,36 @@ async function revealLocalLocation(input, { platform = process.platform, launch 
   return location;
 }
 
-module.exports = { resolveLocalLocation, revealLocalLocation, fileManagerCommand };
+async function openLocalDirectory(input, { platform = process.platform, launch = launchFileManager } = {}) {
+  const location = await resolveLocalLocation({ ...input, kind: 'directory' });
+  const file = platform === 'win32' ? 'explorer.exe' : platform === 'darwin' ? '/usr/bin/open' : 'xdg-open';
+  await launch({ file, args: [location.path] });
+  return location;
+}
+
+function filePickerCommand(platform = process.platform) {
+  if (platform === 'darwin') return { file: '/usr/bin/osascript', args: ['-e', 'try\nactivate\nset selectedFile to choose file with prompt "选择文本工具中对应的原文件"\nreturn POSIX path of selectedFile\non error number -128\nreturn ""\nend try'] };
+  throw invalid('系统文件选择目前支持 Windows 和 macOS。');
+}
+
+async function selectLocalFile({ platform = process.platform, pick } = {}) {
+  let selected;
+  if (pick) selected = await pick();
+  else if (platform === 'win32') selected = (await require('./windows-native-helper').windowsNativeHelper().request('select-file')).path;
+  else { const command = filePickerCommand(platform); selected = (await execFileAsync(command.file, command.args, { encoding: 'utf8', timeout: 5 * 60 * 1000, maxBuffer: 32768, env: temporaryEnvironment() })).stdout.replace(/[\r\n]+$/, ''); }
+  if (!selected) return null;
+  return describeLocalFile(selected);
+}
+
+async function describeLocalFile(selected) {
+  const location = await resolveLocalLocation({ rootPath: path.dirname(selected), relativePath: [path.basename(selected)], kind: 'file' });
+  const handle = await fs.open(location.path, 'r');
+  try {
+    const stat = await handle.stat();
+    const first = Buffer.alloc(Math.min(65536, stat.size)); const last = Buffer.alloc(Math.min(65536, stat.size));
+    await handle.read(first, 0, first.length, 0); await handle.read(last, 0, last.length, Math.max(0, stat.size - 65536));
+    return { ...location, rootPath: path.dirname(location.path), relativePath: [path.basename(location.path)], name: path.basename(location.path), size: stat.size, lastModified: stat.mtimeMs, edgeDigest: createHash('sha256').update(first).update(last).digest('hex') };
+  } finally { await handle.close(); }
+}
+
+module.exports = { resolveLocalLocation, revealLocalLocation, openLocalDirectory, fileManagerCommand, selectLocalFile, filePickerCommand, describeLocalFile };

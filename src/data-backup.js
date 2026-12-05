@@ -3,12 +3,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { appPaths, ensureAppDirectories } = require('./app-paths');
 
 const BACKUP_FORMAT = 'dingrobot-data-backup';
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
-const MANAGED_FILES = new Set(['config.json', 'config.central.json', 'config.client.json', 'worker.json']);
-const MANAGED_DIRECTORIES = new Set(['assistant-attachments', 'message-media']);
+const MANAGED_FILES = new Set(['config/config.json', 'config/config.central.json', 'config/config.client.json', 'config/worker.json', 'config/local-directories.json']);
+const MANAGED_DIRECTORIES = new Set(['data/assistant-attachments', 'data/message-media', 'data/assistant-generated-files']);
 const BROWSER_STORAGE_KEYS = new Set([
   'dingrobot-assistant-chats-v2',
   'dingrobot-assistant-conversations-collapsed-v1',
@@ -136,8 +137,7 @@ function validManagedPath(relativePath) {
   if (typeof relativePath !== 'string' || !relativePath || relativePath.includes('\0') || relativePath.includes('\\')) return false;
   const normalized = path.posix.normalize(relativePath);
   if (normalized !== relativePath || normalized.startsWith('../') || path.posix.isAbsolute(normalized)) return false;
-  const [root, ...rest] = normalized.split('/');
-  return (MANAGED_FILES.has(root) && rest.length === 0) || (MANAGED_DIRECTORIES.has(root) && rest.length > 0);
+  return MANAGED_FILES.has(normalized) || [...MANAGED_DIRECTORIES].some(root => normalized.startsWith(`${root}/`));
 }
 
 function parseDataBackup(buffer, store) {
@@ -149,7 +149,9 @@ function parseDataBackup(buffer, store) {
   if (typeof checksum !== 'string' || checksum !== sha256(JSON.stringify(payload))) throw new Error('备份文件校验失败，文件可能已损坏或被修改');
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
-  if (!backup.database || backup.database.schemaVersion !== currentSchemaVersion || !Array.isArray(backup.database.tables)) {
+  const compatibleSchema = backup.database?.schemaVersion === currentSchemaVersion
+    || (currentSchemaVersion === 31 && backup.database?.schemaVersion === 30);
+  if (!backup.database || !compatibleSchema || !Array.isArray(backup.database.tables)) {
     throw new Error(`备份数据库版本不兼容，当前需要版本 ${currentSchemaVersion}`);
   }
   const currentTables = new Set(databaseTables(store));
@@ -213,7 +215,8 @@ function restoreDatabase(store, database) {
 }
 
 function restoreFiles(directory, files) {
-  const staging = fs.mkdtempSync(path.join(directory, '.restore-'));
+  const paths = ensureAppDirectories(directory);
+  const staging = fs.mkdtempSync(path.join(paths.tmp, 'restore-'));
   try {
     for (const file of files) {
       const target = path.join(staging, ...file.path.split('/'));
@@ -223,12 +226,14 @@ function restoreFiles(directory, files) {
     for (const filename of MANAGED_FILES) {
       const target = path.join(directory, filename);
       const staged = path.join(staging, filename);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       if (fs.existsSync(staged)) fs.renameSync(staged, target);
       else if (fs.existsSync(target)) fs.rmSync(target, { force: true });
     }
     for (const name of MANAGED_DIRECTORIES) {
       const target = path.join(directory, name);
       const staged = path.join(staging, name);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
       if (fs.existsSync(staged)) fs.renameSync(staged, target);
       else fs.mkdirSync(target, { recursive: true, mode: 0o700 });
@@ -239,7 +244,7 @@ function restoreFiles(directory, files) {
 }
 
 function saveAutomaticBackup(directory, buffer, now = new Date()) {
-  const backupDirectory = path.join(directory, 'backups');
+  const backupDirectory = appPaths(directory).backups;
   fs.mkdirSync(backupDirectory, { recursive: true, mode: 0o700 });
   const stamp = now.toISOString().replaceAll(':', '-').replaceAll('.', '-');
   const filename = `before-restore-${stamp}-${randomUUID().slice(0, 8)}.dingbackup.json`;

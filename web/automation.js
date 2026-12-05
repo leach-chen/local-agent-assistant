@@ -8,6 +8,7 @@ let automationData = { mode: 'worker', settings: {}, rules: [], workflows: [], a
 let sessionTargets = { groups: [], users: [] };
 let agentConfigDirty = false;
 let agentConfigSaving = false;
+let agentConfigRestoring = false;
 const API_DEFAULT_URLS = { openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com/v1' };
 
 async function automationRequest(path, options = {}) {
@@ -29,17 +30,19 @@ function setFormMessage(id, text, error = false) {
 function renderAgentSaveState() {
   const actions = autoById('agent-config-actions');
   if (!actions) return;
-  const state = agentConfigSaving ? 'saving' : agentConfigDirty ? 'dirty' : 'saved';
+  const state = agentConfigRestoring ? 'restoring' : agentConfigSaving ? 'saving' : agentConfigDirty ? 'dirty' : 'saved';
+  const busy = agentConfigSaving || agentConfigRestoring;
   actions.dataset.state = state;
-  autoById('agent-save-title').textContent = state === 'saving'
+  autoById('agent-save-title').textContent = state === 'restoring' ? '正在恢复已保存配置' : state === 'saving'
     ? '正在保存配置'
     : state === 'dirty' ? '有未保存的修改' : '配置已保存';
-  autoById('agent-save-detail').textContent = state === 'saving'
+  autoById('agent-save-detail').textContent = state === 'restoring' ? '正在读取已保存的设置，不会提交当前修改' : state === 'saving'
     ? '正在校验并应用全部设置'
     : state === 'dirty' ? '保存后将应用到后续请求' : '修改后可在此统一提交';
-  autoById('save-agent-config').disabled = agentConfigSaving || !agentConfigDirty;
+  autoById('save-agent-config').disabled = busy || !agentConfigDirty;
   autoById('save-agent-config').textContent = agentConfigSaving ? '保存中…' : '保存配置';
-  autoById('discard-agent-config').disabled = agentConfigSaving || !agentConfigDirty;
+  autoById('discard-agent-config').disabled = busy || !agentConfigDirty;
+  autoById('discard-agent-config').textContent = agentConfigRestoring ? '正在恢复…' : '放弃修改';
 }
 
 function setAgentConfigDirty(dirty) {
@@ -94,7 +97,6 @@ function addCardAction(parent, label, title, onClick, danger = false) {
 
 async function renderModelOptions(agent, value = '') {
   const select = autoById('agent-model-select');
-  const customField = autoById('agent-model-custom-field');
   const customInput = autoById('agent-model-custom');
   const status = autoById('agent-model-status');
   const requestId = ++modelOptionsRequestId;
@@ -138,8 +140,7 @@ async function renderModelOptions(agent, value = '') {
   select.value = isCustom ? CUSTOM_MODEL : value;
   select.disabled = false;
   customInput.value = isCustom ? value : '';
-  customField.hidden = !isCustom;
-  customInput.required = isCustom;
+  renderCustomModelField();
 }
 
 function selectedModel() {
@@ -148,21 +149,46 @@ function selectedModel() {
     : autoById('agent-model-select').value;
 }
 
+function renderCustomModelField() {
+  const custom = autoById('agent-mode').value !== 'api'
+    && autoById('agent-model-select').value === CUSTOM_MODEL;
+  autoById('agent-model-custom-field').hidden = !custom;
+  autoById('agent-model-custom').required = custom;
+}
+
+function activateAgentSettingsTab(key, { focus = false } = {}) {
+  const tabs = [...document.querySelectorAll('[data-agent-config-tab]')];
+  const target = tabs.find((tab) => tab.dataset.agentConfigTab === key);
+  if (!target || target.disabled) return;
+  for (const tab of tabs) {
+    const active = tab === target;
+    tab.classList.toggle('active', active);
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of document.querySelectorAll('[data-agent-config-panel]')) {
+    panel.hidden = panel.dataset.agentConfigPanel !== key;
+  }
+  if (focus) target.focus();
+}
+
 function renderAgentModeFields() {
   const apiMode = autoById('agent-mode').value === 'api';
   document.querySelectorAll('.agent-local-field').forEach((field) => { field.hidden = apiMode; });
+  renderCustomModelField();
   autoById('agent-api-fields').hidden = !apiMode;
   autoById('agent-local-mcps').hidden = false;
   document.querySelector('.agent-knowledge-section').hidden = apiMode;
+  const knowledgeTab = autoById('agent-settings-tab-knowledge');
+  knowledgeTab.disabled = apiMode;
+  knowledgeTab.title = apiMode ? '本地知识库需要使用本地智能体工具' : '';
+  if (apiMode && knowledgeTab.getAttribute('aria-selected') === 'true') activateAgentSettingsTab('access');
   document.querySelectorAll('.knowledge-base-item input, .knowledge-base-item textarea').forEach((field) => {
     field.required = !apiMode;
   });
   autoById('api-model').required = apiMode;
   autoById('api-base-url').required = apiMode;
   autoById('api-key').required = apiMode && !automationData.settings.apiKeyConfigured;
-  autoById('agent-config-help').textContent = apiMode
-    ? '模型 API 用于无规则命中时的问答及工作流智能体步骤，支持连续会话、流式输出及调用下方已启用的 MCP；模型服务本身必须支持 Tool Calling。'
-    : '此配置用于无本地规则命中时的智能体兜底，以及工作流中的智能体步骤。OpenCode 和 TDDC 可从本机 CLI 读取模型列表。';
 }
 
 function renderRules() {
@@ -258,28 +284,52 @@ function renderWorkflows() {
   }
 }
 
-function renderAgents() {
+function renderAgents(selected = automationData.settings.agent) {
   const select = autoById('agent-select');
-  const selected = automationData.settings.agent;
   select.replaceChildren();
   agentLabels.clear();
   for (const agent of automationData.agents) {
     agentLabels.set(agent.id, agent.label);
+    if (!agent.available && agent.id !== selected) continue;
     const option = document.createElement('option');
     option.value = agent.id;
-    option.textContent = `${agent.label}${agent.available ? '' : '（未检测到）'}`;
+    option.textContent = `${agent.label}${agent.available ? '' : '（已配置，未检测到）'}`;
+    option.disabled = !agent.available;
+    option.title = agent.commandPath || '当前运行服务的电脑未检测到此工具';
     select.append(option);
   }
-  select.value = selected || 'claude';
-  autoById('agent-availability').textContent = automationData.agents
-    .map((agent) => `${agent.label}：${agent.available ? '可用' : '未检测到'}`)
-    .join('；');
+  if (!select.options.length) {
+    const option = document.createElement('option'); option.value = ''; option.textContent = '未检测到受支持的智能体工具'; option.disabled = true; select.append(option);
+  }
+  select.value = selected || automationData.agents.find(agent => agent.available)?.id || '';
+  renderAgentAvailability();
+}
+
+function renderAgentAvailability() {
+  const installed = automationData.agents.filter(agent => agent.available);
+  const current = automationData.agents.find(agent => agent.id === autoById('agent-select').value);
+  autoById('agent-select').title = current?.commandPath || '';
+  autoById('agent-availability').textContent = installed.length
+    ? `已在当前服务所在电脑检测到 ${installed.length} 个工具：${installed.map(agent => agent.label).join('、')}。${current && !current.available ? '当前已配置的工具未检测到，请选择其他工具或安装后重新检测。' : '检测到命令不代表已完成登录。'}`
+    : '当前服务所在电脑未检测到受支持的工具。安装 Codex、Claude Code、OpenCode 或 TDDC 后可重新检测，也可切换到模型 API。';
+}
+
+async function detectAgents() {
+  const button = autoById('detect-agents'); if (button.disabled) return;
+  button.disabled = true; button.textContent = '检测中…';
+  const selected = autoById('agent-select').value;
+  try {
+    const result = await automationRequest('/api/automation/agents');
+    automationData.agents = result.agents || [];
+    renderAgents(autoById('agent-select').value || selected);
+  } catch (error) { autoById('agent-availability').textContent = `检测失败：${error.message}`; }
+  finally { button.disabled = false; button.textContent = '重新检测'; }
 }
 
 function renderKnowledgeBases(knowledgeBases = []) {
   const list = autoById('knowledge-base-list');
   list.replaceChildren();
-  for (const knowledgeBase of knowledgeBases) {
+  for (const [index, knowledgeBase] of knowledgeBases.entries()) {
     const item = document.createElement('div');
     item.className = 'knowledge-base-item';
     const descriptionLabel = document.createElement('label');
@@ -295,19 +345,42 @@ function renderKnowledgeBases(knowledgeBases = []) {
     description.value = knowledgeBase.description || '';
     descriptionLabel.append(descriptionCaption, description);
 
-    const pathLabel = document.createElement('label');
+    const pathLabel = document.createElement('div');
     pathLabel.className = 'field';
-    const pathCaption = document.createElement('span');
+    const pathCaption = document.createElement('label');
     pathCaption.textContent = '本地目录';
     const directory = document.createElement('input');
     directory.className = 'knowledge-base-path';
+    directory.id = `knowledge-base-path-${index}`;
+    pathCaption.htmlFor = directory.id;
     directory.type = 'text';
     directory.maxLength = 2048;
     directory.autocomplete = 'off';
     directory.required = true;
     directory.placeholder = '例如 /Users/用户名/Documents/订单资料';
     directory.value = knowledgeBase.path || '';
-    pathLabel.append(pathCaption, directory);
+    const pathPicker = document.createElement('div');
+    pathPicker.className = 'knowledge-base-path-picker';
+    const pick = document.createElement('button');
+    pick.className = 'secondary-button knowledge-base-pick-directory';
+    pick.type = 'button'; pick.textContent = '选择目录…';
+    pick.setAttribute('aria-label', '选择本地知识库目录');
+    pick.addEventListener('click', async () => {
+      if (pick.disabled) return;
+      pick.disabled = true; pick.textContent = '正在选择…';
+      setFormMessage('agent-config-message', '');
+      try {
+        const { directory: selected } = await window.localDirectoryHandles.request('select');
+        if (!selected || !item.isConnected) return;
+        directory.value = selected.path;
+        directory.dispatchEvent(new Event('input', { bubbles: true }));
+        if (!description.value.trim()) description.focus();
+      } catch (error) {
+        if (item.isConnected) setFormMessage('agent-config-message', `选择目录失败：${error.message}`, true);
+      } finally { pick.disabled = false; pick.textContent = '选择目录…'; }
+    });
+    pathPicker.append(directory, pick);
+    pathLabel.append(pathCaption, pathPicker);
 
     const remove = document.createElement('button');
     remove.className = 'knowledge-base-remove';
@@ -319,7 +392,7 @@ function renderKnowledgeBases(knowledgeBases = []) {
       setAgentConfigDirty(true);
       renderKnowledgeBaseAddState();
     });
-    item.append(descriptionLabel, pathLabel, remove);
+    item.append(pathLabel, descriptionLabel, remove);
     list.append(item);
   }
   renderKnowledgeBaseAddState();
@@ -354,6 +427,7 @@ function renderSettings() {
     staffIdField.disabled = settings.centralAllowAllStaff === true;
   }
   autoById('central-allowed-staff-field').hidden = !centralMode;
+  autoById('agent-central-settings').hidden = !centralMode;
   renderKnowledgeBases(settings.knowledgeBases || []);
   autoById('agent-mode').value = settings.agentMode === 'api' ? 'api' : 'local';
   autoById('api-protocol').value = settings.apiProtocol === 'anthropic' ? 'anthropic' : 'openai';
@@ -400,8 +474,59 @@ function renderBuiltinMcps() {
     const description = document.createElement('small');
     description.textContent = mcp.description;
     item.append(label, description);
+    if (mcp.id === 'playwright') {
+      const sourceLabel = document.createElement('label'); sourceLabel.className = 'browser-mcp-option browser-mcp-source'; sourceLabel.textContent = '浏览器来源';
+      const source = document.createElement('select'); source.id = 'playwright-browser-source';
+      for (const [value, text] of [['project', '项目专用浏览器（独立资料）'], ['daily', '日常浏览器（使用已有登录状态）']]) {
+        const option = document.createElement('option'); option.value = value; option.textContent = text; source.append(option);
+      }
+      source.value = automationData.settings.playwrightBrowserSource || 'project'; source.disabled = !input.checked;
+      sourceLabel.append(source);
+      const sourceHint = document.createElement('small');
+      const extensionLink = document.createElement('a'); extensionLink.textContent = '安装浏览器连接扩展'; extensionLink.href = 'https://chromewebstore.google.com/detail/playwright-mcp-bridge/mmlmfjhmonkocbjadbfplnigmagldckm'; extensionLink.target = '_blank'; extensionLink.rel = 'noopener noreferrer';
+      sourceHint.append('日常浏览器需安装 Playwright MCP Bridge 并允许连接，支持 Chrome／Edge（Windows、macOS）。', extensionLink);
+      item.append(sourceLabel, sourceHint);
+      const option = document.createElement('label'); option.className = 'check-field browser-mcp-option';
+      const headless = document.createElement('input'); headless.type = 'checkbox'; headless.id = 'playwright-headless';
+      headless.checked = automationData.settings.playwrightHeadless === true;
+      headless.disabled = !input.checked;
+      const text = document.createElement('span'); text.textContent = '使用无头模式（不显示浏览器窗口）';
+      option.append(headless, text);
+      input.addEventListener('change', () => { headless.disabled = !input.checked; });
+      const hint = document.createElement('small'); hint.textContent = '默认显示执行端的浏览器窗口；保存后对新任务生效。';
+      item.append(option, hint);
+      const sessionOption = document.createElement('label'); sessionOption.className = 'check-field browser-mcp-option';
+      const isolated = document.createElement('input'); isolated.type = 'checkbox'; isolated.id = 'playwright-isolated';
+      isolated.checked = automationData.settings.playwrightIsolated === true; isolated.disabled = !input.checked;
+      const sessionText = document.createElement('span'); sessionText.textContent = '每次使用全新浏览器会话';
+      sessionOption.append(isolated, sessionText);
+      input.addEventListener('change', () => { isolated.disabled = !input.checked; });
+      const sessionHint = document.createElement('small'); sessionHint.textContent = '默认复用本项目专用浏览器的登录状态和浏览记录，不会导入日常 Chrome／Edge 的资料；勾选后每个任务使用独立临时会话。';
+      item.append(sessionOption, sessionHint);
+      const closeOption = document.createElement('label'); closeOption.className = 'check-field browser-mcp-option';
+      const closeOnFinish = document.createElement('input'); closeOnFinish.type = 'checkbox'; closeOnFinish.id = 'playwright-close-on-finish';
+      closeOnFinish.checked = automationData.settings.playwrightCloseOnFinish === true; closeOnFinish.disabled = !input.checked;
+      const closeText = document.createElement('span'); closeText.textContent = '任务完成后关闭浏览器';
+      closeOption.append(closeOnFinish, closeText);
+      input.addEventListener('change', () => { closeOnFinish.disabled = !input.checked; });
+      const closeHint = document.createElement('small');
+      item.append(closeOption, closeHint);
+      const updateBrowserOptions = () => {
+        const daily = source.value === 'daily'; source.disabled = !input.checked;
+        for (const control of [headless, isolated]) control.disabled = !input.checked || daily;
+        for (const element of [option, hint, sessionOption, sessionHint]) element.hidden = daily;
+        sourceHint.hidden = !daily;
+        closeOnFinish.disabled = !input.checked;
+        closeHint.textContent = daily ? '默认保留任务标签页；勾选后在整个任务结束时关闭本次新建的工作标签页，保留日常浏览器原有窗口和页面。'
+          : '默认保留窗口供查看；勾选后在整个任务结束时关闭，工作流中途不关闭。复用会话的登录资料仍保留，全新会话的临时资料随关闭丢弃。';
+        const setup = item.querySelector('.mcp-setup-status'); if (setup) setup.hidden = daily;
+      };
+      source.addEventListener('change', updateBrowserOptions); input.addEventListener('change', updateBrowserOptions);
+      updateBrowserOptions();
+    }
     if (mcp.setupMessage) {
       const status = document.createElement('small');
+      status.hidden = mcp.id === 'playwright' && (automationData.settings.playwrightBrowserSource || 'project') === 'daily';
       status.className = `mcp-setup-status${mcp.ready ? ' ready' : ''}`;
       status.textContent = mcp.ready
         ? mcp.setupMessage
@@ -676,6 +801,7 @@ async function resetSelectedSession(targetType) {
 
 async function saveAgentSettings(event) {
   event.preventDefault();
+  if (agentConfigSaving || agentConfigRestoring) return;
   setAgentConfigSaving(true);
   try {
     const result = await automationRequest('/api/automation/settings', {
@@ -689,6 +815,10 @@ async function saveAgentSettings(event) {
         apiKey: autoById('api-key').value,
         apiModel: autoById('api-model').value,
         enabledMcps: [...document.querySelectorAll('[data-builtin-mcp]:checked')].map((input) => input.value),
+        playwrightHeadless: autoById('playwright-headless')?.checked === true,
+        playwrightIsolated: autoById('playwright-isolated')?.checked === true,
+        playwrightCloseOnFinish: autoById('playwright-close-on-finish')?.checked === true,
+        playwrightBrowserSource: autoById('playwright-browser-source')?.value || 'project',
         customSkills: collectCustomSkills(),
         customMcps: collectCustomMcps(),
         knowledgeBases: collectKnowledgeBases(),
@@ -723,15 +853,17 @@ async function saveAgentSettings(event) {
 }
 
 async function discardAgentSettings() {
-  if (!agentConfigDirty || agentConfigSaving) return;
-  setAgentConfigSaving(true);
-  const loaded = await loadAutomation();
-  setAgentConfigSaving(false);
-  if (loaded) setFormMessage('agent-config-message', '未保存的修改已放弃。');
-  else {
-    setAgentConfigDirty(true);
-    setFormMessage('agent-config-message', '恢复已保存配置失败，请稍后重试。', true);
-  }
+  if (!agentConfigDirty || agentConfigSaving || agentConfigRestoring) return;
+  agentConfigRestoring = true;
+  renderAgentSaveState();
+  try {
+    const loaded = await loadAutomation();
+    if (loaded) setFormMessage('agent-config-message', '未保存的修改已放弃。');
+    else {
+      setAgentConfigDirty(true);
+      setFormMessage('agent-config-message', '恢复已保存配置失败，请稍后重试。', true);
+    }
+  } finally { agentConfigRestoring = false; renderAgentSaveState(); }
 }
 
 async function saveAiCardSettings(event) {
@@ -1058,19 +1190,50 @@ autoById('reset-user-session').addEventListener('click', () => resetSelectedSess
 autoById('agent-config-form').addEventListener('submit', saveAgentSettings);
 autoById('agent-config-form').addEventListener('input', handleAgentConfigEdit);
 autoById('agent-config-form').addEventListener('change', handleAgentConfigEdit);
+for (const tab of document.querySelectorAll('[data-agent-config-tab]')) {
+  tab.addEventListener('click', () => activateAgentSettingsTab(tab.dataset.agentConfigTab));
+  tab.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = [...document.querySelectorAll('[data-agent-config-tab]')].filter((item) => !item.disabled);
+    const index = tabs.indexOf(tab);
+    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    activateAgentSettingsTab(tabs[nextIndex].dataset.agentConfigTab, { focus: true });
+  });
+}
+
+// Reveal the first invalid setting before the browser tries to focus it.
+let agentValidationTarget = null;
+autoById('agent-config-form').addEventListener('invalid', (event) => {
+  if (agentValidationTarget) return;
+  agentValidationTarget = event.target;
+  window.setTimeout(() => { agentValidationTarget = null; }, 0);
+  const panel = event.target.closest('[data-agent-config-panel]');
+  if (panel) activateAgentSettingsTab(panel.dataset.agentConfigPanel);
+  let parent = event.target.parentElement;
+  while (parent && parent !== event.currentTarget) {
+    if (parent.tagName === 'DETAILS') parent.open = true;
+    parent = parent.parentElement;
+  }
+}, true);
+
 autoById('add-knowledge-base').addEventListener('click', () => {
   const knowledgeBases = collectKnowledgeBases();
   if (knowledgeBases.length >= 20) return;
   knowledgeBases.push({ path: '', description: '' });
   renderKnowledgeBases(knowledgeBases);
   setAgentConfigDirty(true);
-  autoById('knowledge-base-list').lastElementChild.querySelector('.knowledge-base-description').focus();
+  autoById('knowledge-base-list').lastElementChild.querySelector('.knowledge-base-path').focus();
 });
 autoById('discard-agent-config').addEventListener('click', () => void discardAgentSettings());
 autoById('ai-card-config-form').addEventListener('submit', saveAiCardSettings);
 autoById('agent-select').addEventListener('change', (event) => {
+  renderAgentAvailability();
   void renderModelOptions(event.currentTarget.value);
 });
+autoById('detect-agents').addEventListener('click', () => void detectAgents());
+window.addEventListener('hashchange', () => { if (location.hash === '#agent-settings') void detectAgents(); });
 autoById('agent-mode').addEventListener('change', renderAgentModeFields);
 autoById('api-protocol').addEventListener('change', (event) => {
   const previousDefault = event.currentTarget.value === 'anthropic' ? API_DEFAULT_URLS.openai : API_DEFAULT_URLS.anthropic;
@@ -1115,13 +1278,9 @@ autoById('clear-api-key').addEventListener('click', async () => {
     setFormMessage('agent-config-message', error.message, true);
   }
 });
-autoById('agent-model-select').addEventListener('change', (event) => {
-  const custom = event.currentTarget.value === CUSTOM_MODEL;
-  const customField = autoById('agent-model-custom-field');
-  const customInput = autoById('agent-model-custom');
-  customField.hidden = !custom;
-  customInput.required = custom;
-  if (custom) customInput.focus();
+autoById('agent-model-select').addEventListener('change', () => {
+  renderCustomModelField();
+  if (!autoById('agent-model-custom-field').hidden) autoById('agent-model-custom').focus();
 });
 autoById('rule-action-type').addEventListener('change', setActionFields);
 autoById('central-allow-all-staff').addEventListener('change', (event) => {
@@ -1156,11 +1315,6 @@ autoById('new-workflow').addEventListener('click', () => {
 });
 for (const button of document.querySelectorAll('[data-close-dialog]')) {
   button.addEventListener('click', () => autoById(button.dataset.closeDialog).close());
-}
-for (const dialog of document.querySelectorAll('.automation-dialog')) {
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
-  });
 }
 for (const tab of document.querySelectorAll('[data-automation-tab]')) {
   tab.addEventListener('click', () => {

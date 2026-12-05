@@ -782,8 +782,10 @@ args = ["--token", "secret-value"]
   assert.match(filteredConfig, /\[model_providers\.private\]/);
   assert.match(filteredConfig, /base_url = "https:\/\/model\.example\.test"/);
   assert.doesNotMatch(filteredConfig, /mcp_servers|slow-mcp|secret-value/);
-  assert.equal(fs.statSync(runtimeHome).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.join(runtimeHome, 'auth.json')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(runtimeHome).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(runtimeHome, 'auth.json')).mode & 0o777, 0o600);
+  }
 });
 
 test('Codex runner starts with the application runtime home and skips the repository check', async (t) => {
@@ -819,7 +821,7 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
       mcpContext: { directory: appDirectory },
     });
     const seen = JSON.parse(result.output);
-    assert.equal(seen.home, path.join(appDirectory, 'codex-runtime'));
+    assert.equal(seen.home, path.join(appDirectory, 'runtime', 'codex'));
     assert.deepEqual(seen.args, ['exec', '--skip-git-repo-check', '--json', 'test']);
     assert.equal(seen.config, 'model = "runner-test"\n');
     assert.equal(result.sessionId, 'codex-isolated-session');
@@ -869,12 +871,12 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
       },
     });
     const seen = JSON.parse(result.output);
-    const runtimeRoot = path.join(appDirectory, 'opencode-runtime');
+    const runtimeRoot = path.join(appDirectory, 'runtime', 'opencode');
     assert.notEqual(seen.config, configFile);
     assert.match(seen.config, /opencode\.filtered\.[a-f0-9]{16}\.json$/);
     assert.equal(seen.configDirectory, path.join(runtimeRoot, 'config'));
     assert.equal(seen.data, path.join(runtimeRoot, 'data'));
-    assert.equal(seen.cache, path.join(runtimeRoot, 'cache'));
+    assert.equal(seen.cache, path.join(appDirectory, 'cache', 'opencode'));
     assert.equal(JSON.parse(seen.content).mcp.custom_search.enabled, true);
     assert.deepEqual(seen.args, ['run', '--format', 'json', 'test']);
     assert.equal(result.sessionId, 'opencode-isolated-session');
@@ -927,12 +929,12 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
       autoApprovePermissions: true,
     });
     const seen = JSON.parse(result.output);
-    const runtimeRoot = path.join(appDirectory, 'tddc-runtime');
+    const runtimeRoot = path.join(appDirectory, 'runtime', 'tddc');
     assert.notEqual(seen.config, configFile);
     assert.match(seen.config, /opencode\.filtered\.[a-f0-9]{16}\.json$/);
     assert.equal(seen.configDirectory, path.join(runtimeRoot, 'config'));
     assert.equal(seen.data, path.join(runtimeRoot, 'data'));
-    assert.equal(seen.cache, path.join(runtimeRoot, 'cache'));
+    assert.equal(seen.cache, path.join(appDirectory, 'cache', 'tddc'));
     assert.equal(JSON.parse(seen.content).mcp.custom_search.enabled, true);
     assert.ok(seen.args.includes('--dangerously-skip-permissions'));
     assert.deepEqual(seen.args.slice(seen.args.indexOf('--dir'), seen.args.indexOf('--dir') + 2), ['--dir', directory]);
@@ -1087,9 +1089,10 @@ test('built-in MCP registry injects the same server definition into each support
   const codex = createMcpInvocation('codex', ['playwright'], customContext);
   assert.ok(codex.args.includes('mcp_servers.playwright.enabled=true'));
   assert.ok(codex.args.includes('mcp_servers.custom_search.enabled=true'));
-  assert.ok(codex.args.includes('mcp_servers.custom_search.env={"API_KEY":"secret"}'));
+  const codexConfig = require('@iarna/toml').parse(codex.args.filter((value, index) => codex.args[index - 1] === '-c').join('\n'));
+  assert.equal(codexConfig.mcp_servers.custom_search.env.API_KEY, 'secret');
   assert.ok(codex.args.includes('mcp_servers.remote_search.url="https://mcp.example.test/mcp"'));
-  assert.ok(codex.args.includes('mcp_servers.remote_search.http_headers={"Authorization":"Bearer token"}'));
+  assert.equal(codexConfig.mcp_servers.remote_search.http_headers.Authorization, 'Bearer token');
   assert.ok(codex.args.includes('-c'));
 
   for (const agent of ['opencode', 'tddc']) {

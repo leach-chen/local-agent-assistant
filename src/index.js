@@ -2,9 +2,14 @@
 
 const { createApp } = require('./server');
 const { shutdownAgentProcesses } = require('./agent-runner');
+const { browserMcpManager } = require('./browser-mcp-service');
 const { warmSystemWindows, closeSystemWindows } = require('./windows-native-helper');
+const { ConfigStore } = require('./config-store');
+const { installRuntimeLogs } = require('./runtime-logs');
 
 async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : '127.0.0.1', port = 3210, store, workerConfig } = {}) {
+  store ||= new ConfigStore(undefined, { profile: mode === 'central' ? 'central' : 'client' });
+  const restoreConsole = installRuntimeLogs(store.directory, mode);
   const app = createApp({ mode, ...(store ? { store } : {}), ...(workerConfig ? { workerConfig } : {}) });
   await new Promise((resolve, reject) => {
     app.server.once('error', reject);
@@ -14,6 +19,7 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
   const address = app.server.address();
   const displayHost = address.address.includes(':') ? `[${address.address}]` : address.address;
   console.info(`DingTalk Local Agent is running at http://${displayHost}:${address.port}`);
+  console.info(`项目数据目录：${store.directory}`);
   void warmSystemWindows().catch((error) => console.warn(`[本机窗口] ${error.message}`));
   if (mode === 'worker') {
     if (app.connectionMode === 'central' && app.workerClient) {
@@ -48,12 +54,14 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
   const shutdown = async () => {
     closeSystemWindows();
     await shutdownAgentProcesses();
+    await browserMcpManager.close();
     app.terminal.close();
     await app.workerClient?.stop();
     app.workerBroker?.close();
     await app.stream.stop();
     app.automation.close();
     await new Promise((resolve) => app.server.close(resolve));
+    restoreConsole();
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);

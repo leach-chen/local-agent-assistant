@@ -395,7 +395,7 @@ test('worker web configuration validates profile and persists it without requiri
   assert.equal(status.configured, true);
   assert.equal(status.worker.staffId, 'staff-1');
   assert.equal(status.worker.centralUrl, 'http://127.0.0.1:1');
-  assert.equal(fs.statSync(path.join(directory, 'worker.json')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(directory, 'config', 'worker.json')).mode & 0o777, 0o600);
 });
 
 test('worker client can switch to direct DingTalk credentials and send to a recent conversation', async (t) => {
@@ -486,7 +486,7 @@ test('worker client can switch to direct DingTalk credentials and send to a rece
   const allStatus = await (await fetch(`${base}/api/status`)).json();
   assert.equal(allStatus.worker.directAccessMode, 'all');
   assert.equal(allStatus.worker.directStaffId, '');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'worker.json'), 'utf8')).directAccessMode, 'all');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'config', 'worker.json'), 'utf8')).directAccessMode, 'all');
 
   const workflow = app.automation.save('workflows', {
     name: '所有人工作流', enabled: true, steps: [{ type: 'local', capability: 'system.time' }],
@@ -513,5 +513,5 @@ test('worker client can switch to direct DingTalk credentials and send to a rece
   });
   assert.equal(send.status, 200);
   assert.deepEqual(sent[0], { url: webhook, type: 'markdown', text: '**直连发送**', title: '网页发送' });
-  assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'worker.json'), 'utf8')).connectionMode, 'direct');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'config', 'worker.json'), 'utf8')).connectionMode, 'direct');
 });

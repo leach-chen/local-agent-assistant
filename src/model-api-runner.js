@@ -1,4 +1,5 @@
 'use strict';
+const { describeToolCall } = require('./execution-progress');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -178,7 +179,18 @@ function parseToolArguments(value) {
   return parsed;
 }
 
-async function executeToolCalls(toolCalls, callTool, usedCalls) {
+function modelRequestProgress(onProgress, round) {
+  const step = { id: `model-request-${round}`, kind: 'model', title: `请求模型回复 · 第 ${round + 1} 轮`, status: 'running', startedAt: Date.now() };
+  let finished = false;
+  const report = status => {
+    if (finished) return;
+    finished = status !== 'running';
+    try { onProgress?.(step.title, { step: { ...step, status, ...(finished ? { finishedAt: Date.now() } : {}) }, phase: 'running', activity: true }); } catch {}
+  };
+  report('running'); return report;
+}
+
+async function executeToolCalls(toolCalls, callTool, usedCalls, onProgress, progressContext) {
   const results = [];
   let count = usedCalls;
   for (const call of toolCalls) {
@@ -193,14 +205,19 @@ async function executeToolCalls(toolCalls, callTool, usedCalls) {
       results.push({ ...call, content: `工具参数解析失败：${error.message}`, isError: true });
       continue;
     }
+    const step = { ...describeToolCall(call.name, args, progressContext), id: call.id, status: 'running', startedAt: Date.now() };
+    const report = status => { try { onProgress?.(step.title, { step: { ...step, status, ...(status !== 'running' ? { finishedAt: Date.now() } : {}) }, activity: true, phase: 'running' }); } catch {} };
+    report('running');
     try {
       const value = await callTool(call.name, args);
+      report(value?.isError ? 'failed' : 'completed');
       results.push({
         ...call,
         content: typeof value === 'string' ? value : String(value?.content || ''),
         isError: Boolean(value?.isError),
       });
     } catch (error) {
+      report('failed');
       results.push({ ...call, content: `工具执行失败：${error.message}`, isError: true });
     }
   }
@@ -208,7 +225,7 @@ async function executeToolCalls(toolCalls, callTool, usedCalls) {
 }
 
 async function runOpenAi(config, {
-  systemPrompt, prompt, history, images, tools, callTool, onOutput, signal, timeoutMs,
+  systemPrompt, prompt, history, images, tools, callTool, onOutput, onProgress, progressContext, signal, timeoutMs,
 }) {
   const content = images.length
     ? [{ type: 'text', text: prompt }, ...images.map((image) => ({
@@ -224,6 +241,7 @@ async function runOpenAi(config, {
   let usedCalls = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
     const request = requestSignal(signal, timeoutMs);
+    const reportRequest = modelRequestProgress(onProgress, round);
     try {
       const response = await fetch(apiEndpoint('openai', config.baseUrl), {
         method: 'POST',
@@ -277,6 +295,7 @@ async function runOpenAi(config, {
           arguments: call.arguments || '{}',
         })).filter((call) => call.name);
       }
+      reportRequest('completed');
       output += text;
       if (!toolCalls.length) return output;
       if (!callTool) throw new Error('模型请求调用了工具，但本机没有可用的 MCP 工具运行时');
@@ -288,12 +307,13 @@ async function runOpenAi(config, {
           id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments },
         })),
       });
-      const executed = await executeToolCalls(toolCalls, callTool, usedCalls);
+      const executed = await executeToolCalls(toolCalls, callTool, usedCalls, onProgress, progressContext);
       usedCalls = executed.usedCalls;
       for (const result of executed.results) {
         messages.push({ role: 'tool', tool_call_id: result.id, content: result.content || '工具未返回内容' });
       }
     } catch (error) {
+      reportRequest('failed');
       if (signal?.aborted) throw new Error('任务已取消');
       if (request.signal.aborted) throw new Error('模型 API 请求超时');
       throw error;
@@ -305,7 +325,7 @@ async function runOpenAi(config, {
 }
 
 async function runAnthropic(config, {
-  systemPrompt, prompt, history, images, tools, callTool, onOutput, signal, timeoutMs,
+  systemPrompt, prompt, history, images, tools, callTool, onOutput, onProgress, progressContext, signal, timeoutMs,
 }) {
   const content = [
     { type: 'text', text: prompt },
@@ -319,6 +339,7 @@ async function runAnthropic(config, {
   let usedCalls = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
     const request = requestSignal(signal, timeoutMs);
+    const reportRequest = modelRequestProgress(onProgress, round);
     try {
       const response = await fetch(apiEndpoint('anthropic', config.baseUrl), {
         method: 'POST',
@@ -383,6 +404,7 @@ async function runAnthropic(config, {
           } else if (block.type === 'text') blocks.push({ type: 'text', text: block.text || '' });
         }
       }
+      reportRequest('completed');
       const toolCalls = blocks.filter((block) => block.type === 'tool_use' && block.name).map((block, index) => ({
         id: block.id || `toolu_${round}_${index}`,
         name: block.name,
@@ -392,7 +414,7 @@ async function runAnthropic(config, {
       if (!callTool) throw new Error('模型请求调用了工具，但本机没有可用的 MCP 工具运行时');
       if (round === MAX_TOOL_ROUNDS) throw new Error(`模型工具调用超过 ${MAX_TOOL_ROUNDS} 轮，已停止`);
       messages.push({ role: 'assistant', content: blocks });
-      const executed = await executeToolCalls(toolCalls, callTool, usedCalls);
+      const executed = await executeToolCalls(toolCalls, callTool, usedCalls, onProgress, progressContext);
       usedCalls = executed.usedCalls;
       messages.push({
         role: 'user',
@@ -401,6 +423,7 @@ async function runAnthropic(config, {
         })),
       });
     } catch (error) {
+      reportRequest('failed');
       if (signal?.aborted) throw new Error('任务已取消');
       if (request.signal.aborted) throw new Error('模型 API 请求超时');
       throw error;
@@ -413,7 +436,7 @@ async function runAnthropic(config, {
 
 async function runModelApi({
   protocol, baseUrl, apiKey, model, systemPrompt = '', prompt, sessionId = '', attachments = [],
-  enabledMcps = [], mcpContext = {}, mcpRuntime = null, onOutput, onProgress, signal, timeoutMs = 120000,
+  enabledMcps = [], mcpContext = {}, progressContext = {}, mcpRuntime = null, onOutput, onProgress, signal, timeoutMs = 120000,
 }) {
   const config = validateModelApiConfig({ protocol, baseUrl, apiKey, model });
   const history = decodeSession(sessionId);
@@ -425,6 +448,7 @@ async function runModelApi({
     runtime = await createMcpToolRuntime(enabledMcps, mcpContext, {
       signal,
       onProgress,
+      traceTools: false,
       ...(mcpContext.assistantInteraction || mcpContext.workflowDispatch
         ? { requestTimeoutMs: ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS }
         : {}),
@@ -436,7 +460,7 @@ async function runModelApi({
     systemPrompt: String(systemPrompt || ''), prompt: userPrompt, history, images: prepared.images,
     tools: Array.isArray(runtime?.tools) ? runtime.tools : [],
     callTool: runtime ? (name, args) => runtime.callTool(name, args) : null,
-    onOutput, signal, timeoutMs,
+    onOutput, onProgress, progressContext, signal, timeoutMs,
   };
   let output;
   try {

@@ -1,18 +1,19 @@
 'use strict';
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { appPaths } = require('./app-paths');
 
 const DEFAULT_CONFIG = Object.freeze({ clientId: '', clientSecret: '' });
 
 class ConfigStore {
-  constructor(directory = process.env.DINGBOT_HOME || path.join(os.homedir(), '.dingtalk-local-agent'), { profile = 'default' } = {}) {
+  constructor(directory, { profile = 'default' } = {}) {
     if (!['default', 'central', 'client'].includes(profile)) throw new Error('配置存储类型无效');
-    this.directory = directory;
+    this.paths = appPaths(directory);
+    this.directory = this.paths.root;
     this.profile = profile;
-    this.file = path.join(directory, profile === 'default' ? 'config.json' : `config.${profile}.json`);
-    this.legacyFile = profile === 'default' ? '' : path.join(directory, 'config.json');
+    this.file = path.join(this.paths.config, profile === 'default' ? 'config.json' : `config.${profile}.json`);
+    this.legacyFile = profile === 'default' ? '' : path.join(this.paths.config, 'config.json');
   }
 
   read() {
@@ -30,7 +31,7 @@ class ConfigStore {
   }
 
   write(config) {
-    fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.paths.config, { recursive: true, mode: 0o700 });
     const temporaryFile = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(temporaryFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
     fs.renameSync(temporaryFile, this.file);

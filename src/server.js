@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -34,8 +35,10 @@ const { normalizeNetworkRequest, sendNetworkRequest } = require('./network-reque
 const { normalizeNavigationLink } = require('./navigation-links');
 const { normalizeSmartFavorite, normalizeSmartExperience, searchItems } = require('./smart-knowledge');
 const { normalizeMarkdownDocument } = require('./markdown-documents');
-const { resolveLocalLocation, revealLocalLocation } = require('./local-file-locations');
+const { resolveLocalLocation, revealLocalLocation, openLocalDirectory, selectLocalFile } = require('./local-file-locations');
 const { LocalDirectoryService, MAX_LOCAL_DIRECTORY_BODY } = require('./local-directories');
+const { LocalTextFiles } = require('./local-text-files');
+const { pipeline } = require('node:stream/promises');
 const {
   scanAssistantProject,
   prepareDevelopmentContext,
@@ -69,6 +72,11 @@ const {
 } = require('./assistant-attachments');
 const { AssistantGeneratedFileStore } = require('./assistant-generated-files');
 const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = require('./output-files');
+const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
+const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown-ai');
+const { knowledgeChoices, selectedKnowledge, createAnalysisTools, experienceRequested, isGreeting } = require('./text-analysis-tools');
+const { publicStep, label: progressLabel } = require('./execution-progress');
+const { ensureAppDirectories } = require('./app-paths');
 const packageInfo = require('../package.json');
 
 const execFileAsync = promisify(execFile);
@@ -269,17 +277,22 @@ function configuredAgentMetadata(settings) {
 
 function createApp({
   mode = 'worker', workerConfig, store, listener, hub, sessions = new DingTalkSessions(), responder,
-  executionStore, updateChecker, agentRunner, modelApiTester = testModelApi, localDirectoryPicker,
+  executionStore, updateChecker, agentRunner, modelApiTester = testModelApi, localDirectoryPicker, localTextFilePicker, localTextDropCandidates,
 } = {}) {
   if (!['central', 'worker'].includes(mode)) throw new Error('运行模式无效');
   const configStore = store || new ConfigStore(undefined, {
     profile: mode === 'central' ? 'central' : 'client',
   });
+  const storagePaths = ensureAppDirectories(configStore.directory);
   responder ||= new DingTalkResponder({ getCredentials: () => configStore.read() });
   const startedAt = new Date().toISOString();
   let listenerState = { connected: false, error: '' };
   const automation = executionStore || new ExecutionStore(configStore.directory);
   const localDirectories = new LocalDirectoryService(configStore.directory, localDirectoryPicker ? { picker: localDirectoryPicker } : {});
+  const localTextFiles = new LocalTextFiles(configStore.directory, {
+    ...(localTextFilePicker ? { pick: localTextFilePicker } : {}),
+    ...(localTextDropCandidates ? { dropCandidates: localTextDropCandidates } : {}),
+  });
   const mediaStore = new DingTalkMediaStore(configStore.directory);
   const assistantAttachments = new AssistantAttachmentStore(configStore.directory);
   const assistantGeneratedFiles = new AssistantGeneratedFileStore(configStore.directory, {
@@ -417,6 +430,29 @@ function createApp({
     }
 
     const url = new URL(request.url, 'http://localhost');
+    if (url.pathname.startsWith('/api/local-text-files/')) {
+      if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress || '')) {
+        return sendJson(response, 403, { error: '请在本机打开网页后使用本机文本文件。' });
+      }
+      if (request.method !== 'POST') return sendJson(response, 405, { error: '请通过本机页面发起文件操作。' });
+      if (url.pathname === '/api/local-text-files/write') {
+        return sendJson(response, 200, await localTextFiles.write(url.searchParams.get('id'), request.headers['x-file-version'], request));
+      }
+      const body = await readJson(request);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: '文件请求格式无效。' });
+      if (url.pathname === '/api/local-text-files/select') return sendJson(response, 200, { files: await localTextFiles.select() });
+      if (url.pathname === '/api/local-text-files/discover') return sendJson(response, 200, { locations: await localTextFiles.discover(body.files) });
+      if (url.pathname === '/api/local-text-files/read') {
+        const { handle, metadata } = await localTextFiles.read(body.id);
+        try {
+          response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': metadata.size,
+            'cache-control': 'no-store', 'x-file-metadata': encodeURIComponent(JSON.stringify(metadata)) });
+          await pipeline(handle.createReadStream({ autoClose: false }), response);
+        } finally { await handle.close(); }
+        return;
+      }
+      return sendJson(response, 404, { error: '未找到文件接口' });
+    }
     if (url.pathname.startsWith('/api/local-directories/')) {
       const remote = request.socket.remoteAddress || '';
       if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
@@ -454,8 +490,10 @@ function createApp({
       if (request.method !== 'POST') return sendJson(response, 405, { error: '此操作需要通过本机页面发起。' });
       const body = await readJson(request);
       if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: '本机路径请求格式无效。' });
+      if (url.pathname === '/api/local-file-locations/select-file') return sendJson(response, 200, { location: await selectLocalFile() });
       if (url.pathname === '/api/local-file-locations/resolve') return sendJson(response, 200, await resolveLocalLocation(body));
       if (url.pathname === '/api/local-file-locations/reveal') return sendJson(response, 200, await revealLocalLocation(body));
+      if (url.pathname === '/api/local-file-locations/open-directory') return sendJson(response, 200, await openLocalDirectory(body));
       return sendJson(response, 404, { error: '未找到接口' });
     }
     if (request.method === 'GET' && url.pathname === '/api/task-status') {
@@ -513,6 +551,10 @@ function createApp({
         messageCount: messageHub.list().length,
         activeTaskCount: messageHub.getActiveTaskCount?.() || 0,
       });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/storage-paths') {
+      return sendJson(response, 200, { paths: storagePaths });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/data-backup/export') {
@@ -822,7 +864,7 @@ function createApp({
         connectionMode,
         settings: publicAutomationSettings(automation.getSettings()),
         sessionSettings: automation.getSessionSettings(sessionProfile),
-        builtinMcps: listBuiltinMcps(automation.getSettings().enabledMcps),
+        builtinMcps: listBuiltinMcps(automation.getSettings().enabledMcps, { directory: configStore.directory }),
         rules: automation.list('rules').map((rule) => ({ ...rule, action: publicAction(rule.action) })),
         workflows: automation.list('workflows').map((workflow) => ({
           ...workflow,
@@ -1012,13 +1054,16 @@ function createApp({
       return sendJson(response, 404, { error: '未找到网络请求接口' });
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/automation/agents') {
+      return sendJson(response, 200, { agents: listAgents(), detectedAt: new Date().toISOString() });
+    }
     if (request.method === 'GET' && url.pathname === '/api/automation/models') {
       const agent = url.searchParams.get('agent') || '';
       if (!['opencode', 'tddc'].includes(agent)) {
         return sendJson(response, 400, { error: '请选择支持模型列表读取的智能体' });
       }
       try {
-        return sendJson(response, 200, { agent, models: await listAgentModels(agent) });
+        return sendJson(response, 200, { agent, models: await listAgentModels(agent, configStore.directory) });
       } catch (error) {
         return sendJson(response, 502, { error: error.message });
       }
@@ -1080,6 +1125,18 @@ function createApp({
         }
       }
       let enabledMcps = current.enabledMcps || [];
+      if (Object.hasOwn(body, 'playwrightBrowserSource') && !['daily', 'project'].includes(body.playwrightBrowserSource)) {
+        return sendJson(response, 400, { error: '浏览器来源请选择日常浏览器或项目专用浏览器' });
+      }
+      if (Object.hasOwn(body, 'playwrightHeadless') && typeof body.playwrightHeadless !== 'boolean') {
+        return sendJson(response, 400, { error: '浏览器无头模式配置必须为勾选或未勾选' });
+      }
+      if (Object.hasOwn(body, 'playwrightIsolated') && typeof body.playwrightIsolated !== 'boolean') {
+        return sendJson(response, 400, { error: '浏览器全新会话配置必须为勾选或未勾选' });
+      }
+      if (Object.hasOwn(body, 'playwrightCloseOnFinish') && typeof body.playwrightCloseOnFinish !== 'boolean') {
+        return sendJson(response, 400, { error: '任务完成后关闭浏览器配置必须为勾选或未勾选' });
+      }
       if (Object.hasOwn(body, 'enabledMcps')) {
         if (!Array.isArray(body.enabledMcps) || body.enabledMcps.length > 20
           || body.enabledMcps.some((item) => typeof item !== 'string' || !BUILTIN_MCP_IDS.has(item))) {
@@ -1128,6 +1185,10 @@ function createApp({
         apiKey,
         apiModel,
         enabledMcps,
+        playwrightHeadless: Object.hasOwn(body, 'playwrightHeadless') ? body.playwrightHeadless : current.playwrightHeadless === true,
+        playwrightIsolated: Object.hasOwn(body, 'playwrightIsolated') ? body.playwrightIsolated : current.playwrightIsolated === true,
+        playwrightCloseOnFinish: Object.hasOwn(body, 'playwrightCloseOnFinish') ? body.playwrightCloseOnFinish : current.playwrightCloseOnFinish === true,
+        playwrightBrowserSource: Object.hasOwn(body, 'playwrightBrowserSource') ? body.playwrightBrowserSource : current.playwrightBrowserSource || 'project',
         customSkills,
         customMcps,
         knowledgeBases,
@@ -1178,7 +1239,7 @@ function createApp({
       return sendJson(response, 200, {
         settings: publicAutomationSettings(savedSettings),
         sessionSettings,
-        builtinMcps: listBuiltinMcps(savedSettings.enabledMcps),
+        builtinMcps: listBuiltinMcps(savedSettings.enabledMcps, { directory: configStore.directory }),
       });
     }
 
@@ -1331,6 +1392,10 @@ function createApp({
         : sendJson(response, 404, { error: '记忆条目不存在' });
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/assistant/knowledge-bases') {
+      return sendJson(response, 200, { knowledgeBases: knowledgeChoices(automation.getSettings()) });
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/assistant/projects') {
       const projects = await Promise.all(automation.listAssistantProjects().map(assistantProjectStatus));
       return sendJson(response, 200, { projects });
@@ -1350,7 +1415,7 @@ function createApp({
         const repositories = [...new Set([directory, ...requestedRepositories.map((repository) => normalizeAssistantProjectDirectory(repository.path))])]
           .map((repositoryPath) => ({ path: repositoryPath, name: path.basename(repositoryPath) }));
         if (body.memoryProjectId !== undefined && typeof body.memoryProjectId !== 'string') throw new Error('记忆项目配置无效');
-        const project = automation.saveAssistantProject({ name, directory, repositories, memoryProjectId: body.memoryProjectId || '' });
+        const project = automation.saveAssistantProject({ name, directory, repositories, memoryProjectId: body.memoryProjectId || '', knowledgeBaseIds: body.knowledgeBaseIds });
         return sendJson(response, 200, { project: await assistantProjectStatus(project) });
       } catch (error) {
         const message = /UNIQUE constraint failed: assistant_projects\.directory/i.test(error.message)
@@ -1378,7 +1443,7 @@ function createApp({
           .map((repositoryPath) => ({ path: repositoryPath, name: path.basename(repositoryPath) }));
         if (body.memoryProjectId !== undefined && typeof body.memoryProjectId !== 'string') throw new Error('记忆项目配置无效');
         const project = automation.saveAssistantProject({ id: current.id, name, directory, repositories,
-          memoryProjectId: body.memoryProjectId ?? current.memoryProjectId });
+          memoryProjectId: body.memoryProjectId ?? current.memoryProjectId, knowledgeBaseIds: body.knowledgeBaseIds });
         return sendJson(response, 200, { project: await assistantProjectStatus(project) });
       } catch (error) {
         const message = /UNIQUE constraint failed: assistant_projects\.directory/i.test(error.message)
@@ -1535,6 +1600,124 @@ function createApp({
       return sendJson(response, 200, { interaction: updated });
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/markdown-ai/config') {
+      return sendJson(response, 200, configuredAgentMetadata(automation.getSettings()));
+    }
+    const writingReply = /^\/api\/markdown-ai\/tasks\/([^/]+)\/tool-result$/.exec(url.pathname);
+    if (request.method === 'POST' && writingReply) {
+      const body = await readJson(request); const task = assistantTasks.get(writingReply[1]);
+      const pending = task?.writingRequests?.get(body.requestId);
+      if (!pending || task.chatId !== body.chatId) return sendJson(response, 404, { error: '文档写入请求已结束' });
+      try {
+        if (body.applied === true) {
+          if (!pending.saved) throw new Error('文档尚未保存');
+          pending.resolve(pending.saved); return sendJson(response, 200, { ok: true });
+        }
+        if (body.approved !== true) throw new Error(typeof body.error === 'string' ? body.error.slice(0, 300) : '当前文档已变化，本次 AI 内容未写入');
+        const document = pending.saved ||= pending.commit();
+        return sendJson(response, 200, { document });
+      } catch (error) { pending.reject(error); return sendJson(response, 409, { error: error.message }); }
+    }
+    if (request.method === 'POST' && url.pathname === '/api/markdown-ai/chat') {
+      const body = await readJson(request);
+      const document = typeof body.documentId === 'string' ? automation.getMarkdownDocument(body.documentId) : null;
+      const writing = validateMarkdownChat(body, document);
+      if (process.platform === 'win32' && automation.getSettings().agentMode !== 'api' && JSON.stringify(writing.prompt).length > 24000) return sendJson(response, 400, { error: '本次内容过长，请缩小选中段落或清空对话后重试' });
+      if ([...assistantTasks.values()].some(task => task.chatId === writing.chatId || task.writingDocumentId === document.id)) return sendJson(response, 409, { error: '当前文档仍在创作，请先停止或等待完成' });
+      const taskId = `writing-${crypto.randomBytes(16).toString('hex')}`; const controller = new AbortController();
+      const task = { chatId: writing.chatId, writingDocumentId: document.id, controller, stopped: false, writingRequests: new Map() };
+      assistantTasks.set(taskId, task); const metadata = configuredAgentMetadata(automation.getSettings());
+      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', 'x-assistant-task-id': taskId }); response.flushHeaders?.();
+      const emit = (event, data) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+      const abort = () => { if (!response.writableEnded) controller.abort(new Error('文档创作连接已关闭')); };
+      request.once('aborted', abort); response.once('close', abort); messageHub.setExecutionStatus(taskId, 'running'); emit('start', { taskId, ...metadata });
+      let tools;
+      try {
+        tools = await createMarkdownWritingTools({ store: automation, documentId: document.id, signal: controller.signal, onProgress: text => emit('progress', { text }),
+          requestWrite: proposal => new Promise((resolve, reject) => {
+            if (controller.signal.aborted) { reject(new Error('文档创作已停止')); return; }
+            const requestId = crypto.randomBytes(12).toString('hex');
+            const cleanup = () => { clearTimeout(timer); controller.signal.removeEventListener('abort', onAbort); task.writingRequests.delete(requestId); };
+            const fail = error => { cleanup(); reject(error); }; const onAbort = () => fail(new Error('文档创作已停止'));
+            const timer = setTimeout(() => fail(new Error('文档写入超时，请保持当前文档页面打开')), 45000); timer.unref?.();
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            task.writingRequests.set(requestId, { commit: proposal.commit, resolve: value => { cleanup(); resolve(value); }, reject: fail });
+            emit('write-request', { requestId, documentId: document.id, before: { title: proposal.before.title, content: proposal.before.content }, after: proposal.after });
+          }),
+        });
+        const text = await executionEngine.markdownWriting(writing.prompt, { markdownWriting: tools.config, signal: controller.signal, onOutput: text => emit('delta', { text }), onProgress: text => emit('progress', { text }) });
+        if (controller.signal.aborted) throw controller.signal.reason;
+        emit('done', { text });
+      } catch (error) { emit('error', { error: task.stopped ? '创作已停止' : error.message || '文档创作失败' }); }
+      finally { for (const pending of task.writingRequests.values()) pending.reject(new Error('本次创作已结束')); tools?.close(); assistantTasks.delete(taskId); messageHub.setExecutionStatus(taskId, 'completed'); response.end(); }
+      return;
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/text-analysis/config') {
+      const settings = automation.getSettings();
+      return sendJson(response, 200, { ...configuredAgentMetadata(settings), limits: textAnalysisLimits(settings), knowledgeBases: knowledgeChoices(settings) });
+    }
+
+    const analysisToolReply = /^\/api\/text-analysis\/tasks\/([^/]+)\/tool-result$/.exec(url.pathname);
+    if (request.method === 'POST' && analysisToolReply) {
+      const body = await readJson(request);
+      const task = assistantTasks.get(analysisToolReply[1]);
+      const pending = task?.logRequests?.get(body.requestId);
+      if (!task || task.chatId !== body.chatId || !pending) return sendJson(response, 404, { error: '分析读取请求已结束' });
+      task.logRequests.delete(body.requestId);
+      if (typeof body.error === 'string') pending.reject(new Error(body.error.slice(0, 300)));
+      else if (JSON.stringify(body.result || {}).length > 90000) pending.reject(new Error('日志读取结果过长'));
+      else pending.resolve(body.result);
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/text-analysis/chat') {
+      const body = await readJson(request);
+      const roots = selectedKnowledge(automation.getSettings(), body.knowledgeBases);
+      const analysis = validateTextAnalysis(body, roots);
+      if (process.platform === 'win32' && automation.getSettings().agentMode !== 'api' && JSON.stringify(`${analysis.prompt}\n${' '.repeat(1000)}`).length > 27000) {
+        return sendJson(response, 400, { error: '当前本地智能体的分析内容过长，请缩小选中范围、减少上下文或清空问答后重试。' });
+      }
+      if ([...assistantTasks.values()].some(task => task.chatId === analysis.chatId)) return sendJson(response, 409, { error: '当前分析仍在执行，请先停止或等待完成' });
+      const taskId = `analysis-${analysis.chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const controller = new AbortController();
+      const task = { chatId: analysis.chatId, controller, stopped: false, logRequests: new Map() };
+      const metadata = configuredAgentMetadata(automation.getSettings());
+      assistantTasks.set(taskId, task);
+      response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', 'x-assistant-task-id': taskId });
+      response.flushHeaders?.();
+      const emit = (event, data) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+      const abort = () => { if (!response.writableEnded) controller.abort(new Error('分析连接已关闭')); };
+      request.once('aborted', abort); response.once('close', abort);
+      messageHub.setExecutionStatus(taskId, 'running');
+      emit('start', { taskId, ...metadata });
+      let tools;
+      try {
+        tools = await createAnalysisTools({ roots, document: analysis.document, signal: controller.signal, retrievalAllowed: !isGreeting(body.question),
+          saveExperience: experienceRequested(body.question) ? input => automation.saveSmartExperience(normalizeSmartExperience(input)) : null,
+          searchExperiences: query => searchItems(automation.listSmartExperiences(), query, ['title', 'problem', 'cause', 'solution', 'tags'], 5),
+          readExperience: id => automation.getSmartExperience(id),
+          onProgress: text => emit('progress', { text }), onEvidence: evidence => emit('evidence', evidence),
+          requestLog: (name, args) => new Promise((resolve, reject) => {
+            if (controller.signal.aborted) { reject(new Error('分析已停止')); return; }
+            const requestId = crypto.randomBytes(12).toString('hex');
+            const cleanup = () => { clearTimeout(timer); controller.signal.removeEventListener('abort', onAbort); task.logRequests.delete(requestId); };
+            const fail = error => { cleanup(); reject(error); };
+            const onAbort = () => fail(new Error('分析已停止'));
+            const timer = setTimeout(() => fail(new Error('浏览器日志读取超时，请保持文本工具页面打开')), 25000); timer.unref?.();
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            task.logRequests.set(requestId, { resolve: result => { cleanup(); resolve(result); }, reject: fail });
+            emit('tool-request', { requestId, name, arguments: args, document: analysis.document });
+          }),
+        });
+        const text = await executionEngine.textAnalysis(analysis.prompt, { textAnalysis: tools.config, signal: controller.signal, onOutput: text => emit('delta', { text }), onProgress: text => emit('progress', { text }) });
+        if (controller.signal.aborted) throw controller.signal.reason;
+        emit('done', { text, ...metadata });
+      } catch (error) { emit('error', { error: task.stopped ? '分析已停止' : error.message || '分析失败' }); }
+      finally { for (const pending of task.logRequests.values()) pending.reject(new Error('本次分析已结束')); tools?.close(); assistantTasks.delete(taskId); messageHub.setExecutionStatus(taskId, 'completed'); response.end(); }
+      return;
+    }
+
     if (request.method === 'POST' && url.pathname === '/api/assistant/chat') {
       const body = await readJson(request);
       const chatId = typeof body.chatId === 'string' ? body.chatId : '';
@@ -1637,9 +1820,23 @@ function createApp({
         });
         response.flushHeaders?.();
         messageHub.setExecutionStatus(taskId, 'running');
-        sendEvent('start', { taskId, agent, agentLabel, model, project, standingMemory });
+        sendEvent('start', { taskId, agent, agentLabel, model, project, standingMemory, startedAt: taskStartedAt });
+        const trace = []; let progressSequence = 0; let lastActivityAt = Date.now();
+        const executionTrace = () => ({ steps: trace, elapsedMs: Date.now() - taskStartedAt });
+        const publishProgress = (text, detail) => {
+          if (/仍在运行，已等待/.test(String(text || ''))) return;
+          lastActivityAt = Date.now();
+          const title = progressLabel(text, 240); if (!title && !detail?.step) return;
+          const step = publicStep(detail?.step) || { id: `stage-${++progressSequence}`, kind: 'stage', title, status: 'info', startedAt: Date.now() };
+          const index = trace.findIndex(item => item.id === step.id);
+          if (index >= 0) trace[index] = step;
+          else if (trace.at(-1)?.title !== step.title || trace.at(-1)?.status !== step.status) { trace.push(step); if (trace.length > 100) trace.shift(); }
+          sendEvent('progress', { text: step.title, step, elapsedMs: Date.now() - taskStartedAt });
+        };
+        const heartbeatTimer = setInterval(() => sendEvent('heartbeat', { elapsedMs: Date.now() - taskStartedAt, quietMs: Date.now() - lastActivityAt }), 10000);
+        heartbeatTimer.unref?.();
         const sentInteractions = new Set();
-        const outputFilter = createDevelopmentKnowledgeOutputFilter((value) => sendEvent('delta', { text: value }));
+        const outputFilter = createDevelopmentKnowledgeOutputFilter((value) => { lastActivityAt = Date.now(); sendEvent('delta', { text: value }); });
         const publishInteractions = () => {
           for (const interaction of automation.listAssistantInteractions({ taskId, status: 'pending' })) {
             if (sentInteractions.has(interaction.id)) continue;
@@ -1652,7 +1849,7 @@ function createApp({
         try {
           const rawResponseText = await executionEngine.assistantChat(requestText, chatId, runtimeContext, {
             onOutput: (delta) => outputFilter.write(delta),
-            onProgress: (progress) => sendEvent('progress', { text: progress }),
+            onProgress: publishProgress,
             attachments,
             skillIds,
             signal: taskController.signal,
@@ -1663,6 +1860,7 @@ function createApp({
           const responseText = proposal.text;
           const knowledgeCandidate = saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
           const generatedFiles = collectGeneratedOutputFiles(responseText, {
+            directory: configStore.directory,
             roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
             sinceMs: taskStartedAt,
             excludedPaths: attachments.map((attachment) => attachment.path),
@@ -1681,11 +1879,13 @@ function createApp({
             model,
             knowledgeCandidate, standingMemory,
             project: project ? await assistantProjectStatus(project) : null,
+            executionTrace: executionTrace(),
           });
         } catch (error) {
           outputFilter.end();
-          sendEvent('error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败') });
+          sendEvent('error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), executionTrace: executionTrace() });
         } finally {
+          clearInterval(heartbeatTimer);
           clearInterval(interactionTimer);
           automation.cancelAssistantInteractions({ taskId });
           messageHub.setExecutionStatus(taskId, 'completed');
@@ -1705,6 +1905,7 @@ function createApp({
         const responseText = proposal.text;
         const knowledgeCandidate = saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
         const generatedFiles = collectGeneratedOutputFiles(responseText, {
+          directory: configStore.directory,
           roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
           sinceMs: taskStartedAt,
           excludedPaths: attachments.map((attachment) => attachment.path),
@@ -1958,7 +2159,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'automation.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {

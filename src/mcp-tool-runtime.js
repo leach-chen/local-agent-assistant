@@ -2,6 +2,7 @@
 
 const { spawn } = require('node:child_process');
 const { listActiveMcpEntries } = require('./builtin-mcp-registry');
+const { temporaryEnvironment } = require('./app-paths');
 
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
@@ -46,7 +47,7 @@ class StdioMcpClient {
   async start() {
     if (this.signal?.aborted) throw new Error('任务已取消');
     this.child = spawn(this.server.command, this.server.args || [], {
-      env: { ...process.env, ...(this.server.env || {}) },
+      env: { ...temporaryEnvironment(this.directory), ...(this.server.env || {}) },
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -418,7 +419,7 @@ async function createMcpToolRuntime(enabledIds = [], context = {}, options = {})
   const collected = [];
   const startupErrors = [];
   for (const entry of listActiveMcpEntries(enabledIds, context)) {
-    const status = entry.getStatus ? entry.getStatus() : { ready: true };
+    const status = entry.getStatus ? entry.getStatus(context) : { ready: true };
     if (status.ready === false) {
       startupErrors.push(`${entry.name}：${status.setupMessage || '尚未就绪'}`);
       continue;
@@ -428,6 +429,7 @@ async function createMcpToolRuntime(enabledIds = [], context = {}, options = {})
       : entry.server.type === 'sse'
         ? new SseMcpClient(entry.id, entry.server, options)
         : new StdioMcpClient(entry.id, entry.server, options);
+    client.directory = context.directory;
     try {
       const tools = await client.start();
       clients.push(client);
@@ -463,7 +465,7 @@ async function createMcpToolRuntime(enabledIds = [], context = {}, options = {})
     async callTool(name, args) {
       const route = routes.get(name);
       if (!route) return { content: `未知或未启用的 MCP 工具：${name}`, isError: true };
-      options.onProgress?.(`正在调用 ${route.displayName}…`);
+      if (options.traceTools !== false) options.onProgress?.(`正在调用 ${route.displayName}…`);
       try { return await route.client.callTool(route.nativeName, args); }
       catch (error) { return { content: `MCP 工具执行失败：${error.message}`, isError: true }; }
     },

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { appPaths } = require('./app-paths');
 
 const API_ROOT = 'https://api.dingtalk.com';
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -44,7 +45,7 @@ async function readDingTalkError(response) {
 
 class DingTalkMediaStore {
   constructor(directory, { fetchImpl = globalThis.fetch, now = () => Date.now() } = {}) {
-    this.directory = path.join(directory, 'message-media');
+    this.directory = path.join(appPaths(directory).data, 'message-media');
     this.fetch = fetchImpl;
     this.now = now;
     this.accessToken = '';

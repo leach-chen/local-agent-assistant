@@ -95,8 +95,8 @@ test('central and client credential profiles read legacy settings once but save 
   client.write({ clientId: 'client-id', clientSecret: 'client-secret' });
   assert.deepEqual(central.read(), { clientId: 'central-id', clientSecret: 'central-secret' });
   assert.deepEqual(client.read(), { clientId: 'client-id', clientSecret: 'client-secret' });
-  assert.equal(fs.existsSync(path.join(directory, 'config.central.json')), true);
-  assert.equal(fs.existsSync(path.join(directory, 'config.client.json')), true);
+  assert.equal(fs.existsSync(path.join(directory, 'config', 'config.central.json')), true);
+  assert.equal(fs.existsSync(path.join(directory, 'config', 'config.client.json')), true);
 });
 
 test('HTTP app saves credentials without returning the secret and handles simulated messages', async (t) => {
