@@ -444,6 +444,9 @@ test('web assistant API reuses configured agent sessions and resets the current 
   assert.equal(createdProject.isGitRepository, true);
   const projects = await (await fetch(`${base}/api/assistant/projects`)).json();
   assert.equal(projects.projects[0].id, createdProject.id);
+  assert.equal(Object.hasOwn(projects.projects[0], 'branch'), false, 'project lists do not wait for Git branch discovery');
+  const projectStatus = await (await fetch(`${base}/api/assistant/projects/${createdProject.id}/status`)).json();
+  assert.equal(projectStatus.project.branch, 'feature/assistant-project');
   const duplicateProject = await post('/api/assistant/projects', { name: '重复项目', directory: projectDirectory });
   assert.equal(duplicateProject.status, 200);
   await fetch(`${base}/api/assistant/projects/${(await duplicateProject.json()).project.id}`, { method: 'DELETE' });
@@ -501,6 +504,12 @@ test('web assistant API reuses configured agent sessions and resets the current 
   assert.equal(generatedDownload.headers.get('content-type'), 'application/octet-stream');
   assert.equal(generatedDownload.headers.get('content-disposition').startsWith('attachment;'), true);
   assert.match(await generatedDownload.text(), /Generated/);
+  const attachGenerated = await fetch(`${base}/api/assistant/generated-files/${generatedFile.id}/attach?chatId=${encodeURIComponent(chatId)}`, { method: 'POST' });
+  assert.equal(attachGenerated.status, 200);
+  const generatedAttachment = (await attachGenerated.json()).attachment;
+  assert.equal(generatedAttachment.filename, 'generated-preview.md');
+  assert.equal((await fetch(`${base}/api/assistant/attachments/${generatedAttachment.id}`)).status, 200);
+  assert.equal((await fetch(`${base}/api/assistant/generated-files/${generatedFile.id}/attach?chatId=${encodeURIComponent(otherChatId)}`, { method: 'POST' })).status, 404);
   app.automation.saveMarkdownDocument({
     id: markdownDocumentId,
     title: 'Mermaid 流程',
@@ -513,6 +522,9 @@ test('web assistant API reuses configured agent sessions and resets the current 
   const virtualPreview = await fetch(`${base}/api/assistant/generated-files/${virtualFile.id}?chatId=${encodeURIComponent(chatId)}`);
   assert.equal(virtualPreview.headers.get('content-type'), 'text/markdown; charset=utf-8');
   assert.match(await virtualPreview.text(), /```mermaid/);
+  const attachVirtual = await fetch(`${base}/api/assistant/generated-files/${virtualFile.id}/attach?chatId=${encodeURIComponent(chatId)}`, { method: 'POST' });
+  assert.equal(attachVirtual.status, 200);
+  assert.equal((await attachVirtual.json()).attachment.filename, 'Mermaid 流程.md');
   assert.equal((await fetch(`${base}/api/assistant/generated-files/${generatedFile.id}?chatId=${encodeURIComponent(otherChatId)}`)).status, 404);
   const streamed = await fetch(`${base}/api/assistant/chat`, {
     method: 'POST',

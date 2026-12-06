@@ -15,7 +15,7 @@ const { DingTalkSessions } = require('./dingtalk-sessions');
 const { ExecutionStore } = require('./execution-store');
 const { ExecutionEngine } = require('./execution-engine');
 const { DingTalkMediaStore } = require('./dingtalk-media');
-const { AGENTS, listAgents, listAgentModels } = require('./agent-runner');
+const { AGENTS, listAgents, listAgentModels, runAgent } = require('./agent-runner');
 const {
   DEFAULT_API_BASE_URLS,
   normalizeApiBaseUrl,
@@ -76,6 +76,7 @@ const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
 const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown-ai');
 const { knowledgeChoices, selectedKnowledge, createAnalysisTools, experienceRequested, isGreeting } = require('./text-analysis-tools');
 const { publicStep, label: progressLabel } = require('./execution-progress');
+const { TEMPLATES, agentResources, resolveAssistantTarget, publicAssistantTarget } = require('./assistant-agents');
 const { ensureAppDirectories } = require('./app-paths');
 const packageInfo = require('../package.json');
 
@@ -120,6 +121,34 @@ function readJson(request) {
     });
     request.on('error', reject);
   });
+}
+
+function parseAssistantDraftOutput(value) {
+  const source = String(value || '');
+  for (let start = source.indexOf('{'); start >= 0; start = source.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < source.length; index += 1) {
+      const char = source[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === '{') depth += 1;
+      else if (char === '}' && --depth === 0) {
+        try {
+          const parsed = JSON.parse(source.slice(start, index + 1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+        } catch {}
+        break;
+      }
+    }
+  }
+  throw new Error('模型没有返回有效的配置草稿，请重试；也可以在需求描述中要求“只输出 JSON 配置”');
 }
 
 function readBuffer(request, maxBytes, tooLargeMessage = '单个附件不能超过 10 MB') {
@@ -263,7 +292,11 @@ function publicAutomationSettings(settings) {
   return { ...publicSettings, customMcps: publicCustomMcps(settings.customMcps), apiKeyConfigured };
 }
 
-function configuredAgentMetadata(settings) {
+function configuredAgentMetadata(settings, target = null) {
+  if (target) {
+    const metadata = configuredAgentMetadata(settings);
+    return { ...metadata, agentLabel: target.kind === 'orchestration' ? `${target.name} · 协作编排` : `${target.name} · ${metadata.agentLabel}`, assistantTarget: publicAssistantTarget(target) };
+  }
   if (settings.agentMode === 'api') {
     const protocolLabel = settings.apiProtocol === 'anthropic' ? 'Anthropic API' : 'OpenAI 兼容 API';
     return { agent: 'api', agentLabel: protocolLabel, model: settings.apiModel || '' };
@@ -865,6 +898,7 @@ function createApp({
         settings: publicAutomationSettings(automation.getSettings()),
         sessionSettings: automation.getSessionSettings(sessionProfile),
         builtinMcps: listBuiltinMcps(automation.getSettings().enabledMcps, { directory: configStore.directory }),
+        assistantTargets: automation.listAssistantAgents().filter(item => item.enabled).map(({ id, name, kind }) => ({ id, name, kind })),
         rules: automation.list('rules').map((rule) => ({ ...rule, action: publicAction(rule.action) })),
         workflows: automation.list('workflows').map((workflow) => ({
           ...workflow,
@@ -1291,6 +1325,7 @@ function createApp({
     }
 
     const assistantProject = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})$/);
+    const assistantProjectStatusRoute = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/status$/);
     const assistantProjectUse = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/use$/);
     const assistantProjectScan = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/scan$/);
     const memoryProjectRoute = url.pathname.match(/^\/api\/assistant\/memory-projects\/([A-Za-z0-9_-]{8,80})$/);
@@ -1392,13 +1427,131 @@ function createApp({
         : sendJson(response, 404, { error: '记忆条目不存在' });
     }
 
+    if (url.pathname === '/api/assistant-agent-groups') {
+      if (request.method === 'GET') return sendJson(response, 200, { groups: automation.listAssistantAgentGroups() });
+      if (request.method === 'POST') {
+        const body = await readJson(request);
+        const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name || name.length > 80 || name.includes('\0')) return sendJson(response, 400, { error: '分组名称必填且不能超过 80 个字符' });
+        if (id && !automation.listAssistantAgentGroups().some(group => group.id === id)) return sendJson(response, 404, { error: '要修改的分组不存在' });
+        try { return sendJson(response, 200, { group: automation.saveAssistantAgentGroup({ id, name }) }); }
+        catch (error) { return sendJson(response, 400, { error: error.message }); }
+      }
+    }
+    const assistantAgentGroup = url.pathname.match(/^\/api\/assistant-agent-groups\/([\w-]{8,80})$/);
+    if (request.method === 'DELETE' && assistantAgentGroup) {
+      try {
+        const deleted = automation.deleteAssistantAgentGroup(assistantAgentGroup[1]);
+        return deleted ? sendJson(response, 200, { ok: true }) : sendJson(response, 404, { error: '分组不存在' });
+      } catch (error) { return sendJson(response, 409, { error: error.message }); }
+    }
+    if (request.method === 'GET' && url.pathname === '/api/assistant/agents') {
+      const resources = agentResources(automation.getSettings());
+      resources.engines = listAgents().filter(agent => agent.available).map(agent => agent.id);
+      return sendJson(response, 200, { agents: automation.listAssistantAgents(), groups: automation.listAssistantAgentGroups(), resources, templates: TEMPLATES });
+    }
+    if (request.method === 'GET' && url.pathname === '/api/assistant/targets') {
+      const targets = automation.listAssistantAgents().filter(agent => agent.enabled)
+        .map(({ id, name, kind }) => ({ id, name, kind }));
+      return sendJson(response, 200, { targets });
+    }
+    if (request.method === 'GET' && url.pathname === '/api/assistant/runtime') {
+      const settings = automation.getSettings();
+      const agentConfigured = settings.agentMode === 'api'
+        ? Boolean(String(settings.apiKey || '').trim() && String(settings.apiModel || '').trim())
+        : Boolean(String(settings.agent || '').trim());
+      return sendJson(response, 200, { ...configuredAgentMetadata(settings), agentConfigured });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/assistant/agents/draft') {
+      const body = await readJson(request);
+      const kind = body.kind === 'orchestration' ? 'orchestration' : body.kind === 'instructions' ? 'instructions' : 'agent';
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt || prompt.length > 4000) return sendJson(response, 400, { error: '请描述要创建的角色或协作任务，最多 4000 字' });
+      const settings = automation.getSettings();
+      const engines = listAgents().filter(agent => agent.available).map(agent => agent.id);
+      const engine = settings.agentMode === 'api' ? 'api' : settings.agent;
+      if (engine !== 'api' && !engines.includes(engine)) return sendJson(response, 400, { error: '全局执行引擎不可用，请在智能配置中检查模型设置' });
+      if (engine !== 'api' && !['codex', 'claude', 'opencode'].includes(engine)) return sendJson(response, 400, { error: '当前全局执行引擎不支持只读起草，请在智能配置中选择 Codex、Claude Code、OpenCode 或模型 API' });
+      const draftRunner = agentRunner || runAgent;
+      const availableAgents = automation.listAssistantAgents().filter(agent => agent.kind === 'agent' && agent.enabled)
+        .map(agent => ({ id: agent.id, name: agent.name, description: agent.description }));
+      const schema = kind === 'instructions'
+        ? '{"instructions":"可直接用于智能体的行为要求"}'
+        : kind === 'agent'
+          ? '{"name":"名称","description":"简要简介","instructions":"行为要求"}'
+          : '{"name":"名称","description":"简要简介","mode":"sequential 或 autonomous","steps":[{"agentId":"现有智能体 ID","prompt":"该步骤任务"}],"members":["现有智能体 ID"],"instructions":"协作目标与要求","maxTurns":8}';
+      const systemPrompt = `你是智能体配置起草助手。根据用户描述生成可编辑草稿，只输出一个 JSON 对象，不要 Markdown。输出格式：${schema}。不要虚构智能体 ID；可选角色仅限：${JSON.stringify(availableAgents)}。固定顺序编排返回 steps 并省略 members；自主协作返回 members 并省略 steps。内容简洁、可执行，名称不超过 80 字，简介不超过 1000 字，行为要求不超过 12000 字。`;
+      try {
+        const runnerPrompt = `${systemPrompt}\n\n用户需求：\n${prompt}\n\n再次提醒：只输出符合指定格式的 JSON 对象，不要问候、解释或使用 Markdown 代码围栏。`;
+        const result = await draftRunner({
+          providerMode: engine === 'api' ? 'api' : 'local', agent: engine === 'api' ? settings.agent : engine,
+          protocol: settings.apiProtocol, apiProtocol: settings.apiProtocol, apiBaseUrl: settings.apiBaseUrl,
+          apiKey: settings.apiKey, model: engine === 'api' ? settings.apiModel : settings.model,
+          prompt: runnerPrompt, systemPrompt, cwd: configStore.directory, sessionId: '', enabledMcps: [], mcpContext: {},
+          attachments: [], autoApprovePermissions: false, readOnly: true, timeoutMs: 90_000,
+        });
+        const parsed = parseAssistantDraftOutput(result?.output);
+        const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+        if (kind === 'instructions') {
+          const instructions = text(parsed.instructions, 12000);
+          if (!instructions) throw new Error('AI 没有生成行为要求，请换一种描述重试');
+          return sendJson(response, 200, { draft: { instructions } });
+        }
+        const draft = { name: text(parsed.name, 80), description: text(parsed.description, 1000) };
+        if (!draft.name || !draft.description) throw new Error('AI 返回的名称或简介为空，请重试');
+        if (kind === 'agent') {
+          draft.instructions = text(parsed.instructions, 12000);
+          if (!draft.instructions) throw new Error('AI 没有生成行为要求，请重试');
+        } else {
+          const validIds = new Set(availableAgents.map(agent => agent.id));
+          draft.mode = parsed.mode === 'autonomous' ? 'autonomous' : 'sequential';
+          draft.instructions = text(parsed.instructions, 4000);
+          draft.maxTurns = Number.isInteger(parsed.maxTurns) ? Math.max(1, Math.min(20, parsed.maxTurns)) : 8;
+          if (draft.mode === 'autonomous') {
+            draft.members = [...new Set((Array.isArray(parsed.members) ? parsed.members : []).filter(id => validIds.has(id)))].slice(0, 10);
+            if (draft.members.length < 2) throw new Error('AI 未能从现有已启用智能体中安排至少两个参与角色，请先检查角色配置或调整描述');
+          } else {
+            draft.steps = (Array.isArray(parsed.steps) ? parsed.steps : []).slice(0, 10)
+              .filter(step => validIds.has(step?.agentId) && text(step.prompt, 4000))
+              .map(step => ({ agentId: step.agentId, prompt: text(step.prompt, 4000) }));
+            if (!draft.steps.length) throw new Error('AI 未能从现有已启用智能体中生成步骤，请先检查角色配置或调整描述');
+          }
+        }
+        return sendJson(response, 200, { draft });
+      } catch (error) {
+        return sendJson(response, 400, { error: `AI 起草失败：${error.message}` });
+      }
+    }
+    const assistantAgent = url.pathname.match(/^\/api\/assistant\/agents\/([\w-]{8,80})$/);
+    if (request.method === 'POST' && url.pathname === '/api/assistant/agents') {
+      try { return sendJson(response, 200, { agent: automation.saveAssistantAgent(await readJson(request)) }); }
+      catch (error) { return sendJson(response, 400, { error: error.message }); }
+    }
+    if (request.method === 'PATCH' && assistantAgent) {
+      const current = automation.getAssistantAgent(assistantAgent[1]);
+      if (!current) return sendJson(response, 404, { error: '智能体或编排不存在' });
+      try { return sendJson(response, 200, { agent: automation.saveAssistantAgent({ ...current, ...await readJson(request), id: current.id }) }); }
+      catch (error) { return sendJson(response, 400, { error: error.message }); }
+    }
+    if (request.method === 'DELETE' && assistantAgent) {
+      try { return sendJson(response, 200, { ok: automation.deleteAssistantAgent(assistantAgent[1]) }); }
+      catch (error) { return sendJson(response, 409, { error: error.message }); }
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/assistant/knowledge-bases') {
       return sendJson(response, 200, { knowledgeBases: knowledgeChoices(automation.getSettings()) });
     }
 
     if (request.method === 'GET' && url.pathname === '/api/assistant/projects') {
-      const projects = await Promise.all(automation.listAssistantProjects().map(assistantProjectStatus));
-      return sendJson(response, 200, { projects });
+      return sendJson(response, 200, { projects: automation.listAssistantProjects() });
+    }
+
+    if (request.method === 'GET' && assistantProjectStatusRoute) {
+      const project = automation.getAssistantProject(assistantProjectStatusRoute[1]);
+      return project
+        ? sendJson(response, 200, { project: await assistantProjectStatus(project) })
+        : sendJson(response, 404, { error: '项目不存在' });
     }
 
     if (request.method === 'POST' && url.pathname === '/api/assistant/projects') {
@@ -1472,6 +1625,19 @@ function createApp({
 
     const assistantAttachment = url.pathname.match(/^\/api\/assistant\/attachments\/([0-9a-f-]{36})$/i);
     const assistantGeneratedFile = url.pathname.match(/^\/api\/assistant\/generated-files\/([0-9a-f-]{36})$/i);
+    const assistantGeneratedFileAttach = request.method === 'POST' && url.pathname.match(/^\/api\/assistant\/generated-files\/([0-9a-f-]{36})\/attach$/i);
+    if (assistantGeneratedFileAttach) {
+      const chatId = url.searchParams.get('chatId') || '';
+      try {
+        const generatedFile = assistantGeneratedFiles.read(assistantGeneratedFileAttach[1], chatId);
+        if (!generatedFile) return sendJson(response, 404, { error: '生成文件不存在、已过期或不属于当前对话' });
+        if (generatedFile.size > MAX_ATTACHMENT_BYTES) return sendJson(response, 400, { error: '生成文件超过单个附件 10 MB 的限制' });
+        const bytes = generatedFile.sourceType === 'markdown-document'
+          ? Buffer.from(generatedFile.content, 'utf8') : fs.readFileSync(generatedFile.path);
+        const attachment = assistantAttachments.save({ chatId, filename: generatedFile.filename, mimeType: generatedFile.mimeType, bytes });
+        return sendJson(response, 200, { attachment });
+      } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
     if (request.method === 'GET' && assistantGeneratedFile) {
       const chatId = url.searchParams.get('chatId') || '';
       let generatedFile;
@@ -1750,7 +1916,7 @@ function createApp({
             ...repository,
             path: normalizeAssistantProjectDirectory(repository.path),
           }));
-          project = await assistantProjectStatus({ ...configuredProject, directory, repositories });
+          project = { ...await assistantProjectStatus({ ...configuredProject, directory, repositories }) };
           const scan = await scanAssistantProject(project);
           const knowledge = automation.listAssistantDevelopmentKnowledge({ projectId: configuredProject.memoryProjectId || '' });
           memoryContext = prepareDevelopmentContext(scan, knowledge, { query: text });
@@ -1761,19 +1927,24 @@ function createApp({
         }
       }
       const requestText = text || '请查看并分析本次附加的文件。';
-      const settings = automation.getSettings();
+      let executionTarget;
+      try { executionTarget = resolveAssistantTarget(automation, body.assistantTarget === undefined ? '' : body.assistantTarget, automation.getSettings(), project); }
+      catch (error) { return sendJson(response, 400, { error: error.message }); }
+      const settings = executionTarget?.steps[0].settings || automation.getSettings();
+      const targetMetadata = configuredAgentMetadata(settings, executionTarget);
+      const readOnlyTarget = executionTarget?.steps.some(step => step.settings.assistantReadOnly);
       const configuredSkillIds = new Set((settings.customSkills || []).map((skill) => skill.id));
       if (skillIds.some((id) => !configuredSkillIds.has(id))) {
         return sendJson(response, 400, { error: '所选 Skill 不存在，请刷新配置后重试' });
       }
-      const parsedMemory = attachments.length ? null : extractExplicitDevelopmentMemory(text, project);
+      const parsedMemory = attachments.length || readOnlyTarget ? null : extractExplicitDevelopmentMemory(text, project);
       if (parsedMemory) {
         const knowledge = saveDevelopmentMemoryCandidate(automation, parsedMemory, project, { confirmedByUser: parsedMemory.scope === 'global' || Boolean(project?.memoryProjectId) });
         const scopeName = knowledge.scope === 'global' ? '所有项目' : knowledge.scope === 'repository' ? '当前仓库' : `记忆项目“${project?.memoryProjectName || '当前关联项目'}”`;
         const result = {
           text: knowledge.status === 'active' ? `已记住，已保存到本网站的知识记忆并生效（${scopeName}）：\n\n${knowledge.content}`
             : `当前代码项目尚未关联记忆项目，请在下方选择此条记忆的归属后确认：\n\n${knowledge.content}`,
-          ...configuredAgentMetadata(settings), knowledgeCandidate: knowledge, generatedFiles: [], project,
+          ...targetMetadata, knowledgeCandidate: knowledge, generatedFiles: [], project,
         };
         if (String(request.headers.accept || '').includes('text/event-stream')) {
           response.writeHead(200, {
@@ -1792,6 +1963,7 @@ function createApp({
         mode: mode === 'central' ? 'central' : mode === 'worker' ? (connectionMode === 'direct' ? 'direct' : 'worker') : 'direct',
         robotName: mode === 'central' ? settings.centralRobotName : '',
         project,
+        executionTarget,
         developmentContext: project ? '' : memoryContext.text,
       };
       const taskId = `assistant-${chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -1804,7 +1976,7 @@ function createApp({
       };
       request.once('aborted', abortTask);
       response.once('close', abortTask);
-      const { agent, agentLabel, model } = configuredAgentMetadata(settings);
+      const { agent, agentLabel, model } = targetMetadata;
       const streaming = String(request.headers.accept || '').includes('text/event-stream');
       const sendEvent = (event, data) => {
         if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -1820,7 +1992,7 @@ function createApp({
         });
         response.flushHeaders?.();
         messageHub.setExecutionStatus(taskId, 'running');
-        sendEvent('start', { taskId, agent, agentLabel, model, project, standingMemory, startedAt: taskStartedAt });
+        sendEvent('start', { taskId, ...targetMetadata, project, standingMemory, startedAt: taskStartedAt });
         const trace = []; let progressSequence = 0; let lastActivityAt = Date.now();
         const executionTrace = () => ({ steps: trace, elapsedMs: Date.now() - taskStartedAt });
         const publishProgress = (text, detail) => {
@@ -1858,7 +2030,7 @@ function createApp({
           outputFilter.end();
           const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
           const responseText = proposal.text;
-          const knowledgeCandidate = saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
+          const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
           const generatedFiles = collectGeneratedOutputFiles(responseText, {
             directory: configStore.directory,
             roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
@@ -1872,11 +2044,9 @@ function createApp({
             try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
           }
           sendEvent('done', {
+            ...targetMetadata,
             text: responseText,
             generatedFiles,
-            agent,
-            agentLabel,
-            model,
             knowledgeCandidate, standingMemory,
             project: project ? await assistantProjectStatus(project) : null,
             executionTrace: executionTrace(),
@@ -1903,7 +2073,7 @@ function createApp({
         });
         const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
         const responseText = proposal.text;
-        const knowledgeCandidate = saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
+        const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
         const generatedFiles = collectGeneratedOutputFiles(responseText, {
           directory: configStore.directory,
           roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
@@ -1917,11 +2087,9 @@ function createApp({
           try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
         }
         return sendJson(response, 200, {
+          ...targetMetadata,
           text: responseText,
           generatedFiles,
-          agent,
-          agentLabel,
-          model,
           knowledgeCandidate, standingMemory,
           project: project ? await assistantProjectStatus(project) : null,
         });
@@ -2032,6 +2200,11 @@ function createApp({
           steps.push({ type: 'local', capability: step.capability });
         } else if (step?.type === 'agent' && typeof step.prompt === 'string' && step.prompt.trim() && step.prompt.length <= 2000) {
           steps.push({ type: 'agent', prompt: step.prompt.trim() });
+        } else if (step?.type === 'assistant') {
+          const target = automation.getAssistantAgent(step.assistantTarget);
+          if (!target || target.kind !== 'orchestration' || !target.enabled) return sendJson(response, 400, { error: '请选择已启用的协作编排' });
+          if (step.prompt !== undefined && (typeof step.prompt !== 'string' || step.prompt.length > 2000)) return sendJson(response, 400, { error: '编排任务说明最多 2000 字' });
+          steps.push({ type: 'assistant', assistantTarget: target.id, prompt: step.prompt || '' });
         } else if (step?.type === 'http') {
           const previous = typeof body.id === 'string' ? automation.get('workflows', body.id)?.steps?.[steps.length] : null;
           try { steps.push(normalizeHttpAction(restoreHttpSecrets(step, previous))); }
@@ -2159,7 +2332,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {

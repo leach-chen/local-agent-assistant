@@ -56,6 +56,7 @@ test('agent picker lists detected tools, preserves draft settings on rescan and 
   await page.route('**/api/automation/agents', route => route.fulfill({ json: { agents, detectedAt: new Date().toISOString() } }));
   await page.goto(base + '/#agent-settings'); const select = page.locator('#agent-select');
   await page.waitForFunction(() => document.querySelector('#agent-select').value === 'codex');
+  await page.waitForFunction(() => document.querySelector('.app-shell').classList.contains('agent-configured'));
   assert.equal(await select.locator('option').count(), 1);
   await page.locator('#agent-model-select').selectOption('__custom__'); await page.locator('#agent-model-custom').fill('draft-model');
   agents = agents.map(agent => agent.id === 'claude' ? { ...agent, available: true, commandPath: '/test/claude' } : agent);

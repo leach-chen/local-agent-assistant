@@ -725,6 +725,7 @@ test('TDDC execution keeps provider and MCP settings while isolating persistent 
     // Provider and model settings must remain available to the isolated runtime.
     "provider": { "private": { "options": { "baseURL": "https://model.example.test" } } },
     "model": "private/default",
+    "permission": { "bash": "allow", "edit": "ask" },
     "mcp": { "global": { "type": "local", "command": ["slow-mcp"] } },
     "plugin": ["slow-plugin"],
   }\n`);
@@ -749,6 +750,19 @@ test('TDDC execution keeps provider and MCP settings while isolating persistent 
   assert.equal(filtered.model, 'private/default');
   assert.equal(Object.hasOwn(filtered, 'mcp'), false);
   assert.equal(Object.hasOwn(filtered, 'plugin'), false);
+  const readOnlyEnv = createOpenCodeEnvironment(runtimeRoot, {
+    PATH: '/usr/bin', OPENCODE_CONFIG_DIR: configDirectory,
+    OPENCODE_CONFIG_CONTENT: '{"mcp":{"search":{"enabled":true}},"permission":{"bash":"allow"}}',
+  }, { readOnly: true });
+  const readOnlyConfig = JSON.parse(fs.readFileSync(readOnlyEnv.OPENCODE_CONFIG, 'utf8'));
+  assert.equal(readOnlyConfig.permission['*'], 'deny');
+  assert.equal(readOnlyConfig.permission.bash, 'deny');
+  assert.equal(readOnlyConfig.permission.edit, 'deny');
+  assert.equal(readOnlyConfig.model, 'private/default');
+  assert.equal(Object.hasOwn(readOnlyConfig, 'mcp'), false);
+  const safeContent = JSON.parse(readOnlyEnv.OPENCODE_CONFIG_CONTENT);
+  assert.equal(safeContent.permission['*'], 'deny');
+  assert.equal(Object.hasOwn(safeContent, 'mcp'), false);
 });
 
 test('Codex execution uses an isolated writable home while preserving login and model config', (t) => {

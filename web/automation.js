@@ -4,7 +4,7 @@ const autoById = (id) => document.getElementById(id);
 const agentLabels = new Map();
 const CUSTOM_MODEL = '__custom__';
 let modelOptionsRequestId = 0;
-let automationData = { mode: 'worker', settings: {}, rules: [], workflows: [], agents: [] };
+let automationData = { mode: 'worker', settings: {}, rules: [], workflows: [], agents: [], assistantTargets: [] };
 let sessionTargets = { groups: [], users: [] };
 let agentConfigDirty = false;
 let agentConfigSaving = false;
@@ -258,6 +258,10 @@ function renderWorkflows() {
     steps.textContent = workflow.steps.map((step, index) => {
       if (step.type === 'local') return `${index + 1}. ${step.capability === 'system.time' ? '本机时间' : '已移除：Git 状态'}`;
       if (step.type === 'http') return `${index + 1}. HTTP：${step.method} ${step.url}`;
+      if (step.type === 'assistant') {
+        const target = automationData.assistantTargets?.find((item) => item.id === step.assistantTarget);
+        return `${index + 1}. 协作编排：${target?.name || '已删除的编排'}${step.prompt ? ` · ${step.prompt}` : ''}`;
+      }
       return `${index + 1}. 智能体：${step.prompt}`;
     }).join('\n');
     const state = document.createElement('span');
@@ -411,6 +415,9 @@ function collectKnowledgeBases() {
 
 function renderSettings() {
   const settings = automationData.settings;
+  document.querySelector('.app-shell')?.classList.toggle('agent-configured', settings.agentMode === 'api'
+    ? Boolean(settings.apiKeyConfigured && settings.apiModel)
+    : Boolean(settings.agent));
   const sessionSettings = automationData.sessionSettings || { expirationMode: 'never', customExpirationDays: 30, groupSessionMode: 'shared' };
   const centralMode = automationData.mode === 'central';
   autoById('automation-page-description').textContent = centralMode
@@ -1077,7 +1084,7 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.time', prom
   const type = document.createElement('select');
   type.className = 'workflow-step-type';
   type.setAttribute('aria-label', '步骤类型');
-  for (const [value, label] of [['agent', '智能体'], ['http', '调用HTTP接口'], ['local', '内置本地能力']]) {
+  for (const [value, label] of [['agent', '单步智能体'], ['assistant', '已保存的协作编排'], ['http', '调用HTTP接口'], ['local', '内置本地能力']]) {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = label;
@@ -1109,16 +1116,24 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.time', prom
   prompt.placeholder = '描述智能体要完成的任务';
   prompt.setAttribute('aria-label', '智能体任务');
   prompt.value = step.prompt || '';
+  const target = document.createElement('select');
+  target.className = 'workflow-step-assistant-target'; target.setAttribute('aria-label', '选择已保存的协作编排');
+  target.append(new Option(automationData.assistantTargets?.length ? '选择协作编排' : '请先在智能体管理中创建编排', ''));
+  for (const item of automationData.assistantTargets || []) if (item.kind === 'orchestration') target.append(new Option(item.name, item.id));
+  target.value = step.assistantTarget || '';
   const httpFields = createHttpFields(step.type === 'http' ? step : {});
   httpFields.classList.add('workflow-http-fields');
   const update = () => {
     capability.hidden = type.value !== 'local';
-    prompt.hidden = type.value !== 'agent';
+    prompt.hidden = !['agent', 'assistant'].includes(type.value);
+    prompt.placeholder = type.value === 'assistant' ? '说明这次调用协作编排要完成的任务' : '描述智能体要完成的任务';
+    prompt.setAttribute('aria-label', type.value === 'assistant' ? '协作编排任务说明' : '智能体任务');
+    target.hidden = type.value !== 'assistant'; target.required = type.value === 'assistant';
     httpFields.hidden = type.value !== 'http';
     httpFields.querySelector('.http-url').required = type.value === 'http';
   };
   type.addEventListener('change', update);
-  fields.append(capability, prompt, httpFields);
+  fields.append(capability, prompt, target, httpFields);
   row.append(type, remove, fields);
   update();
   autoById('workflow-steps').append(row);
@@ -1138,6 +1153,7 @@ function workflowPayload(extra = {}) {
   const steps = [...document.querySelectorAll('.workflow-step')].map((row) => {
     const type = row.querySelector('.workflow-step-type').value;
     if (type === 'local') return { type, capability: row.querySelector('.workflow-step-capability').value };
+    if (type === 'assistant') return { type, assistantTarget: row.querySelector('.workflow-step-assistant-target').value, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
     if (type === 'http') return { type, ...readHttpFields(row.querySelector('.workflow-http-fields')) };
     return { type, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
   });
@@ -1394,4 +1410,10 @@ document.addEventListener('click', async (event) => {
 window.refreshAutomation = loadAutomation;
 autoById('rule-workflow').replaceChildren();
 addWorkflowStep();
-void loadAutomation();
+function isAgentConfigurationRoute() {
+  return ['', '#', '#console', '#agent-settings', '#robot-settings'].includes(window.location.hash);
+}
+if (isAgentConfigurationRoute()) void loadAutomation();
+window.addEventListener('hashchange', () => {
+  if (isAgentConfigurationRoute()) void loadAutomation();
+});

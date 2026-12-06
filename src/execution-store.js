@@ -4,6 +4,7 @@ const { appPaths } = require('./app-paths');
 const fs = require('node:fs');
 const path = require('node:path');
 const { knowledgeChoices } = require('./text-analysis-tools');
+const { normalizeAssistantAgent } = require('./assistant-agents');
 const { randomUUID } = require('node:crypto');
 const Database = require('better-sqlite3');
 
@@ -714,6 +715,31 @@ class ExecutionStore {
         this.db.pragma('user_version = 31');
       })();
     }
+    if (this.db.pragma('user_version', { simple: true }) < 32) {
+      this.db.transaction(() => {
+        this.db.exec(`CREATE TABLE IF NOT EXISTS assistant_agents (
+          id TEXT PRIMARY KEY, config_json TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )`);
+        if (!this.db.pragma('table_info(assistant_projects)').some(column => column.name === 'assistant_target')) {
+          this.db.exec("ALTER TABLE assistant_projects ADD COLUMN assistant_target TEXT NOT NULL DEFAULT ''");
+        }
+        this.db.pragma('user_version = 32');
+      })();
+    }
+    if (this.db.pragma('user_version', { simple: true }) < 33) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS assistant_agent_groups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+          PRAGMA user_version = 33;
+        `);
+      })();
+    }
   }
 
   getSettings() {
@@ -1112,11 +1138,73 @@ class ExecutionStore {
     return this.db.prepare('DELETE FROM qr_codes WHERE id = ?').run(id).changes > 0;
   }
 
+  listAssistantAgents() {
+    return this.db.prepare('SELECT * FROM assistant_agents ORDER BY updated_at DESC, id').all().map(row => ({
+      ...JSON.parse(row.config_json), id: row.id, revision: row.revision, createdAt: row.created_at, updatedAt: row.updated_at,
+    }));
+  }
+
+  getAssistantAgent(id) {
+    if (typeof id !== 'string') return null;
+    return this.listAssistantAgents().find(item => item.id === id) || null;
+  }
+
+  saveAssistantAgent(input) {
+    return this.db.transaction(() => {
+      const current = input.id ? this.getAssistantAgent(input.id) : null;
+      if (input.id && !current) throw new Error('智能体或编排不存在');
+      const config = normalizeAssistantAgent(input, this);
+      if (current && current.kind !== config.kind) throw new Error('已创建的配置不能更改类型');
+      const id = current?.id || randomUUID();
+      const now = new Date().toISOString();
+      this.db.prepare(`INSERT INTO assistant_agents (id, config_json, revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+        config_json = excluded.config_json, revision = excluded.revision, updated_at = excluded.updated_at`)
+        .run(id, JSON.stringify(config), (current?.revision || 0) + 1, current?.createdAt || now, now);
+      return this.getAssistantAgent(id);
+    })();
+  }
+
+  listAssistantAgentGroups() {
+    const counts = new Map();
+    for (const agent of this.listAssistantAgents()) {
+      if (agent.groupId) counts.set(agent.groupId, (counts.get(agent.groupId) || 0) + 1);
+    }
+    return this.db.prepare('SELECT id, name, created_at AS createdAt, updated_at AS updatedAt FROM assistant_agent_groups ORDER BY name COLLATE NOCASE')
+      .all().map(group => ({ ...group, itemCount: counts.get(group.id) || 0 }));
+  }
+
+  saveAssistantAgentGroup({ id = randomUUID(), name }) {
+    const current = this.db.prepare('SELECT created_at FROM assistant_agent_groups WHERE id = ?').get(id);
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO assistant_agent_groups (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at
+    `).run(id, name, current?.created_at || now, now);
+    return this.listAssistantAgentGroups().find(group => group.id === id);
+  }
+
+  deleteAssistantAgentGroup(id) {
+    return this.db.transaction(() => {
+      const group = this.db.prepare('SELECT id FROM assistant_agent_groups WHERE id = ?').get(id);
+      if (!group) return false;
+      if (this.listAssistantAgents().some(agent => agent.groupId === id)) throw new Error('请先将该分组中的配置移到其他分组，再删除分组');
+      return this.db.prepare('DELETE FROM assistant_agent_groups WHERE id = ?').run(id).changes > 0;
+    })();
+  }
+
+  deleteAssistantAgent(id) {
+    if (this.listAssistantAgents().some(item => item.kind === 'orchestration'
+      && (item.mode === 'autonomous' ? item.members.includes(id) : item.steps.some(step => step.agentId === id)))) throw new Error('此智能体仍被协作编排引用，请先调整编排或停用智能体');
+    if (this.list('workflows').some(workflow => workflow.steps.some(step => step.assistantTarget === id))) throw new Error('此编排仍被本地工作流引用，请先调整工作流');
+    return this.db.prepare('DELETE FROM assistant_agents WHERE id = ?').run(id).changes > 0;
+  }
+
   listAssistantProjects() {
     return this.db.prepare(`
       SELECT id, name, directory, memory_project_id AS memoryProjectId,
         (SELECT name FROM assistant_memory_projects WHERE id = assistant_projects.memory_project_id) AS memoryProjectName,
-        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, created_at AS createdAt, updated_at AS updatedAt,
+        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, '' AS assistantTarget, created_at AS createdAt, updated_at AS updatedAt,
         last_used_at AS lastUsedAt
       FROM assistant_projects ORDER BY last_used_at DESC, updated_at DESC
     `).all().map((project) => ({ ...project, repositories: JSON.parse(project.repositoriesJson || '[]'), knowledgeBaseIds: JSON.parse(project.knowledgeBaseIdsJson || 'null') }));
@@ -1126,7 +1214,7 @@ class ExecutionStore {
     const project = this.db.prepare(`
       SELECT id, name, directory, memory_project_id AS memoryProjectId,
         (SELECT name FROM assistant_memory_projects WHERE id = assistant_projects.memory_project_id) AS memoryProjectName,
-        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, created_at AS createdAt, updated_at AS updatedAt,
+        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, '' AS assistantTarget, created_at AS createdAt, updated_at AS updatedAt,
         last_used_at AS lastUsedAt
       FROM assistant_projects WHERE id = ?
     `).get(id);
@@ -1149,12 +1237,12 @@ class ExecutionStore {
     memoryProjectId ??= current?.memoryProjectId || '';
     if (memoryProjectId && !this.getAssistantMemoryProject(memoryProjectId)) throw new Error('所选记忆项目不存在');
     this.db.prepare(`
-      INSERT INTO assistant_projects (id, name, directory, repositories_json, memory_project_id, knowledge_base_ids_json, created_at, updated_at, last_used_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO assistant_projects (id, name, directory, repositories_json, memory_project_id, knowledge_base_ids_json, assistant_target, created_at, updated_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name, directory = excluded.directory, repositories_json = excluded.repositories_json,
-        memory_project_id = excluded.memory_project_id, knowledge_base_ids_json = excluded.knowledge_base_ids_json, updated_at = excluded.updated_at
-    `).run(id, name, directory, JSON.stringify(repositories), memoryProjectId, knowledgeBaseIdsJson, current?.createdAt || now, now, current?.lastUsedAt || now);
+        memory_project_id = excluded.memory_project_id, knowledge_base_ids_json = excluded.knowledge_base_ids_json, assistant_target = excluded.assistant_target, updated_at = excluded.updated_at
+    `).run(id, name, directory, JSON.stringify(repositories), memoryProjectId, knowledgeBaseIdsJson, '', current?.createdAt || now, now, current?.lastUsedAt || now);
     return this.getAssistantProject(id);
   }
 
@@ -1411,9 +1499,9 @@ class ExecutionStore {
     `).run(profile, profile);
   }
 
-  deleteScopedAgentSession(profile, conversationKey) {
-    return this.db.prepare('DELETE FROM scoped_agent_sessions WHERE profile = ? AND conversation_key = ?')
-      .run(profile, conversationKey).changes;
+  deleteScopedAgentSession(profile, conversationKey, conversation = '') {
+    return this.db.prepare('DELETE FROM scoped_agent_sessions WHERE profile = ? AND (conversation_key = ? OR (? != \'\' AND conversation_id = ?))')
+      .run(profile, conversationKey, conversation, conversation).changes;
   }
 
   listScopedAgentSessions(profile, maxAgeMs = 0) {

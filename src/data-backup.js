@@ -150,11 +150,22 @@ function parseDataBackup(buffer, store) {
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
   const compatibleSchema = backup.database?.schemaVersion === currentSchemaVersion
-    || (currentSchemaVersion === 31 && backup.database?.schemaVersion === 30);
+    || (currentSchemaVersion === 31 && backup.database?.schemaVersion === 30)
+    || (currentSchemaVersion === 32 && [30, 31].includes(backup.database?.schemaVersion))
+    || (currentSchemaVersion === 33 && [30, 31, 32].includes(backup.database?.schemaVersion));
   if (!backup.database || !compatibleSchema || !Array.isArray(backup.database.tables)) {
     throw new Error(`备份数据库版本不兼容，当前需要版本 ${currentSchemaVersion}`);
   }
   const currentTables = new Set(databaseTables(store));
+  if (currentSchemaVersion >= 32 && backup.database.schemaVersion < 32) {
+    if (!backup.database.tables.some(table => table.name === 'assistant_agents')) backup.database.tables.push({ name: 'assistant_agents', rows: [] });
+    const projects = backup.database.tables.find(table => table.name === 'assistant_projects');
+    if (projects) for (const row of projects.rows) if (!Object.hasOwn(row, 'assistant_target')) row.assistant_target = '';
+  }
+  if (currentSchemaVersion >= 33 && backup.database.schemaVersion < 33
+    && !backup.database.tables.some(table => table.name === 'assistant_agent_groups')) {
+    backup.database.tables.push({ name: 'assistant_agent_groups', rows: [] });
+  }
   const currentColumns = new Map([...currentTables].map((table) => [
     table,
     new Set(store.db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all().map((column) => column.name)),

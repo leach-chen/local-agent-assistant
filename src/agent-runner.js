@@ -127,9 +127,13 @@ function readFilteredOpenCodeConfig(userConfigFile) {
   return filtered;
 }
 
-function writeFilteredOpenCodeConfig(userConfigFile, isolatedConfigDirectory) {
-  if (!userConfigFile) return '';
-  const serialized = `${JSON.stringify(readFilteredOpenCodeConfig(userConfigFile), null, 2)}\n`;
+function writeFilteredOpenCodeConfig(userConfigFile, isolatedConfigDirectory, { readOnly = false } = {}) {
+  const config = userConfigFile ? readFilteredOpenCodeConfig(userConfigFile) : {};
+  if (readOnly) {
+    const permissions = config.permission && typeof config.permission === 'object' && !Array.isArray(config.permission) ? config.permission : {};
+    config.permission = { ...Object.fromEntries(Object.keys(permissions).map((key) => [key, 'deny'])), '*': 'deny' };
+  }
+  const serialized = `${JSON.stringify(config, null, 2)}\n`;
   const fingerprint = createHash('sha256').update(serialized).digest('hex').slice(0, 16);
   const target = path.join(isolatedConfigDirectory, `opencode.filtered.${fingerprint}.json`);
   try {
@@ -152,7 +156,7 @@ function copyOpenCodeAuxiliaryConfigs(sourceDirectory, targetDirectory) {
   }
 }
 
-function createOpenCodeEnvironment(isolatedRoot, sourceEnv = process.env) {
+function createOpenCodeEnvironment(isolatedRoot, sourceEnv = process.env, options = {}) {
   const userConfigDirectory = sourceEnv.OPENCODE_CONFIG_DIR
     || path.join(sourceEnv.XDG_CONFIG_HOME || path.join(sourceEnv.HOME || os.homedir(), '.config'), 'opencode');
   const userConfigFile = sourceEnv.OPENCODE_CONFIG
@@ -165,10 +169,23 @@ function createOpenCodeEnvironment(isolatedRoot, sourceEnv = process.env) {
   fs.mkdirSync(isolatedConfigDirectory, { recursive: true, mode: 0o700 });
   fs.mkdirSync(isolatedStandardConfigDirectory, { recursive: true, mode: 0o700 });
   copyOpenCodeAuxiliaryConfigs(userConfigDirectory, isolatedStandardConfigDirectory);
-  const filteredConfigFile = writeFilteredOpenCodeConfig(userConfigFile, isolatedConfigDirectory);
+  const filteredConfigFile = writeFilteredOpenCodeConfig(userConfigFile, isolatedConfigDirectory, options);
+  let readOnlyConfigContent = sourceEnv.OPENCODE_CONFIG_CONTENT;
+  if (options.readOnly && readOnlyConfigContent) {
+    const parsed = JSON.parse(readOnlyConfigContent);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('OpenCode 环境配置必须是 JSON 对象');
+    delete parsed.mcp;
+    delete parsed.plugin;
+    if (parsed.permission && typeof parsed.permission === 'object' && !Array.isArray(parsed.permission)) {
+      parsed.permission = Object.fromEntries(Object.keys(parsed.permission).map((key) => [key, 'deny']));
+    } else parsed.permission = {};
+    parsed.permission['*'] = 'deny';
+    readOnlyConfigContent = JSON.stringify(parsed);
+  }
   return {
     ...sourceEnv,
     ...(filteredConfigFile ? { OPENCODE_CONFIG: filteredConfigFile } : {}),
+    ...(options.readOnly && readOnlyConfigContent ? { OPENCODE_CONFIG_CONTENT: readOnlyConfigContent } : {}),
     OPENCODE_CONFIG_DIR: isolatedConfigDirectory,
     XDG_CONFIG_HOME: isolatedXdgConfigHome,
     XDG_DATA_HOME: path.join(isolatedRoot, 'data'),
@@ -281,7 +298,8 @@ async function listAgentModels(agent, directory) {
 
 function buildArgs(agent, model, prompt, sessionId = '', resumeSession = Boolean(sessionId), extraArgs = [], options = {}) {
   if (agent === 'claude') {
-    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', prompt, '--output-format', 'stream-json', '--verbose', ...(options.autoApprovePermissions ? ['--permission-mode', 'auto'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
+    if (options.readOnly) extraArgs = [...extraArgs, '--tools', 'Read', 'Glob', 'Grep'];
+    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', prompt, '--output-format', 'stream-json', '--verbose', ...(options.readOnly ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'auto'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
   }
   if (agent === 'opencode') {
     const args = ['run', ...(sessionId ? ['--session', sessionId] : []), '--format', 'json'];
@@ -299,6 +317,7 @@ function buildArgs(agent, model, prompt, sessionId = '', resumeSession = Boolean
     ];
   }
   if (agent === 'codex') {
+    if (options.readOnly) extraArgs = [...extraArgs, '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"'];
     const args = sessionId
       ? ['exec', 'resume', '--skip-git-repo-check', sessionId, '--json']
       : ['exec', '--skip-git-repo-check', '--json'];
@@ -499,7 +518,7 @@ async function shutdownAgentProcesses() {
 function runAgent({
   providerMode = 'local', apiProtocol, apiBaseUrl, apiKey, agent, model = '', prompt, systemPrompt = '',
   cwd, sessionId = '', enabledMcps = [], mcpContext = {}, progressContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
-  autoApprovePermissions = false,
+  autoApprovePermissions = false, readOnly = false,
   timeoutMs = 2 * 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
 }) {
   if (providerMode === 'api') {
@@ -523,6 +542,7 @@ function runAgent({
     });
   }
   const config = AGENTS[agent];
+  if (readOnly && !['codex', 'claude', 'opencode'].includes(agent)) throw new Error('当前执行引擎不支持只读角色');
   if (!config) throw new Error('请选择受支持的智能体：Claude Code、OpenCode 或 Codex');
   const command = locateCommand(config.command);
   if (!command) throw new Error(`${config.label} 未安装，或不在当前服务进程的 PATH 中`);
@@ -533,7 +553,7 @@ function runAgent({
   if (agent === 'opencode' || agent === 'tddc') {
     const openCodeRuntimeRoot = path.join(runtime, agent);
     fs.mkdirSync(openCodeRuntimeRoot, { recursive: true, mode: 0o700 });
-    childEnv = { ...createOpenCodeEnvironment(openCodeRuntimeRoot, childEnv), XDG_CACHE_HOME: path.join(paths.cache, agent) };
+    childEnv = { ...createOpenCodeEnvironment(openCodeRuntimeRoot, childEnv, { readOnly }), XDG_CACHE_HOME: path.join(paths.cache, agent) };
   } else if (agent === 'codex') {
     const codexRuntimeHome = path.join(runtime, 'codex');
     childEnv = createCodexEnvironment(codexRuntimeHome, childEnv);
@@ -545,7 +565,8 @@ function runAgent({
     const initialSessionId = agent === 'claude' && !sessionId ? randomUUID() : sessionId;
     const invocation = resolveCliInvocation(command, buildArgs(agent, model, prompt, initialSessionId, Boolean(sessionId), mcp.args, {
       cwd: agent === 'tddc' ? cwd : '',
-      autoApprovePermissions: ['tddc', 'claude', 'codex'].includes(agent) && autoApprovePermissions,
+      readOnly,
+      autoApprovePermissions: !readOnly && ['tddc', 'claude', 'codex'].includes(agent) && autoApprovePermissions,
     }));
     const child = spawn(invocation.command, invocation.args, {
       cwd,

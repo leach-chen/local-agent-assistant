@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f7f8">
-    <title>本地工作助手</title>
+    <title>本地智能助手</title>
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/vendor/xterm.css">
@@ -35,6 +35,7 @@
     <script src="/navigation.js" defer></script>
     <script src="/smart-library.js" defer></script>
     <script src="/development-knowledge.js" defer></script>
+    <script src="/assistant-agents-ui.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -59,10 +60,10 @@
         <span class="sidebar-progress-edge progress-bottom" aria-hidden="true"></span>
         <span class="sidebar-progress-edge progress-left" aria-hidden="true"></span>
         <div class="sidebar-header">
-          <a class="brand" href="/" aria-label="本地工作助手首页">
-            <span class="brand-mark" aria-hidden="true">助</span>
+          <a class="brand" href="/" aria-label="本地智能助手首页">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v2.2"/><circle cx="12" cy="2.5" r="1" fill="currentColor" stroke="none"/><rect x="4.5" y="6" width="15" height="12" rx="4"/><circle class="brand-eye" cx="8.5" cy="11" r=".9" fill="currentColor" stroke="currentColor" stroke-width=".35"/><circle class="brand-eye" cx="15.5" cy="11" r=".9" fill="currentColor" stroke="currentColor" stroke-width=".35"/><path d="M9 15h6M2.5 10v4M21.5 10v4M8 18v2m8-2v2"/></svg></span>
             <span class="brand-copy">
-              <strong>本地工作助手</strong>
+              <strong>本地智能助手</strong>
               <span class="brand-status-line">
                 <span class="brand-connection"><span class="brand-connection-dot" id="brand-connection-dot"></span><small id="brand-connection-label">机器人未连接</small></span>
                 <small id="brand-status-label" hidden></small>
@@ -81,6 +82,7 @@
               <div class="nav-subgroup">
                 <a class="nav-item nav-subitem" href="#assistant" title="在线助手"><span class="nav-sub-icon">✳</span>在线助手</a>
                 <div class="nav-submenu nav-nested-submenu">
+                  <a class="nav-item nav-subitem nav-nested-subitem" href="#assistant-agents" title="智能体管理"><span class="nav-sub-icon">◇</span>智能体管理</a>
                   <a class="nav-item nav-subitem nav-nested-subitem" href="#development-knowledge" title="知识记忆"><span class="nav-sub-icon">⌕</span>知识记忆</a>
                 </div>
               </div>
@@ -141,7 +143,7 @@
         <div class="page-wrap">
           <section class="page-heading" id="overview">
             <div>
-              <p class="eyebrow">本地工作助手</p>
+              <p class="eyebrow">本地智能助手</p>
               <h1>配置中心</h1>
               <p class="subheading">分别管理机器人连接与智能体能力，两类配置互不混淆。</p>
             </div>
@@ -314,7 +316,7 @@
 
           <section class="content-section config-panel config-panel-agent agent-config-section" id="agent-config">
             <div class="section-heading">
-              <div><span class="config-kicker">本机任务处理</span><h2>智能体设置</h2><p>先完成模型接入，再按需配置知识库、工具与对话行为。</p></div>
+              <div><span class="config-kicker">本机任务处理</span><h2>智能体设置</h2><p>先完成模型接入，再按需配置本地知识库、工具与对话行为。</p></div>
             </div>
             <form id="agent-config-form" class="agent-config-form">
               <div class="agent-settings-tabs" role="tablist" aria-label="智能体设置分类">
@@ -357,8 +359,8 @@
               </section>
               <section class="agent-settings-panel" id="agent-settings-panel-knowledge" role="tabpanel" aria-labelledby="agent-settings-tab-knowledge" data-agent-config-panel="knowledge" hidden>
               <section class="agent-config-block agent-knowledge-section" aria-labelledby="knowledge-base-title">
-                <div class="agent-config-group-heading"><div><h3 id="knowledge-base-title">本地知识库</h3><p>添加目录并说明用途，智能体会按问题检索相关文件。</p></div><button class="secondary-button knowledge-base-add" id="add-knowledge-base" type="button">＋ 添加知识库</button></div>
-                <p class="knowledge-base-empty">还没有添加知识库。添加本机目录后，智能体可按需查阅其中的项目资料。</p>
+                <div class="agent-config-group-heading"><div><h3 id="knowledge-base-title">本地知识库</h3><p>添加目录并说明用途，智能体会按问题检索相关文件。</p></div><button class="secondary-button knowledge-base-add" id="add-knowledge-base" type="button">＋ 添加本地知识库</button></div>
+                <p class="knowledge-base-empty">还没有添加本地知识库。添加本机目录后，智能体可按需查阅其中的项目资料。</p>
                 <div class="knowledge-base-list" id="knowledge-base-list"></div>
                 <small class="knowledge-base-note">最多添加 20 个目录。智能体会使用自身文件工具检索选中的相关目录，不会预先摘录文件内容；目录访问能力受所选 CLI 的权限设置限制。</small>
               </section>
@@ -462,7 +464,7 @@
             </div>
           </section>
 
-          <footer class="page-footer">本地工作助手</footer>
+          <footer class="page-footer">本地智能助手</footer>
         </div>
         </div>
         <section class="automation-page" id="automation-page" aria-label="本地控制">
@@ -537,7 +539,7 @@
               <form class="assistant-composer" id="assistant-form">
                 <div class="assistant-project-context">
                   <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">不在项目中工作</option></select></label>
-                  <button class="assistant-project-open" id="assistant-project-open" type="button" aria-label="打开项目目录" hidden>打开目录 ↗</button>
+                  <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
                   <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
                 </div>
                 <label class="visually-hidden" for="assistant-input">发送给在线助手的消息</label>
@@ -560,6 +562,69 @@
               </form>
             </div>
           </div>
+        </section>
+        <section class="assistant-agents-page" id="assistant-agents-page" aria-label="智能体管理">
+          <header class="knowledge-page-header assistant-agents-header"><div class="knowledge-title-wrap"><span class="page-eyebrow">AGENT WORKSPACE</span><h1>智能体管理</h1><p>工作角色与协作流程</p></div><div class="assistant-agents-header-actions"><span class="assistant-agents-count" id="assistant-agents-count"></span></div></header>
+          <div class="assistant-agents-workspace" id="assistant-agent-index">
+            <aside class="assistant-agent-sidebar" aria-label="配置列表">
+              <div class="assistant-agent-type-switch" role="group" aria-label="配置类型"><button type="button" data-assistant-agent-kind="agent" aria-pressed="true"><span>智能体</span><small id="assistant-agent-count">0</small></button><button type="button" data-assistant-agent-kind="orchestration" aria-pressed="false"><span>协作编排</span><small id="assistant-orchestration-count">0</small></button></div>
+              <div class="assistant-agent-group-controls"><label><span class="visually-hidden">按分组筛选</span><select id="assistant-agent-group-filter" aria-label="按分组筛选"><option value="">全部分组</option></select></label><button class="markdown-manage-categories" id="assistant-agent-group-manage" type="button" title="管理分组"><span aria-hidden="true">⚙</span><span>分组</span></button></div>
+              <label class="assistant-agent-search"><span class="visually-hidden">搜索名称或职责</span><input id="assistant-agent-search" type="search" placeholder="搜索名称或职责" aria-label="搜索智能体或编排"></label>
+              <button class="assistant-agent-add" id="assistant-agent-add" type="button"><span aria-hidden="true">＋</span><span>新建智能体</span></button>
+              <div class="assistant-agent-list" id="assistant-agent-list"></div>
+            </aside>
+            <section class="assistant-agent-detail" id="assistant-agent-detail" aria-live="polite">
+              <div class="assistant-agent-templates" id="assistant-agent-templates" aria-label="从模板创建"></div>
+            </section>
+            <p class="form-message assistant-agent-notice" id="assistant-agent-notice" role="status"></p>
+          </div>
+          <dialog class="assistant-agent-dialog" id="assistant-agent-dialog" aria-labelledby="assistant-agent-dialog-title">
+          <form class="assistant-agent-editor" id="assistant-agent-form">
+            <div class="assistant-agent-editor-heading"><div><h2 id="assistant-agent-dialog-title">新建智能体</h2><p id="assistant-agent-dialog-description">配置角色职责、工具、知识范围和执行方式。</p></div><button class="dialog-close" id="assistant-agent-dialog-close" type="button" aria-label="关闭">×</button></div>
+            <input id="assistant-agent-id" type="hidden">
+            <input id="assistant-agent-kind" type="hidden" value="agent">
+            <div class="assistant-agent-ai-draft-row"><div><span>AI 起草</span><small>描述目标，AI 会生成可编辑的配置草稿。</small></div><button class="secondary-button" id="assistant-agent-ai-draft" type="button">✦ 描述需求并生成</button></div>
+            <div class="assistant-agent-editor-fields">
+              <label class="field"><span>名称</span><input id="assistant-agent-name" maxlength="80" required></label>
+              <label class="field assistant-agent-description-field"><span>简介</span><input id="assistant-agent-description" maxlength="1000" required placeholder="用于在列表和详情中识别角色，不影响执行行为。"></label>
+              <label class="field assistant-agent-group-field"><span>所属分组</span><select id="assistant-agent-group"><option value="">未分组</option></select></label>
+              <div class="assistant-agent-config-fields" id="assistant-agent-config-fields">
+                <label class="field"><span>执行引擎</span><select id="assistant-role-engine"><option value="inherit">跟随智能配置</option></select></label>
+                <div class="field assistant-agent-model-field" id="assistant-agent-model-field" hidden><label for="assistant-role-model-select">模型标识</label><select id="assistant-role-model-select"></select><small id="assistant-role-model-status" aria-live="polite"></small></div>
+                <label class="field assistant-agent-model-custom-field" id="assistant-agent-model-custom-field" hidden><span>自定义模型标识</span><input id="assistant-role-model-custom" maxlength="200" autocomplete="off" placeholder="输入当前智能体支持的模型 ID"></label>
+                <label class="field"><span>权限模式</span><select id="assistant-role-access"><option value="standard">正常开发</option><option value="read-only">只读审查</option></select></label>
+                <div class="field assistant-agent-instructions-field"><label class="assistant-agent-ai-field-label" for="assistant-role-instructions"><span>行为要求</span><button class="text-button" id="assistant-agent-ai-instructions" type="button">✦ AI 生成</button></label><textarea id="assistant-role-instructions" rows="6" maxlength="12000" required placeholder="说明执行任务时要遵循的流程、规则、边界和交付要求。"></textarea></div>
+                <div class="field"><span id="assistant-agent-tools-label">可用工具</span><div class="assistant-agent-option-list" id="assistant-agent-tools" role="group" aria-labelledby="assistant-agent-tools-label"></div></div>
+                <div class="field"><span id="assistant-agent-skills-label">启用 Skill</span><div class="assistant-agent-option-list" id="assistant-agent-skills" role="group" aria-labelledby="assistant-agent-skills-label"></div></div>
+              </div>
+              <div class="assistant-agent-orchestration-fields" id="assistant-orchestration-fields" hidden>
+                <label class="field"><span>协作方式</span><select id="assistant-orchestration-mode"><option value="sequential">固定顺序</option><option value="autonomous">自主协作</option></select></label>
+                <div id="assistant-orchestration-sequential-fields">
+                  <div class="assistant-agent-steps-heading"><span>执行顺序</span><button class="secondary-button" id="assistant-orchestration-add-step" type="button">添加步骤</button></div>
+                  <div class="assistant-agent-steps" id="assistant-orchestration-steps"></div>
+                </div>
+                <div class="assistant-agent-autonomous-fields" id="assistant-agent-autonomous-fields" hidden>
+                  <label class="field"><span>协作目标与要求</span><textarea id="assistant-team-instructions" rows="4" maxlength="4000" placeholder="说明协作目标、交付标准或需要遵守的流程"></textarea></label>
+                  <label class="field"><span>最多调用成员次数</span><input id="assistant-team-max-turns" type="number" min="1" max="20" value="8"></label>
+                  <small class="assistant-team-engine-note" id="assistant-team-engine-note"></small>
+                  <div class="field"><span id="assistant-team-members-label">参与角色（至少 2 个）</span><div class="assistant-agent-option-list" id="assistant-team-members" role="group" aria-labelledby="assistant-team-members-label"></div></div>
+                </div>
+              </div>
+            </div>
+            <p class="assistant-agent-dialog-message" id="assistant-agent-dialog-message" role="status"></p>
+            <div class="assistant-agent-editor-actions"><button class="secondary-button" id="assistant-agent-cancel" type="button">取消</button><button class="primary-button" id="assistant-agent-save" type="submit">保存</button></div>
+          </form>
+          </dialog>
+          <dialog closedby="closerequest" class="markdown-category-dialog assistant-agent-group-dialog" id="assistant-agent-group-dialog" aria-labelledby="assistant-agent-group-dialog-title">
+            <form id="assistant-agent-group-form">
+              <div class="markdown-category-dialog-heading"><div><span>AGENT GROUPS</span><h2 id="assistant-agent-group-dialog-title">管理智能体分组</h2><p>将智能体和协作编排归类管理；删除分组前需先移出其中的配置。</p></div><button class="dialog-close" type="button" id="assistant-agent-group-close" aria-label="关闭">×</button></div>
+              <input id="assistant-agent-group-id" type="hidden">
+              <div class="markdown-category-create"><label><span>分组名称</span><input id="assistant-agent-group-name" maxlength="80" required placeholder="例如：研发、测试、运维"></label><button class="primary-button" id="assistant-agent-group-submit" type="submit">新增分组</button><button class="secondary-button" id="assistant-agent-group-cancel-edit" type="button" hidden>取消修改</button></div>
+              <div class="markdown-category-list-heading"><strong>已有分组</strong><span>配置数量</span></div>
+              <div class="markdown-category-list" id="assistant-agent-group-list"></div>
+              <span class="markdown-category-message" id="assistant-agent-group-message" role="status" aria-live="polite"></span>
+            </form>
+          </dialog>
         </section>
         <section class="development-knowledge-page" id="development-knowledge-page" aria-label="知识记忆">
           <header class="knowledge-page-header development-knowledge-header">
@@ -970,8 +1035,8 @@
         <label class="field"><span>项目名称</span><input id="assistant-project-name" maxlength="80" required placeholder="例如：本地助手"></label>
         <div class="field"><span id="assistant-project-folders-label">代码仓库目录</span><div class="assistant-project-folders" role="group" aria-labelledby="assistant-project-folders-label"><ul class="assistant-project-folder-list" id="assistant-project-folder-list" aria-label="已添加的代码仓库目录"></ul><button class="assistant-project-folder-add" id="assistant-project-pick-directory" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11V7a2 2 0 0 0-2-2h-6l-2-2H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h8M2 9h18M18 15v6m-3-3h6"/></svg><span>添加目录</span></button></div></div>
         <label class="field"><span>关联知识记忆</span><select id="assistant-project-memory"><option value="">仅使用全局记忆</option></select></label>
-        <div class="field"><span id="assistant-project-knowledge-label">开发知识库</span><select id="assistant-project-knowledge-mode" aria-labelledby="assistant-project-knowledge-label"><option value="all">使用智能配置中的全部知识库</option><option value="selected">选择项目需要的知识库</option><option value="none">不关联知识库</option></select><div class="assistant-project-knowledge-options" id="assistant-project-knowledge-options" role="group" aria-labelledby="assistant-project-knowledge-label" hidden></div><small id="assistant-project-knowledge-hint">来源于智能配置，开发时根据问题按需只读查阅。</small></div>
-        <p class="assistant-project-dialog-hint">建议把明确的规则放进知识记忆，把详细文档和示例放进知识库。</p>
+        <div class="field"><span id="assistant-project-knowledge-label">本地知识库</span><select id="assistant-project-knowledge-mode" aria-labelledby="assistant-project-knowledge-label"><option value="none">不关联本地知识库</option><option value="all">使用智能配置中的全部本地知识库</option><option value="selected">选择项目需要的本地知识库</option></select><div class="assistant-project-knowledge-options" id="assistant-project-knowledge-options" role="group" aria-labelledby="assistant-project-knowledge-label" hidden></div><small id="assistant-project-knowledge-hint">来源于智能配置，开发时根据问题按需只读查阅。</small></div>
+        <p class="assistant-project-dialog-hint">建议把明确的规则放进知识记忆，把详细文档和示例放进本地知识库。</p>
         <p class="assistant-project-dialog-hint">可关联“知识记忆”中创建的记忆项目。关联后，全局记忆仍然生效，并与所选项目记忆一起按当前问题筛选使用。多个项目可以共用；后续项目记忆会沉淀到关联的记忆项目中。</p>
         <p class="assistant-project-dialog-hint">同一代码目录可以创建多个项目，并关联同一份知识记忆。保存时会检查目录是否可访问。</p>
         <div class="dialog-actions"><span class="form-message" id="assistant-project-message" role="status"></span><button class="secondary-button" id="assistant-project-cancel" type="button">取消</button><button class="primary-button" type="submit">保存项目</button></div>

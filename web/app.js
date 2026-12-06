@@ -81,6 +81,7 @@ function normalizeAssistantChat(value) {
     id: value.id,
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim().slice(0, 60) : '新对话',
     projectId: typeof value.projectId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value.projectId) ? value.projectId : '',
+    assistantTarget: typeof value.assistantTarget === 'string' ? value.assistantTarget : 'project',
     messages: normalizeAssistantMessages(value.messages),
     draft: typeof value.draft === 'string' ? value.draft.slice(0, 8000) : '',
     skillIds: normalizeAssistantSkillIds(value.skillIds),
@@ -128,9 +129,11 @@ let assistantAvailableSkills = [];
 let assistantExtensionsLoaded = false;
 let assistantProjects = [];
 let assistantProjectsLoaded = false;
+const assistantProjectStatusRequests = new Set();
 let assistantConversationMenuChatId = '';
 let assistantProjectMenuId = '';
 let assistantProjectRepositoryPaths = [];
+let assistantEditingProject = null;
 let assistantProjectDirectoryPicking = false;
 let assistantRenamingChatId = '';
 let assistantConversationPanelCollapsed = false;
@@ -497,15 +500,36 @@ function renderAssistantProjectContext() {
   select.disabled = chat.messages.length > 0 || assistantRequestStates.has(chat.id);
   select.title = select.disabled ? '发送第一条消息后，当前会话的项目不可更改' : '选择当前会话所属项目';
   const project = assistantProjectById(chat.projectId);
-  const openDirectory = byId('assistant-project-open');
-  openDirectory.hidden = !project;
-  openDirectory.title = project ? `在文件管理器中打开：${project.directory}` : '';
+  const targetSelect = byId('assistant-target-select');
+  if (targetSelect) {
+    const selectedTarget = chat.assistantTarget === 'project' ? 'project' : chat.assistantTarget;
+    if ([...targetSelect.options].some(option => option.value === selectedTarget)) targetSelect.value = selectedTarget;
+    else { chat.assistantTarget = 'project'; targetSelect.value = 'project'; }
+    targetSelect.disabled = assistantRequestStates.has(chat.id);
+    targetSelect.title = '选择智能体或协作编排';
+  }
   const branch = byId('assistant-project-branch');
   branch.hidden = !project;
   branch.querySelector('span:last-child').textContent = project
-    ? (project.branch || (project.isGitRepository ? '正在读取分支' : '非 Git 仓库'))
+    ? (project.branch || (project.isGitRepository === false ? '非 Git 仓库' : '正在读取分支'))
     : '';
   branch.title = project?.branch || '';
+}
+window.addEventListener('assistant-targets-updated', () => renderAssistantProjectContext());
+
+async function refreshAssistantProjectStatus(projectId) {
+  if (!projectId || assistantProjectStatusRequests.has(projectId)) return;
+  const current = assistantProjectById(projectId);
+  if (!current || current.isGitRepository !== undefined) return;
+  assistantProjectStatusRequests.add(projectId);
+  try {
+    const data = await request(`/api/assistant/projects/${encodeURIComponent(projectId)}/status`);
+    const index = assistantProjects.findIndex((project) => project.id === projectId);
+    if (index < 0) return;
+    assistantProjects[index] = { ...assistantProjects[index], ...data.project };
+    if (activeAssistantChat().projectId === projectId) renderAssistantProjectContext();
+  } catch {}
+  finally { assistantProjectStatusRequests.delete(projectId); }
 }
 
 async function refreshAssistantProjects({ assignRecentToEmptyChat = true } = {}) {
@@ -523,9 +547,11 @@ async function refreshAssistantProjects({ assignRecentToEmptyChat = true } = {})
   }
   renderAssistantProjectContext();
   renderAssistantConversations();
+  void refreshAssistantProjectStatus(activeAssistantChat().projectId);
 }
 
 async function openAssistantProjectDialog(project = null) {
+  assistantEditingProject = project;
   byId('assistant-project-dialog-title').textContent = project ? '编辑项目' : '创建项目';
   byId('assistant-project-id').value = project?.id || '';
   byId('assistant-project-name').value = project?.name || '';
@@ -539,11 +565,11 @@ async function openAssistantProjectDialog(project = null) {
   dialog.dataset.memoryLoad = loadId;
   const memorySelect = byId('assistant-project-memory');
   const knowledgeMode = byId('assistant-project-knowledge-mode');
-  knowledgeMode.value = project?.knowledgeBaseIds == null ? 'all' : project.knowledgeBaseIds.length ? 'selected' : 'none';
+  knowledgeMode.value = project ? project.knowledgeBaseIds == null ? 'all' : project.knowledgeBaseIds.length ? 'selected' : 'none' : 'none';
   knowledgeMode.disabled = true;
   byId('assistant-project-knowledge-options').replaceChildren();
   byId('assistant-project-knowledge-options').hidden = knowledgeMode.value !== 'selected';
-  byId('assistant-project-knowledge-hint').textContent = '正在读取智能配置中的知识库…';
+  byId('assistant-project-knowledge-hint').textContent = '正在读取智能配置中的本地知识库…';
   const submit = byId('assistant-project-form').querySelector('button[type="submit"]');
   memorySelect.replaceChildren(new Option('正在读取记忆项目…', ''));
   memorySelect.disabled = true; submit.disabled = true;
@@ -568,11 +594,11 @@ async function openAssistantProjectDialog(project = null) {
       text.append(title, description); label.append(checkbox, text); options.append(label);
     }
     if (!knowledge.knowledgeBases.length) {
-      const empty = document.createElement('small'); empty.style.padding = '10px'; empty.textContent = '暂无知识库，请先在智能配置中添加并保存。'; options.append(empty);
+      const empty = document.createElement('small'); empty.style.padding = '10px'; empty.textContent = '暂无本地知识库，请先在智能配置中添加并保存。'; options.append(empty);
     }
     const selectedIds = new Set(knowledge.knowledgeBases.map(root => root.id));
     byId('assistant-project-knowledge-hint').textContent = project?.knowledgeBaseIds?.some(id => !selectedIds.has(id))
-      ? '部分知识库已从智能配置中移除，保存后将取消这些关联。'
+      ? '部分本地知识库已从智能配置中移除，保存后将取消这些关联。'
       : '来源于智能配置，开发时根据问题按需只读查阅。';
     knowledgeMode.disabled = false;
     memorySelect.disabled = false; submit.disabled = false;
@@ -601,6 +627,12 @@ function renderAssistantProjectFolders() {
     if (index === 0) {
       const badge = document.createElement('span'); badge.className = 'assistant-project-folder-default'; badge.textContent = '默认'; row.append(badge);
     }
+    const open = document.createElement('button');
+    open.type = 'button'; open.className = 'assistant-project-folder-open';
+    open.title = `打开目录：${directory}`; open.setAttribute('aria-label', `打开目录 ${name}`);
+    open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v2M3 9h12M15 14h6m-3-3 3 3-3 3"/><path d="M3 9v10a2 2 0 0 0 2 2h7"/></svg>';
+    open.addEventListener('click', () => void openAssistantProjectDirectory(assistantEditingProject, directory, byId('assistant-project-message')));
+    row.append(open);
     const remove = document.createElement('button');
     remove.type = 'button'; remove.className = 'assistant-project-folder-remove'; remove.textContent = '×';
     remove.title = '从项目移除此目录'; remove.setAttribute('aria-label', `移除目录 ${name}`);
@@ -669,18 +701,16 @@ async function deleteAssistantProject(project) {
   }
 }
 
-async function openAssistantProjectDirectory(project, directory = project?.directory) {
-  if (!project || !directory) return;
-  assistantProjectMenuId = '';
-  renderAssistantConversations();
-  const status = byId('assistant-status');
-  status.textContent = '正在打开项目目录…';
+async function openAssistantProjectDirectory(project, directory = project?.directory, status = byId('assistant-status')) {
+  if (!directory) return;
+  if (project) { assistantProjectMenuId = ''; renderAssistantConversations(); }
+  status.textContent = '正在打开目录…';
   try {
     await request('/api/local-file-locations/open-directory', {
       method: 'POST', body: JSON.stringify({ rootPath: directory, kind: 'directory' }),
     });
-    status.textContent = '已在文件管理器中打开项目目录。';
-  } catch (error) { status.textContent = `打开项目目录失败：${error.message}`; }
+    status.textContent = '已在文件管理器中打开目录。';
+  } catch (error) { status.textContent = `打开目录失败：${error.message}`; }
 }
 
 function renderAssistantSkillOptions() {
@@ -950,6 +980,8 @@ function renderAssistantConversations() {
     group.className = 'assistant-project-group';
     const header = document.createElement('div');
     header.className = 'assistant-project-group-header';
+    const activeChat = assistantState.chats.find(chat => chat.id === assistantState.activeChatId);
+    if (activeChat && (groupData.id ? activeChat.projectId === groupData.id : !activeChat.projectId || !knownIds.has(activeChat.projectId))) header.classList.add('active');
     header.tabIndex = 0;
     header.setAttribute('aria-label', `${groupData.name}，展开或收起项目会话`);
     const collapseId = groupData.id || UNASSIGNED_ASSISTANT_PROJECT_ID;
@@ -1002,26 +1034,27 @@ function renderAssistantConversations() {
         const menu = document.createElement('div');
         menu.className = 'assistant-conversation-menu';
         menu.setAttribute('role', 'menu');
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.innerHTML = '<span aria-hidden="true">✎</span><span>编辑项目</span>';
+        edit.addEventListener('click', () => { assistantProjectMenuId = ''; openAssistantProjectDialog(groupData.project); });
+        menu.append(edit);
         const repositories = groupData.project.repositories?.length ? groupData.project.repositories : [{ path: groupData.project.directory }];
         for (const repository of repositories) {
           const openDirectory = document.createElement('button');
           openDirectory.type = 'button';
           openDirectory.title = repository.path;
           openDirectory.innerHTML = '<span aria-hidden="true">▱</span><span></span>';
-          openDirectory.querySelector('span:last-child').textContent = repositories.length === 1 ? '打开项目目录' : `打开目录：${repository.name || repository.path}`;
+          openDirectory.querySelector('span:last-child').textContent = repositories.length === 1 ? '打开目录' : `打开目录：${repository.name || repository.path}`;
           openDirectory.addEventListener('click', () => void openAssistantProjectDirectory(groupData.project, repository.path));
           menu.append(openDirectory);
         }
-        const edit = document.createElement('button');
-        edit.type = 'button';
-        edit.innerHTML = '<span aria-hidden="true">✎</span><span>编辑项目</span>';
-        edit.addEventListener('click', () => { assistantProjectMenuId = ''; openAssistantProjectDialog(groupData.project); });
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.className = 'danger';
         remove.innerHTML = '<span aria-hidden="true">⌫</span><span>删除项目</span>';
         remove.addEventListener('click', () => void deleteAssistantProject(groupData.project));
-        menu.append(edit, remove);
+        menu.append(remove);
         header.append(menu);
         positionAssistantMenu(menu, more);
       }
@@ -1743,6 +1776,12 @@ function createAssistantGeneratedFiles(files, chatId) {
     download.download = file.filename;
     download.textContent = '下载';
     actions.append(download);
+    const attach = document.createElement('button');
+    attach.className = 'assistant-generated-file-attach';
+    attach.type = 'button';
+    attach.textContent = '加入聊天框';
+    attach.addEventListener('click', () => void attachGeneratedFileToChat(file, chatId, attach));
+    actions.append(attach);
     item.append(mark, detail, actions);
     const pathDetails = document.createElement('details');
     pathDetails.className = 'assistant-generated-file-path';
@@ -1772,6 +1811,37 @@ function createAssistantGeneratedFiles(files, chatId) {
     container.append(item);
   }
   return container;
+}
+
+async function attachGeneratedFileToChat(file, chatId, button) {
+  if (activeAssistantChat().id !== chatId) {
+    byId('assistant-status').textContent = '请先切换到生成此文件的对话。';
+    return;
+  }
+  if (assistantRequestStates.has(chatId) || assistantUploadsInFlight) {
+    byId('assistant-status').textContent = '请等待当前请求或附件上传完成。';
+    return;
+  }
+  if (assistantPendingAttachments.length >= 5) {
+    byId('assistant-status').textContent = '每条消息最多添加 5 个附件。';
+    return;
+  }
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = '正在添加…';
+  try {
+    const attachUrl = `/api/assistant/generated-files/${encodeURIComponent(file.id)}/attach?chatId=${encodeURIComponent(chatId)}`;
+    const result = await request(attachUrl, { method: 'POST' });
+    assistantPendingAttachments.push(result.attachment);
+    renderPendingAssistantAttachments();
+    byId('assistant-status').textContent = `已将 ${file.filename} 添加到聊天框。`;
+    byId('assistant-input').focus();
+  } catch (error) {
+    byId('assistant-status').textContent = `添加附件失败：${error.message}`;
+  } finally {
+    button.textContent = label;
+    button.disabled = false;
+  }
 }
 
 function updateAssistantAttachmentControls() {
@@ -2299,11 +2369,11 @@ function recordAssistantProgress(state, text, step) {
   }
 }
 
-async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds = [], projectId = '') {
+async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds = [], projectId = '', assistantTarget = 'project') {
   const response = await fetch('/api/assistant/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId }),
+    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
   });
   if (!response.ok) {
     const data = await response.json();
@@ -2400,11 +2470,10 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
 
 async function refreshAssistantAgentLabel() {
   try {
-    const data = await request('/api/automation');
-    const agent = data.agents.find((item) => item.id === data.settings.agent);
-    assistantAgentLabel = data.settings.agentMode === 'api'
-      ? `${data.settings.apiProtocol === 'anthropic' ? 'Anthropic API' : 'OpenAI 兼容 API'} · ${data.settings.apiModel}`
-      : `${agent?.label || data.settings.agent}${data.settings.model ? ` · ${data.settings.model}` : ' · CLI 默认模型'}`;
+    const data = await request('/api/assistant/runtime');
+    document.querySelector('.app-shell').classList.toggle('agent-configured', data.agentConfigured === true);
+    assistantAgentLabel = data.model ? `${data.agentLabel} · ${data.model}`
+      : data.agent === 'api' ? data.agentLabel : `${data.agentLabel} · CLI 默认模型`;
     byId('assistant-agent-label').textContent = assistantAgentLabel;
   } catch (error) {
     byId('assistant-agent-label').textContent = `读取配置失败：${error.message}`;
@@ -2425,6 +2494,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   const chat = activeAssistantChat();
   const attachments = assistantPendingAttachments.map((attachment) => ({ ...attachment }));
   const skillIds = [...chat.skillIds];
+  chat.assistantTarget = byId('assistant-target-select').value || 'project';
   chat.messages.push({ role: 'user', text, attachments, createdAt: new Date().toISOString() });
   chat.messages = chat.messages.slice(-200);
   if (chat.title === '新对话') chat.title = deriveAssistantChatTitle(text, attachments);
@@ -2451,7 +2521,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   status.textContent = assistantRequestStates.get(chat.id).status;
   renderAssistantMessages();
   try {
-    const result = await streamAssistantMessage(chat.id, text, attachments.map((attachment) => attachment.id), skillIds, chat.projectId);
+    const result = await streamAssistantMessage(chat.id, text, attachments.map((attachment) => attachment.id), skillIds, chat.projectId, chat.assistantTarget);
     chat.messages.push({
       role: 'assistant',
       text: result.text,
@@ -2614,7 +2684,23 @@ byId('assistant-project-pick-directory').addEventListener('click', () => void pi
 byId('assistant-project-knowledge-mode').addEventListener('change', event => {
   byId('assistant-project-knowledge-options').hidden = event.currentTarget.value !== 'selected';
 });
-byId('assistant-project-open').addEventListener('click', () => void openAssistantProjectDirectory(assistantProjectById(activeAssistantChat().projectId)));
+byId('assistant-target-select').addEventListener('change', async event => {
+  const chat = activeAssistantChat();
+  const nextTarget = event.currentTarget.value || 'project';
+  const previousTarget = chat.assistantTarget || 'project';
+  if (assistantRequestStates.has(chat.id)) { renderAssistantProjectContext(); return; }
+  if (nextTarget === previousTarget) return;
+  if (chat.messages.length) {
+    const nextLabel = event.currentTarget.selectedOptions[0]?.textContent?.trim() || '通用助手';
+    const confirmed = await window.siteDialog.confirm(
+      `切换到“${nextLabel}”后，当前会话里的历史消息会保留，但新角色不会继承之前角色的内部执行会话，回复也会与之前的角色混排。切回原角色时会继续它自己的执行会话。`,
+      { title: '切换智能体', confirmLabel: '切换' },
+    );
+    if (!confirmed) { renderAssistantProjectContext(); return; }
+  }
+  chat.assistantTarget = nextTarget;
+  chat.updatedAt = new Date().toISOString(); persistAssistantState(); renderAssistantProjectContext();
+});
 byId('assistant-project-select').addEventListener('change', async (event) => {
   const chat = activeAssistantChat();
   if (chat.messages.length || assistantRequestStates.has(chat.id)) {
@@ -2627,6 +2713,7 @@ byId('assistant-project-select').addEventListener('change', async (event) => {
   renderAssistantConversations();
   renderAssistantProjectContext();
   if (!chat.projectId) return;
+  void refreshAssistantProjectStatus(chat.projectId);
   try {
     await request(`/api/assistant/projects/${encodeURIComponent(chat.projectId)}/use`, { method: 'POST' });
     await refreshAssistantProjects({ assignRecentToEmptyChat: false });
@@ -3216,6 +3303,7 @@ function updateMainTab() {
   const experiences = window.location.hash === '#experiences';
   const network = window.location.hash === '#network';
   const developmentKnowledge = window.location.hash === '#development-knowledge';
+  const assistantAgents = window.location.hash === '#assistant-agents';
   const mainContent = document.querySelector('.main-content');
   mainContent.classList.toggle('terminal-mode', terminal);
   mainContent.classList.toggle('json-mode', json);
@@ -3231,12 +3319,14 @@ function updateMainTab() {
   mainContent.classList.toggle('experiences-mode', experiences);
   mainContent.classList.toggle('network-mode', network);
   mainContent.classList.toggle('development-knowledge-mode', developmentKnowledge);
+  mainContent.classList.toggle('assistant-agents-mode', assistantAgents);
   const targetHash = [
     [terminal, '#terminal'], [json, '#json'], [markdown, '#markdown'],
     [qrcode, '#qrcode'], [timestamp, '#timestamp'], [fileBrowser, '#file-browser'], [logs, '#logs'], [automation, '#automation'],
     [assistant, '#assistant'], [navigation, '#navigation'], [favorites, '#favorites'],
     [experiences, '#experiences'], [network, '#network'],
     [developmentKnowledge, '#development-knowledge'],
+    [assistantAgents, '#assistant-agents'],
   ].find(([active]) => active)?.[1] || '#console';
   document.querySelectorAll('.nav-subitem').forEach((item) => {
     const active = item.hash === targetHash;
@@ -3257,7 +3347,9 @@ function updateMainTab() {
   if (favorites && window.loadSmartFavorites) void window.loadSmartFavorites();
   if (experiences && window.loadSmartExperiences) void window.loadSmartExperiences();
   if (developmentKnowledge && window.loadDevelopmentKnowledge) void window.loadDevelopmentKnowledge({ refreshProjects: true });
+  if (assistantAgents && window.loadAssistantAgents) void window.loadAssistantAgents();
   if (assistant) {
+    if (window.loadAssistantTargets) void window.loadAssistantTargets();
     renderAssistantMessages();
     void refreshAssistantAgentLabel();
     void refreshAssistantExtensions();

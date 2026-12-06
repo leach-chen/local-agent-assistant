@@ -85,7 +85,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'dingrobot_create_workflow',
-    description: '创建一个默认停用的工作流。步骤可使用本机时间或智能体提示；工作流不会因创建而执行，需在网页检查并手动启用。',
+    description: '创建一个默认停用的工作流。步骤可使用本机时间、智能体提示、HTTP 请求或智能体管理中已保存的协作编排；工作流不会因创建而执行，需在网页检查并手动启用。',
     inputSchema: {
       type: 'object', required: ['name', 'steps'],
       properties: {
@@ -95,9 +95,10 @@ const TOOL_DEFINITIONS = [
           items: {
             type: 'object', required: ['type'],
             properties: {
-            type: { type: 'string', enum: ['local', 'agent', 'http'] },
+            type: { type: 'string', enum: ['local', 'agent', 'assistant', 'http'] },
               capability: { type: 'string', enum: ['system.time'] },
-              prompt: { type: 'string', minLength: 1, maxLength: 2000 },
+              prompt: { type: 'string', maxLength: 2000 },
+              assistantTarget: { type: 'string', minLength: 8, maxLength: 80 },
             ...HTTP_ACTION_PROPERTIES,
             },
             additionalProperties: false,
@@ -453,6 +454,10 @@ function normalizeWorkflow(input) {
     if (step?.type === 'agent' && typeof step.prompt === 'string' && step.prompt.trim() && step.prompt.length <= 2000) {
       return { type: 'agent', prompt: step.prompt.trim() };
     }
+    if (step?.type === 'assistant' && /^[A-Za-z0-9_-]{8,80}$/.test(step.assistantTarget)
+      && (step.prompt === undefined || typeof step.prompt === 'string' && step.prompt.length <= 2000)) {
+      return { type: 'assistant', assistantTarget: step.assistantTarget, prompt: String(step.prompt || '').trim() };
+    }
     if (step?.type === 'http') return normalizeHttpAction(step);
     throw new Error('工作流步骤无效；支持本机时间、HTTP 请求或智能体分析');
   });
@@ -483,7 +488,9 @@ function summarizeAutomations(store) {
       id,
       name,
       enabled,
-      steps: steps.map((step) => step.type === 'agent'
+      steps: steps.map((step) => step.type === 'assistant'
+        ? { type: 'assistant', assistantTarget: step.assistantTarget, taskConfigured: Boolean(step.prompt) }
+        : step.type === 'agent'
         ? { type: 'agent', promptConfigured: Boolean(step.prompt) }
         : step.type === 'http'
           ? { type: 'http', method: step.method, url: step.url }
@@ -664,6 +671,7 @@ function createProjectMcpRuntime({
         ],
         rules: store.list('rules').map(({ id, name, enabled, matchMode, triggers, action }) => ({ id, name, enabled, matchMode, triggers, actionType: action?.type })),
         workflows: store.list('workflows').map(({ id, name, enabled, steps }) => ({ id, name, enabled, stepCount: steps.length })),
+        assistantAgents: store.listAssistantAgents().filter(item => item.enabled).map(({ id, name, kind, description }) => ({ id, name, kind, description })),
         knowledge: {
           localKnowledgeBases: {
             configured: localKnowledgeBases.length > 0,
@@ -700,7 +708,12 @@ function createProjectMcpRuntime({
       };
     }
     if (name === 'dingrobot_create_workflow') {
-      const workflow = store.save('workflows', normalizeWorkflow(args));
+      const normalized = normalizeWorkflow(args);
+      for (const step of normalized.steps.filter(item => item.type === 'assistant')) {
+        const target = store.getAssistantAgent(step.assistantTarget);
+        if (!target || target.kind !== 'orchestration' || !target.enabled) throw new Error('工作流中的协作编排不存在或已停用');
+      }
+      const workflow = store.save('workflows', normalized);
       return {
         workflow: {
           ...workflow,
