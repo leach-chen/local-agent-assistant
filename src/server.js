@@ -35,6 +35,7 @@ const { normalizeNetworkRequest, sendNetworkRequest } = require('./network-reque
 const { normalizeNavigationLink } = require('./navigation-links');
 const { normalizeSmartFavorite, normalizeSmartExperience, searchItems } = require('./smart-knowledge');
 const { normalizeMarkdownDocument } = require('./markdown-documents');
+const { normalizeLocalAction } = require('./local-actions');
 const { resolveLocalLocation, revealLocalLocation, openLocalDirectory, selectLocalFile } = require('./local-file-locations');
 const { LocalDirectoryService, MAX_LOCAL_DIRECTORY_BODY } = require('./local-directories');
 const { LocalTextFiles } = require('./local-text-files');
@@ -76,7 +77,7 @@ const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
 const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown-ai');
 const { knowledgeChoices, selectedKnowledge, createAnalysisTools, experienceRequested, isGreeting } = require('./text-analysis-tools');
 const { publicStep, label: progressLabel } = require('./execution-progress');
-const { TEMPLATES, agentResources, resolveAssistantTarget, publicAssistantTarget } = require('./assistant-agents');
+const { agentResources, resolveAssistantTarget, publicAssistantTarget } = require('./assistant-agents');
 const { ensureAppDirectories } = require('./app-paths');
 const packageInfo = require('../package.json');
 
@@ -319,7 +320,8 @@ function createApp({
   const storagePaths = ensureAppDirectories(configStore.directory);
   responder ||= new DingTalkResponder({ getCredentials: () => configStore.read() });
   const startedAt = new Date().toISOString();
-  let listenerState = { connected: false, error: '' };
+  let listenerState = { connected: false, connecting: false, error: '' };
+  let streamManuallyDisconnected = false;
   const automation = executionStore || new ExecutionStore(configStore.directory);
   const localDirectories = new LocalDirectoryService(configStore.directory, localDirectoryPicker ? { picker: localDirectoryPicker } : {});
   const localTextFiles = new LocalTextFiles(configStore.directory, {
@@ -391,7 +393,10 @@ function createApp({
       return Boolean(task);
     },
     mediaStore,
-    onStatus: (state) => { listenerState = state; },
+    onStatus: (state) => {
+      listenerState = { ...state, connecting: false };
+      if (state.connected) streamManuallyDisconnected = false;
+    },
   });
   const workerConfigStore = mode === 'worker' ? new WorkerConfigStore(configStore.directory) : null;
   let activeWorkerConfig = mode === 'worker' ? (workerConfig || workerConfigStore.read()) : null;
@@ -448,6 +453,7 @@ function createApp({
       || Boolean(activeWorkerConfig.directStaffId);
     listenerState = {
       connected: false,
+      connecting: Boolean(credentials.clientId && credentials.clientSecret && directWorkerReady),
       error: credentials.clientId && credentials.clientSecret && directWorkerReady ? '' : '请完成机器人直连配置',
     };
     if (credentials.clientId && credentials.clientSecret && directWorkerReady) {
@@ -569,6 +575,8 @@ function createApp({
         configured,
         clientId: mode !== 'worker' || connectionMode === 'direct' ? config.clientId : '',
         connected,
+        connecting: mode !== 'worker' || connectionMode === 'direct' ? listenerState.connecting === true && !connected : false,
+        manuallyDisconnected: streamManuallyDisconnected,
         error: connected ? '' : (mode === 'worker' && connectionMode === 'central'
           ? workerState.error
           : mode === 'worker' && (!(activeWorkerConfig?.directAccessMode === 'all' || activeWorkerConfig?.directStaffId) || !config.clientId || !config.clientSecret)
@@ -600,7 +608,7 @@ function createApp({
       const stamp = new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-');
       response.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
-        'content-disposition': `attachment; filename="dingrobot-backup-${stamp}.dingbackup.json"`,
+        'content-disposition': `attachment; filename="local-agent-assistant-backup-${stamp}.localagentbackup.json"`,
         'content-length': backup.length,
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
@@ -687,13 +695,15 @@ function createApp({
           }
         }
       } else {
+        streamManuallyDisconnected = false;
         listenerState = {
           connected: false,
+          connecting: Boolean((activeWorkerConfig.directAccessMode === 'all' || activeWorkerConfig.directStaffId) && configStore.read().clientId && configStore.read().clientSecret),
           error: (activeWorkerConfig.directAccessMode === 'all' || activeWorkerConfig.directStaffId) ? '' : '请填写授权工号，并配置机器人凭证',
         };
         const credentials = configStore.read();
         if (credentials.clientId && credentials.clientSecret && (activeWorkerConfig.directAccessMode === 'all' || activeWorkerConfig.directStaffId)) {
-          void stream.start(credentials).catch((error) => { listenerState = { connected: false, error: error.message }; });
+          void stream.start(credentials).catch((error) => { listenerState = { connected: false, connecting: false, error: error.message }; });
         }
       }
       return sendJson(response, 200, { ok: true, connectionMode });
@@ -1449,7 +1459,7 @@ function createApp({
     if (request.method === 'GET' && url.pathname === '/api/assistant/agents') {
       const resources = agentResources(automation.getSettings());
       resources.engines = listAgents().filter(agent => agent.available).map(agent => agent.id);
-      return sendJson(response, 200, { agents: automation.listAssistantAgents(), groups: automation.listAssistantAgentGroups(), resources, templates: TEMPLATES });
+      return sendJson(response, 200, { agents: automation.listAssistantAgents(), groups: automation.listAssistantAgentGroups(), resources });
     }
     if (request.method === 'GET' && url.pathname === '/api/assistant/targets') {
       const targets = automation.listAssistantAgents().filter(agent => agent.enabled)
@@ -2132,8 +2142,9 @@ function createApp({
         return sendJson(response, 400, { error: '请添加 1 到 20 个触发短语，每个短语不超过 120 个字符' });
       }
       let action;
-      if (body.action?.type === 'local' && body.action.capability === 'system.time') {
-        action = { type: 'local', capability: body.action.capability };
+      if (body.action?.type === 'local') {
+        try { action = { type: 'local', ...normalizeLocalAction(body.action) }; }
+        catch (error) { return sendJson(response, 400, { error: error.message }); }
       } else if (body.action?.type === 'command') {
         if (typeof body.action.commandLine === 'string') {
           const commandLine = body.action.commandLine.trim();
@@ -2196,8 +2207,9 @@ function createApp({
       }
       const steps = [];
       for (const step of body.steps) {
-        if (step?.type === 'local' && step.capability === 'system.time') {
-          steps.push({ type: 'local', capability: step.capability });
+        if (step?.type === 'local') {
+          try { steps.push({ type: 'local', ...normalizeLocalAction(step) }); }
+          catch (error) { return sendJson(response, 400, { error: error.message }); }
         } else if (step?.type === 'agent' && typeof step.prompt === 'string' && step.prompt.trim() && step.prompt.length <= 2000) {
           steps.push({ type: 'agent', prompt: step.prompt.trim() });
         } else if (step?.type === 'assistant') {
@@ -2210,7 +2222,7 @@ function createApp({
           try { steps.push(normalizeHttpAction(restoreHttpSecrets(step, previous))); }
           catch (error) { return sendJson(response, 400, { error: `HTTP 请求步骤无效：${error.message}` }); }
         } else {
-          return sendJson(response, 400, { error: '工作流步骤无效；支持本地时间、HTTP 请求或智能体分析' });
+          return sendJson(response, 400, { error: '工作流步骤无效；支持本机环境信息、只读 Git 状态、HTTP 请求或智能体分析' });
         }
       }
       const workflow = automation.save('workflows', {
@@ -2263,16 +2275,28 @@ function createApp({
           connectionMode,
         });
       }
-      listenerState = { connected: false, error: '' };
+      streamManuallyDisconnected = false;
+      listenerState = { connected: false, connecting: true, error: '' };
       void stream.start(saved).catch((error) => {
-        listenerState = { connected: false, error: error.message };
+        listenerState = { connected: false, connecting: false, error: error.message };
       });
       return sendJson(response, 200, {
         ok: true,
         configured: true,
         clientId: saved.clientId,
+        connected: Boolean(stream.client && stream.client.connected),
         connecting: true,
       });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/credentials/disconnect') {
+      if (mode === 'worker' && connectionMode !== 'direct') {
+        return sendJson(response, 409, { error: '当前执行器连接的是中央服务，无机器人直连需要断开' });
+      }
+      await stream.stop();
+      streamManuallyDisconnected = true;
+      listenerState = { connected: false, connecting: false, error: '' };
+      return sendJson(response, 200, { ok: true, configured: Boolean(configStore.read().clientId), connected: false });
     }
 
     if (request.method === 'POST' && url.pathname === '/api/test-message') {

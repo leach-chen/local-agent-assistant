@@ -25,7 +25,7 @@ if (args[0] === 'mcp') {
     }
   }
   runProjectMcpServer({
-    directory: option('--data-dir', process.env.DINGBOT_HOME || ''),
+    directory: option('--data-dir', process.env.LOCAL_AGENT_ASSISTANT_HOME || ''),
     profile: option('--profile', 'client'),
     mode: option('--mode', 'direct'),
     interactionOnly: args.includes('--interaction-only'),
@@ -45,18 +45,18 @@ if (args[0] === 'install-browser') {
 }
 if (args.includes('--help') || args.includes('-h')) {
   console.info(`Usage:
-  dingrobot [worker] [--host HOST] [--port PORT] [--data-dir ROOT]
-  dingrobot central [--host 0.0.0.0] [--port PORT] [--data-dir ROOT]
-  dingrobot worker --central-url URL --staff-id ID [--name NAME] [--host HOST] [--port PORT]
-  dingrobot install-browser [--data-dir ROOT]
+  local-agent [worker] [--host HOST] [--port PORT] [--data-dir ROOT]
+  local-agent central [--host 0.0.0.0] [--port PORT] [--data-dir ROOT]
+  local-agent worker --central-url URL --staff-id ID [--name NAME] [--host HOST] [--port PORT]
+  local-agent install-browser [--data-dir ROOT]
 
-Default storage: ~/.dingtalk-local-agent
+Default storage: ~/.local-agent-assistant
 Subdirectories: config, data, runtime, cache, tmp, logs, backups
-DINGBOT_HOME overrides the root; --data-dir takes precedence.`);
+LOCAL_AGENT_ASSISTANT_HOME overrides the root; --data-dir takes precedence.`);
   process.exit(0);
 }
 if (args[0] === 'local') {
-  console.error('local 模式已移除，请使用 dingrobot central 或 dingrobot worker。');
+  console.error('local 模式已移除，请使用 local-agent central 或 local-agent worker。');
   process.exit(1);
 }
 const mode = modes.has(args[0]) ? args.shift() : 'worker';
@@ -77,7 +77,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 let workerConfig;
 const configStore = new ConfigStore(option('--data-dir', undefined), { profile: mode === 'central' ? 'central' : 'client' });
-process.env.DINGBOT_HOME = configStore.directory;
+process.env.LOCAL_AGENT_ASSISTANT_HOME = configStore.directory;
 if (mode === 'worker') {
   try {
     const workerStore = new WorkerConfigStore(configStore.directory);
@@ -92,7 +92,7 @@ if (mode === 'worker') {
     if (configured.centralUrl && configured.staffId) workerConfig = configured;
   } catch (error) {
     console.error(error.message);
-    console.error('用法：dingrobot worker --central-url http://服务器地址:3210 --staff-id 工号 [--name 设备名]');
+    console.error('用法：local-agent worker --central-url http://服务器地址:3210 --staff-id 工号 [--name 设备名]');
     process.exit(1);
   }
 }

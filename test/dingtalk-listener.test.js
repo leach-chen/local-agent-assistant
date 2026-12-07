@@ -202,7 +202,7 @@ test('DingTalk listener acknowledges before downloading direct media and forward
 });
 
 test('receives and persists a streamed 16 MiB log file and reports its reception stage without credentials', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-large-log-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-large-log-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let client;
   let received;

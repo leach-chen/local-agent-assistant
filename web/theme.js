@@ -1,7 +1,7 @@
 'use strict';
 
 (() => {
-  const storageKey = 'dingrobot-theme-v1';
+  const storageKey = 'local-agent-assistant-theme-v1';
   const preferences = ['system', 'light', 'dark'];
   const system = window.matchMedia('(prefers-color-scheme: dark)');
   let preference = 'system';

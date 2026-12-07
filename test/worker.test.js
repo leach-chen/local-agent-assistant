@@ -29,13 +29,13 @@ test('worker URL accepts HTTP service addresses and targets the worker websocket
 });
 
 test('central dispatches by staff ID and replies to DingTalk through the original session', async (t) => {
-  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-central-'));
-  const workerDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-worker-'));
+  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-'));
+  const workerDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-worker-'));
   const workerStore = new ExecutionStore(workerDirectory);
   workerStore.saveSettings({ enabled: true, replyEnabled: true });
   workerStore.save('rules', {
-    name: '时间', enabled: true, matchMode: 'exact', triggers: ['现在几点'],
-    action: { type: 'local', capability: 'system.time' },
+    name: '环境信息', enabled: true, matchMode: 'exact', triggers: ['查看本机环境'],
+    action: { type: 'local', capability: 'system.info' },
   });
   let workerPrompt = '';
   const workerEngine = new ExecutionEngine({
@@ -105,7 +105,7 @@ test('central dispatches by staff ID and replies to DingTalk through the origina
   assert.equal(validLocalRequest({ headers: { host: `192.168.1.5:${port}`, origin: `http://192.168.1.5:${port}` } }, true), true);
 
   await app.handleMessage({
-    text: '现在几点',
+    text: '查看本机环境',
     source: 'dingtalk',
     sender: '测试用户',
     senderStaffId: 'staff-001',
@@ -118,15 +118,15 @@ test('central dispatches by staff ID and replies to DingTalk through the origina
   await waitFor(() => app.hub.list()[0]?.replyStatus === 'sent');
   assert.equal(sent.length, 1);
   assert.equal(sent[0][0], 'https://oapi.dingtalk.com/robot/send?access_token=private');
-  assert.match(sent[0][1], /2026/);
+  assert.match(sent[0][1], /Node.js/);
   assert.equal(sent[0][2], '本机执行结果');
   const message = app.hub.list()[0];
   assert.equal(message.replyStatus, 'sent');
-  assert.match(message.result, /本机时间/);
+  assert.match(message.result, /操作系统/);
   assert.equal(workerHub.list().length, 1);
   assert.equal(workerHub.list()[0].source, 'dingtalk');
   assert.equal(workerHub.list()[0].senderStaffId, 'staff-001');
-  assert.match(workerHub.list()[0].result, /本机时间/);
+  assert.match(workerHub.list()[0].result, /操作系统/);
 
   app.automation.saveSettings({ aiCardEnabled: true, aiCardTemplateId: 'template-central', aiCardContentKey: 'content' });
   await app.handleMessage({
@@ -179,7 +179,7 @@ test('central dispatches by staff ID and replies to DingTalk through the origina
   await secondConnected;
   app.automation.saveSettings({ aiCardEnabled: true, aiCardTemplateId: 'template-central', aiCardContentKey: 'content' });
   await app.handleMessage({
-    text: '现在几点', source: 'dingtalk', sender: '测试用户', senderStaffId: 'staff-001',
+    text: '查看本机环境', source: 'dingtalk', sender: '测试用户', senderStaffId: 'staff-001',
     conversation: 'conversation-2', conversationType: '1',
     sessionWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=private',
     sessionWebhookExpiredTime: Date.now() + 60000,
@@ -199,7 +199,7 @@ test('central dispatches by staff ID and replies to DingTalk through the origina
 });
 
 test('central executes its own rule and replies when the matching worker is offline', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-central-fallback-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-fallback-'));
   const sent = [];
   const app = createApp({
     mode: 'central',
@@ -225,7 +225,7 @@ test('central executes its own rule and replies when the matching worker is offl
   });
   app.automation.save('rules', {
     name: '中央时间', enabled: true, matchMode: 'exact', triggers: ['查中央时间'],
-    action: { type: 'local', capability: 'system.time' },
+    action: { type: 'local', capability: 'system.info' },
   });
   const response = await app.handleMessage({
     text: '查中央时间',
@@ -238,17 +238,17 @@ test('central executes its own rule and replies when the matching worker is offl
     sessionWebhookExpiredTime: Date.now() + 60000,
   });
 
-  assert.match(response.result, /本机时间/);
+  assert.match(response.result, /操作系统/);
   assert.match(response.result, /已回复钉钉会话/);
   assert.equal(response.executionStatus, 'completed');
   assert.equal(sent.length, 1);
-  assert.match(sent[0][1], /本机时间/);
+  assert.match(sent[0][1], /操作系统/);
   assert.equal(sent[0][0], 'https://oapi.dingtalk.com/robot/send?access_token=private');
 });
 
 test('central mode transfers worker-created images and sends them through the central robot', async (t) => {
-  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-central-image-'));
-  const workerDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-worker-image-'));
+  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-image-'));
+  const workerDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-worker-image-'));
   const imagePath = path.join(workerDirectory, 'worker-screen.png');
   fs.writeFileSync(imagePath, Buffer.from('worker-image'));
   const workerStore = new ExecutionStore(workerDirectory);
@@ -313,8 +313,8 @@ test('central mode transfers worker-created images and sends them through the ce
 });
 
 test('central mode transfers received files, audio and video to worker-local paths and retains them across messages', async (t) => {
-  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-central-media-'));
-  const workerDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-worker-media-'));
+  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-media-'));
+  const workerDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-worker-media-'));
   const store = new ExecutionStore(workerDirectory);
   store.saveSettings({ enabled: true, allowedStaffIds: ['staff-media'], replyEnabled: true });
   const received = [];
@@ -367,7 +367,7 @@ test('central mode transfers received files, audio and video to worker-local pat
 });
 
 test('worker web configuration validates profile and persists it without requiring CLI flags', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-worker-config-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-worker-config-'));
   const app = createApp({ mode: 'worker', store: new ConfigStore(directory) });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -399,7 +399,7 @@ test('worker web configuration validates profile and persists it without requiri
 });
 
 test('worker client can switch to direct DingTalk credentials and send to a recent conversation', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-worker-direct-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-worker-direct-'));
   const { DingTalkSessions } = require('../src/dingtalk-sessions');
   const sessions = new DingTalkSessions();
   const webhook = 'https://oapi.dingtalk.com/robot/send?access_token=direct-worker-test';
@@ -465,17 +465,17 @@ test('worker client can switch to direct DingTalk credentials and send to a rece
 
   app.automation.saveSettings({ enabled: true });
   app.automation.save('rules', {
-    name: '时间', enabled: true, matchMode: 'exact', triggers: ['现在几点'],
-    action: { type: 'local', capability: 'system.time' },
+    name: '环境信息', enabled: true, matchMode: 'exact', triggers: ['查看本机环境'],
+    action: { type: 'local', capability: 'system.info' },
   });
   const unauthorized = await app.handleMessage({
-    text: '现在几点', source: 'dingtalk', sender: '其他用户', senderStaffId: 'staff-002',
+    text: '查看本机环境', source: 'dingtalk', sender: '其他用户', senderStaffId: 'staff-002',
   });
   assert.match(unauthorized.result, /不在允许名单/);
   const authorized = await app.handleMessage({
-    text: '现在几点', source: 'dingtalk', sender: '授权用户', senderStaffId: 'staff-001',
+    text: '查看本机环境', source: 'dingtalk', sender: '授权用户', senderStaffId: 'staff-001',
   });
-  assert.match(authorized.result, /本机时间/);
+  assert.match(authorized.result, /操作系统/);
 
   const allowAll = await fetch(`${base}/api/credentials`, {
     method: 'POST',
@@ -489,20 +489,20 @@ test('worker client can switch to direct DingTalk credentials and send to a rece
   assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'config', 'worker.json'), 'utf8')).directAccessMode, 'all');
 
   const workflow = app.automation.save('workflows', {
-    name: '所有人工作流', enabled: true, steps: [{ type: 'local', capability: 'system.time' }],
+    name: '所有人工作流', enabled: true, steps: [{ type: 'local', capability: 'system.info' }],
   });
   app.automation.save('rules', {
     name: '工作流入口', enabled: true, matchMode: 'exact', triggers: ['执行工作流'],
     action: { type: 'workflow', workflowId: workflow.id },
   });
   const anySender = await app.handleMessage({
-    text: '现在几点', source: 'dingtalk', sender: '其他用户', senderStaffId: 'staff-002',
+    text: '查看本机环境', source: 'dingtalk', sender: '其他用户', senderStaffId: 'staff-002',
   });
-  assert.match(anySender.result, /本机时间/);
+  assert.match(anySender.result, /操作系统/);
   const senderWithoutStaffId = await app.handleMessage({
     text: '执行工作流', source: 'dingtalk', sender: '无工号用户',
   });
-  assert.match(senderWithoutStaffId.result, /步骤 1：本机时间/);
+  assert.match(senderWithoutStaffId.result, /步骤 1：操作系统/);
 
   const conversations = await (await fetch(`${base}/api/conversations`)).json();
   assert.equal(conversations.conversations[0].conversation, 'direct-conversation');

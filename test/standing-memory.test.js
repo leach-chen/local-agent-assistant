@@ -16,7 +16,7 @@ function note(id, overrides = {}) {
     kind: 'convention', usageMode: 'always', status: 'active', ...overrides };
 }
 function directory(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-standing-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-standing-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   return root;
 }

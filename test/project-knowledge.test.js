@@ -13,7 +13,7 @@ const { knowledgeChoices } = require('../src/text-analysis-tools');
 const { createDataBackup, parseDataBackup, restoreDataBackup } = require('../src/data-backup');
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-project-knowledge-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-project-knowledge-'));
   const cleanups = [];
   t.after(async () => { for (const cleanup of cleanups) await cleanup(); fs.rmSync(directory, { recursive: true, force: true }); });
   const code = path.join(directory, 'code'); const first = path.join(directory, 'business-reference'); const second = path.join(directory, 'other-reference');

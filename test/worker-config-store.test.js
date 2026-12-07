@@ -8,7 +8,7 @@ const path = require('node:path');
 const { WorkerConfigStore } = require('../src/worker-config-store');
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-connection-default-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-connection-default-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return new WorkerConfigStore(directory);
 }

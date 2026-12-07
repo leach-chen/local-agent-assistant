@@ -50,7 +50,7 @@ test('latest version lookup uses the official npm registry', async () => {
 });
 
 test('update status endpoint returns cached version state and package name', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-update-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-update-'));
   const store = new ConfigStore(directory);
   let forceCheck = false;
   const app = createApp({
@@ -75,7 +75,7 @@ test('update status endpoint returns cached version state and package name', asy
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     state: 'ready', currentVersion: '0.1.0', latestVersion: '0.2.0', updateAvailable: true,
-    packageName: 'dingrobot',
+    packageName: 'local-agent-assistant',
   });
   assert.equal(forceCheck, true);
 });

@@ -28,7 +28,7 @@ function readBackupFile(backup, filename) {
 }
 
 test('data backup exports and restores database records and managed files', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-backup-core-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-backup-core-'));
   const store = new ExecutionStore(directory);
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   new ConfigStore(directory).write({ clientId: 'backup-client', clientSecret: 'backup-secret' });
@@ -39,7 +39,7 @@ test('data backup exports and restores database records and managed files', (t) 
 
   const originalBuffer = createDataBackup({ store, directory, appVersion: 'test', mode: 'worker' });
   const original = parseDataBackup(originalBuffer, store);
-  assert.equal(original.format, 'dingrobot-data-backup');
+  assert.equal(original.format, 'local-agent-assistant-data-backup');
   assert.match(readBackupFile(original, 'config/config.json'), /backup-secret/);
   assert.equal(readBackupFile(original, 'data/assistant-attachments/note.txt'), 'attachment-data');
 
@@ -57,7 +57,7 @@ test('data backup exports and restores database records and managed files', (t) 
 });
 
 test('backup validation rejects tampering before mutation and failed restore rolls back', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-backup-validation-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-backup-validation-'));
   const store = new ExecutionStore(directory);
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   store.saveSettings({ ...store.getSettings(), model: 'current-model' });
@@ -89,7 +89,7 @@ test('backup validation rejects tampering before mutation and failed restore rol
 });
 
 test('HTTP import optionally backs up current data, supports direct restore, and blocks active tasks', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-backup-http-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-backup-http-'));
   const configStore = new ConfigStore(directory);
   configStore.write({ clientId: 'old-client', clientSecret: 'old-secret' });
   new WorkerConfigStore(directory).write({ directAccessMode: 'all', connectionMode: 'direct' });
@@ -113,19 +113,19 @@ test('HTTP import optionally backs up current data, supports direct restore, and
 
   const exported = await fetch(`${base}/api/data-backup/export`);
   assert.equal(exported.status, 200);
-  assert.match(exported.headers.get('content-disposition'), /^attachment; filename="dingrobot-backup-/);
+  assert.match(exported.headers.get('content-disposition'), /^attachment; filename="local-agent-assistant-backup-/);
   assert.equal(exported.headers.get('cache-control'), 'no-store');
   const oldBackupObject = JSON.parse(Buffer.from(await exported.arrayBuffer()));
   oldBackupObject.browserStorage = {
-    'dingrobot-assistant-chats-v2': '{"chats":["old-chat"]}',
-    'dingrobot-assistant-conversations-collapsed-v1': 'false',
-    'dingrobot-assistant-projects-collapsed-v1': '["project-old"]',
+    'local-agent-assistant-chats-v2': '{"chats":["old-chat"]}',
+    'local-agent-assistant-conversations-collapsed-v1': 'false',
+    'local-agent-assistant-projects-collapsed-v1': '["project-old"]',
   };
   oldBackupObject.checksum = checksumPayload(oldBackupObject);
   const currentBrowserStorage = {
-    'dingrobot-assistant-chats-v2': '{"chats":["current-chat"]}',
-    'dingrobot-assistant-conversations-collapsed-v1': 'true',
-    'dingrobot-assistant-projects-collapsed-v1': '[]',
+    'local-agent-assistant-chats-v2': '{"chats":["current-chat"]}',
+    'local-agent-assistant-conversations-collapsed-v1': 'true',
+    'local-agent-assistant-projects-collapsed-v1': '[]',
   };
 
   app.automation.saveSettings({ ...app.automation.getSettings(), model: 'current-model' });

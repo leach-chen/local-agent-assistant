@@ -8,7 +8,7 @@ const path = require('node:path');
 const { DingTalkMediaStore, MAX_MEDIA_BYTES } = require('../src/dingtalk-media');
 
 test('DingTalk media store resolves and saves a bounded image using the robot API token', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const requests = [];
   const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
@@ -40,7 +40,7 @@ test('DingTalk media store resolves and saves a bounded image using the robot AP
 });
 
 test('DingTalk media store rejects non-image download responses and unsafe URLs', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-reject-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-reject-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let unsafeUrl = false;
   const media = new DingTalkMediaStore(directory, {
@@ -61,7 +61,7 @@ test('DingTalk media store rejects non-image download responses and unsafe URLs'
 });
 
 test('DingTalk media store includes DingTalk error code and request ID in download failures', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-diagnostics-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-diagnostics-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const media = new DingTalkMediaStore(directory, {
     fetchImpl: async (url) => String(url).endsWith('/v1.0/oauth2/accessToken')
@@ -78,7 +78,7 @@ test('DingTalk media store includes DingTalk error code and request ID in downlo
 });
 
 test('DingTalk media store retries the configured app key and accepts images larger than 4 MB', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-large-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-large-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const imageBytes = Buffer.alloc(5 * 1024 * 1024, 0x41);
   const downloadRequests = [];
@@ -114,7 +114,7 @@ test('DingTalk media store retries the configured app key and accepts images lar
 });
 
 test('DingTalk media store tries alternate code for one image without recording a failed attachment', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-alternate-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-alternate-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const requestedCodes = [];
   const media = new DingTalkMediaStore(directory, {
@@ -145,7 +145,7 @@ test('DingTalk media store tries alternate code for one image without recording 
 });
 
 test('downloads files, audio and video with bounded storage, original names and persistent metadata', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-attachments-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-attachments-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const kinds = [['file', 'application/pdf', '../../材料.pdf'], ['audio', 'audio/ogg', '语音.ogg'], ['video', 'video/mp4', '视频.mp4']];
   let mimeType;
@@ -189,7 +189,7 @@ test('downloads files, audio and video with bounded storage, original names and 
 });
 
 test('rejects streamed attachments over the remaining message budget and caches tokens by client', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-limit-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-limit-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const tokenClients = [];
   const media = new DingTalkMediaStore(directory, {

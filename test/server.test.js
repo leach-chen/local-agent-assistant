@@ -18,7 +18,7 @@ test('local request validation rejects foreign hosts and origins', () => {
 });
 
 test('message images are served only through a validated local media id', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-message-image-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-message-image-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
@@ -46,7 +46,7 @@ test('message images are served only through a validated local media id', async 
 });
 
 test('received files download safely while audio and video support playback byte ranges', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-media-server-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-server-'));
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} } });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -80,7 +80,7 @@ test('received files download safely while audio and video support playback byte
 });
 
 test('central and client credential profiles read legacy settings once but save independently', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-credential-profiles-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-credential-profiles-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const legacy = new ConfigStore(directory);
   legacy.write({ clientId: 'legacy-id', clientSecret: 'legacy-secret' });
@@ -100,7 +100,7 @@ test('central and client credential profiles read legacy settings once but save 
 });
 
 test('HTTP app saves credentials without returning the secret and handles simulated messages', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-agent-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agent-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new ConfigStore(directory);
   const fakeListener = {
@@ -136,6 +136,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
   assert.match(pageHtml, /title="网络请求"/);
   assert.match(pageHtml, /id="data-management"/);
   assert.match(pageHtml, /id="site-dialog"/);
+  assert.match(pageHtml, /id="disconnect-credentials"[^>]*>断开连接/);
   assert.match(pageHtml, /所有相关数据和备份均保存在本地，不会上传到云端/);
   assert.match(pageHtml, /开始前可选择是否先备份/);
   const ruleActionSelect = pageHtml.match(/<select id="rule-action-type">([\s\S]*?)<\/select>/)?.[1] || '';
@@ -260,7 +261,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
   const qrCodeResponse = await fetch(`${base}/api/qrcode`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ content: 'https://example.com/dingrobot' }),
+    body: JSON.stringify({ content: 'https://example.com/local-agent-assistant' }),
   });
   assert.equal(qrCodeResponse.status, 200);
   assert.match((await qrCodeResponse.json()).imageDataUrl, /^data:image\/png;base64,/);
@@ -293,10 +294,51 @@ test('HTTP app saves credentials without returning the secret and handles simula
   const cleared = await fetch(`${base}/api/messages`, { method: 'DELETE' });
   assert.equal(cleared.status, 200);
   assert.deepEqual((await (await fetch(`${base}/api/messages`)).json()).messages, []);
+
+  const disconnected = await fetch(`${base}/api/credentials/disconnect`, { method: 'POST' });
+  assert.equal(disconnected.status, 200);
+  assert.deepEqual(await disconnected.json(), { ok: true, configured: true, connected: false });
+  assert.deepEqual(store.read(), { clientId: 'test-id', clientSecret: 'secret-value' });
+  const disconnectedStatus = await (await fetch(`${base}/api/status`)).json();
+  assert.equal(disconnectedStatus.connected, false);
+  assert.equal(disconnectedStatus.manuallyDisconnected, true);
+});
+
+test('disconnecting the robot Stream keeps saved credentials and reports the disconnected state', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-disconnect-'));
+  const store = new ConfigStore(directory);
+  const fakeListener = {
+    client: null,
+    async start() { this.client = { connected: true }; },
+    async stop() { this.client = null; },
+  };
+  const app = createApp({ store, listener: fakeListener });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await fakeListener.stop();
+    app.automation.close();
+    app.server.closeAllConnections();
+    await new Promise(resolve => app.server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const saved = await fetch(`${base}/api/credentials`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientId: 'disconnect-id', clientSecret: 'disconnect-secret', directAccessMode: 'all' }),
+  });
+  assert.equal(saved.status, 200);
+
+  const disconnected = await fetch(`${base}/api/credentials/disconnect`, { method: 'POST' });
+  assert.equal(disconnected.status, 200);
+  assert.equal((await disconnected.json()).connected, false);
+  assert.deepEqual(store.read(), { clientId: 'disconnect-id', clientSecret: 'disconnect-secret' });
+  const status = await (await fetch(`${base}/api/status`)).json();
+  assert.equal(status.connected, false);
+  assert.equal(status.manuallyDisconnected, true);
 });
 
 test('web assistant streaming tasks can be stopped only by their owning chat', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-stop-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-stop-'));
   let markStarted;
   const started = new Promise((resolve) => { markStarted = resolve; });
   const app = createApp({
@@ -336,7 +378,7 @@ test('web assistant streaming tasks can be stopped only by their owning chat', a
 });
 
 test('web assistant API reuses configured agent sessions and resets the current chat', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-chat-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-chat-'));
   const generatedPath = path.join(directory, 'generated-preview.md');
   const markdownDocumentId = '96012155-cf8f-41a4-9a9e-09c2d2afda91';
   const agentPrompts = [];
@@ -563,7 +605,7 @@ test('web assistant API reuses configured agent sessions and resets the current 
 });
 
 test('model API settings preserve secrets without returning them and expose a connection test', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-model-api-settings-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-model-api-settings-'));
   const tested = [];
   const app = createApp({
     store: new ConfigStore(directory),
@@ -607,7 +649,7 @@ test('model API settings preserve secrets without returning them and expose a co
 });
 
 test('central server status exposes its Client ID for the UI without returning the Client Secret', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-central-status-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-status-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     mode: 'central',
@@ -635,7 +677,7 @@ test('central server status exposes its Client ID for the UI without returning t
 });
 
 test('HTTP app sends a message to an active DingTalk conversation without exposing its webhook', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-agent-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agent-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const sessions = new DingTalkSessions();
   const webhook = 'https://oapi.dingtalk.com/robot/send?access_token=never-return-this';

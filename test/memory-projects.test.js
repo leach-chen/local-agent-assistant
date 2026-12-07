@@ -12,7 +12,7 @@ const { createProjectMcpRuntime } = require('../src/project-mcp');
 const { createDataBackup, parseDataBackup, restoreDataBackup } = require('../src/data-backup');
 
 function directory(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-memory-projects-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-memory-projects-'));
   const cleanups = [];
   t.after(async () => { for (const cleanup of cleanups) await cleanup(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, cleanups };
@@ -66,7 +66,7 @@ test('memory MCP resolves the code project association and leaves unlinked proje
   cleanups.push(() => runtime.store.close());
   const memory = runtime.store.saveAssistantMemoryProject({ name: '共享经验' });
   runtime.store.saveAssistantProject({ id: 'code-project-one', name: '代码项目', directory: root, memoryProjectId: memory.id });
-  const saved = runtime.callTool('dingrobot_save_development_memory', {
+  const saved = runtime.callTool('local_agent_save_development_memory', {
     scope: 'project', kind: 'convention', title: '依赖安装', content: '依赖使用 pnpm 安装',
   });
   assert.equal(saved.knowledge.projectId, memory.id);
@@ -74,7 +74,7 @@ test('memory MCP resolves the code project association and leaves unlinked proje
   const unlinked = createProjectMcpRuntime({ directory: root, profile: 'default', interactionOnly: true,
     taskId: 'memory-unlinked-task', chatId: 'memory-unlinked-chat', developmentMemory: {} });
   cleanups.push(() => unlinked.store.close());
-  const pending = unlinked.callTool('dingrobot_save_development_memory', {
+  const pending = unlinked.callTool('local_agent_save_development_memory', {
     scope: 'project', kind: 'convention', title: '缓存策略', content: '缓存采用 Redis',
   });
   assert.equal(pending.knowledge.status, 'pending');

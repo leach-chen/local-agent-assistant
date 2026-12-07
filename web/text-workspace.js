@@ -4,7 +4,7 @@
   function open() {
     if (database) return database;
     database = new Promise((resolve, reject) => {
-      const request = indexedDB.open('dingrobot-text-workspace-v1', 1);
+      const request = indexedDB.open('local-agent-assistant-text-workspace-v1', 1);
       request.onupgradeneeded = () => { request.result.createObjectStore('documents', { keyPath: 'id' }); request.result.createObjectStore('meta'); };
       request.onsuccess = () => { request.result.onversionchange = () => { request.result.close(); database = null; }; resolve(request.result); };
       request.onerror = () => reject(request.error);

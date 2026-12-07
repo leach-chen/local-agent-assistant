@@ -12,7 +12,7 @@ const { createApp } = require('./helpers/create-app');
 const { describeLocalFile } = require('../src/local-file-locations');
 
 test('dropped files are located only when metadata and content identify a unique candidate', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-dropped-text-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dropped-text-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, '拖入 & log.txt'); fs.writeFileSync(file, 'original');
   const otherDirectory = path.join(directory, 'other'); fs.mkdirSync(otherDirectory);
@@ -35,7 +35,7 @@ test('dropped files are located only when metadata and content identify a unique
 });
 
 test('native text file records survive restart and reject unknown files and conflicting saves', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-native-text-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-native-text-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, '中文 & notes.txt');
   fs.writeFileSync(file, 'original');
@@ -62,11 +62,11 @@ test('native text file records survive restart and reject unknown files and conf
   fs.writeFileSync(file, 'external modification');
   await assert.rejects(restored.write(entry.id, saved.version, Readable.from(['must not overwrite'])), error => error.statusCode === 409);
   assert.equal(fs.readFileSync(file, 'utf8'), 'external modification');
-  assert.deepEqual(fs.readdirSync(directory).filter(name => name.startsWith('.dingrobot-text-')), []);
+  assert.deepEqual(fs.readdirSync(directory).filter(name => name.startsWith('.local-agent-assistant-text-')), []);
 });
 
 test('native text HTTP reads and writes only selected files and rejects remote requests', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-native-text-http-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-native-text-http-'));
   const file = path.join(directory, '日志.txt'); fs.writeFileSync(file, 'first line\n中文');
   const app = createApp({ store: new ConfigStore(path.join(directory, 'state')), localTextFilePicker: async () => [file],
     listener: { client: null, async start() {}, async stop() {} } });

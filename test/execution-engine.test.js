@@ -15,7 +15,7 @@ const {
 const { createMcpInvocation, listBuiltinMcps } = require('../src/builtin-mcp-registry');
 
 function temporaryStore(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-execution-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-execution-'));
   let store = new ExecutionStore(directory);
   t.after(() => {
     store.close();
@@ -28,15 +28,15 @@ test('SQLite execution store persists configuration and applies its schema versi
   const fixture = temporaryStore(t);
   assert.equal(fixture.store.directory, fixture.directory);
   assert.equal(fixture.store.db.pragma('user_version', { simple: true }), 30);
-  assert.deepEqual(fixture.store.getSettings().enabledMcps, ['playwright', 'dingrobot']);
+  assert.deepEqual(fixture.store.getSettings().enabledMcps, ['playwright', 'local-agent']);
   assert.equal(fixture.store.getSettings().enabled, true);
   assert.equal(Object.hasOwn(fixture.store.getSettings(), 'fallbackEnabled'), false);
   assert.equal(fixture.store.getSettings().replyEnabled, true);
   assert.match(fixture.store.getSettings().botAgentInstructions, /只能访问用户在本地知识库配置中列出的目录/);
   assert.equal(fixture.store.getSettings().assistantAgentInstructions, '');
   const rule = fixture.store.save('rules', {
-    name: '时间', enabled: true, matchMode: 'exact', triggers: ['现在几点'],
-    action: { type: 'local', capability: 'system.time' },
+    name: '环境信息', enabled: true, matchMode: 'exact', triggers: ['查看本机环境'],
+    action: { type: 'local', capability: 'system.info' },
   });
   fixture.store.saveSettings({ enabled: true, allowedStaffIds: ['staff-1'] });
 
@@ -91,7 +91,7 @@ test('Playwright MCP is enabled by default on upgrade but a saved opt-out remain
   const fixture = temporaryStore(t);
   fixture.store.saveSettings({ ...fixture.store.getSettings(), enabledMcps: [] });
   fixture.store.db.exec('PRAGMA user_version = 10');
-  assert.deepEqual(fixture.reopen().getSettings().enabledMcps, ['playwright', 'dingrobot']);
+  assert.deepEqual(fixture.reopen().getSettings().enabledMcps, ['playwright', 'local-agent']);
 
   fixture.store.saveSettings({ ...fixture.store.getSettings(), enabledMcps: [] });
   assert.deepEqual(fixture.reopen().getSettings().enabledMcps, []);
@@ -181,8 +181,8 @@ test('rules match deterministically and require both global enablement and an al
   const store = fixture.store;
   store.saveSettings({ enabled: true, allowedStaffIds: ['staff-1'], fallbackEnabled: false, workingDirectory: fixture.directory });
   const rule = store.save('rules', {
-    name: '时间', enabled: true, matchMode: 'contains', triggers: ['現在几点', '现在几点'],
-    action: { type: 'local', capability: 'system.time' },
+    name: '环境信息', enabled: true, matchMode: 'contains', triggers: ['查看本机环境', '查看本机环境'],
+    action: { type: 'local', capability: 'system.info' },
   });
   const engine = new ExecutionEngine({
     store,
@@ -190,9 +190,9 @@ test('rules match deterministically and require both global enablement and an al
     agentRunner: async () => ({ output: '智能体已处理', sessionId: '' }),
   });
 
-  assert.deepEqual(findMatches('帮我查一下现在几点，谢谢', [rule]).map((item) => item.id), [rule.id]);
-  assert.match(await engine.process({ text: '现在几点', senderStaffId: 'staff-2' }), /不在允许名单/);
-  assert.match(await engine.process({ text: '现在几点', senderStaffId: 'staff-1' }), /2026/);
+  assert.deepEqual(findMatches('帮我查看本机环境，谢谢', [rule]).map((item) => item.id), [rule.id]);
+  assert.match(await engine.process({ text: '查看本机环境', senderStaffId: 'staff-2' }), /不在允许名单/);
+  assert.match(await engine.process({ text: '查看本机环境', senderStaffId: 'staff-1' }), /Node.js/);
   assert.equal(await engine.process({ text: '一个没有配置的请求', senderStaffId: 'staff-1' }), '智能体已处理');
   assert.equal(engine.preview('一个没有配置的请求').route, 'agent');
 });
@@ -206,7 +206,7 @@ test('unmatched robot and assistant messages expose only enabled workflows to ag
   });
   fixture.store.save('workflows', {
     name: '停用流程', enabled: false,
-    steps: [{ type: 'local', capability: 'system.time' }],
+    steps: [{ type: 'local', capability: 'system.info' }],
   });
   const calls = [];
   const engine = new ExecutionEngine({
@@ -367,8 +367,8 @@ test('workflow runs local actions in order and the router refuses ambiguous matc
   const workflow = store.save('workflows', {
     name: '本地检查', enabled: true,
     steps: [
-      { type: 'local', capability: 'system.time' },
-      { type: 'local', capability: 'system.time' },
+      { type: 'local', capability: 'system.info' },
+      { type: 'local', capability: 'system.info' },
     ],
   });
   store.save('rules', {
@@ -381,11 +381,11 @@ test('workflow runs local actions in order and the router refuses ambiguous matc
 
   store.save('rules', {
     name: '重复规则', enabled: true, matchMode: 'exact', triggers: ['运行检查'],
-    action: { type: 'local', capability: 'system.time' },
+    action: { type: 'local', capability: 'system.info' },
   });
   store.save('rules', {
     name: '同义重复规则', enabled: true, matchMode: 'exact', triggers: ['执行本地检查'],
-    action: { type: 'local', capability: 'system.time' },
+    action: { type: 'local', capability: 'system.info' },
   });
   assert.match(await engine.process({ text: '执行本地检查', senderStaffId: 'staff-1' }), /同时匹配多条规则/);
 });
@@ -435,8 +435,8 @@ test('execution results use the Markdown reply method when enabled', async (t) =
     replyEnabled: true,
   });
   fixture.store.save('rules', {
-    name: '时间', enabled: true, matchMode: 'exact', triggers: ['现在几点'],
-    action: { type: 'local', capability: 'system.time' },
+    name: '环境信息', enabled: true, matchMode: 'exact', triggers: ['查看本机环境'],
+    action: { type: 'local', capability: 'system.info' },
   });
   const sent = [];
   const engine = new ExecutionEngine({
@@ -448,15 +448,15 @@ test('execution results use the Markdown reply method when enabled', async (t) =
   });
 
   const result = await engine.process({
-    text: '现在几点',
+    text: '查看本机环境',
     senderStaffId: 'staff-1',
     sessionWebhook: 'https://oapi.dingtalk.com/robot/send?token=private',
   });
 
   assert.equal(sent.length, 1);
   assert.equal(sent[0][0], 'https://oapi.dingtalk.com/robot/send?token=private');
-  assert.match(sent[0][1], /^本机时间：/);
-  assert.match(sent[0][1], /2026/);
+  assert.match(sent[0][1], /^操作系统：/);
+  assert.match(sent[0][1], /Node.js/);
   assert.match(result, /已回复钉钉会话/);
 });
 
@@ -464,8 +464,8 @@ test('execution results finalize an existing AI card instead of sending a duplic
   const fixture = temporaryStore(t);
   fixture.store.saveSettings({ enabled: true, allowedStaffIds: ['staff-1'], replyEnabled: true });
   fixture.store.save('rules', {
-    name: '时间', enabled: true, matchMode: 'exact', triggers: ['现在几点'],
-    action: { type: 'local', capability: 'system.time' },
+    name: '环境信息', enabled: true, matchMode: 'exact', triggers: ['查看本机环境'],
+    action: { type: 'local', capability: 'system.info' },
   });
   const updates = [];
   let markdownCalls = 0;
@@ -478,14 +478,14 @@ test('execution results finalize an existing AI card instead of sending a duplic
   });
 
   const result = await engine.process({
-    text: '现在几点', senderStaffId: 'staff-1',
+    text: '查看本机环境', senderStaffId: 'staff-1',
     sessionWebhook: 'https://oapi.dingtalk.com/robot/send?token=private',
     aiCard: { outTrackId: 'track-1', contentKey: 'content' },
   });
 
   assert.equal(updates.length, 1);
   assert.equal(updates[0][0].outTrackId, 'track-1');
-  assert.match(updates[0][1], /^本机时间：/);
+  assert.match(updates[0][1], /^操作系统：/);
   assert.equal(markdownCalls, 0);
   assert.match(result, /已更新钉钉 AI 卡片/);
 });
@@ -665,7 +665,7 @@ test('agent adapters build argument arrays without shell command interpolation',
 });
 
 test('TDDC model listing keeps user provider config while isolating Skill and database writes', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-tddc-models-test-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-tddc-models-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const configDirectory = path.join(directory, 'user-config');
   const isolatedRoot = path.join(directory, 'isolated');
@@ -715,7 +715,7 @@ test('TDDC model listing keeps user provider config while isolating Skill and da
 });
 
 test('TDDC execution keeps provider and MCP settings while isolating persistent runtime writes', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-tddc-run-test-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-tddc-run-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const configDirectory = path.join(directory, 'user-config');
   const runtimeRoot = path.join(directory, 'app-data', 'tddc-runtime');
@@ -766,7 +766,7 @@ test('TDDC execution keeps provider and MCP settings while isolating persistent 
 });
 
 test('Codex execution uses an isolated writable home while preserving login and model config', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-codex-run-test-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-codex-run-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const sourceHome = path.join(directory, 'user-codex');
   const runtimeHome = path.join(directory, 'app-data', 'codex-runtime');
@@ -804,7 +804,7 @@ args = ["--token", "secret-value"]
 
 test('Codex runner starts with the application runtime home and skips the repository check', async (t) => {
   if (process.platform === 'win32') return t.skip('uses a Unix executable fixture');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-codex-runner-test-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-codex-runner-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const commandDirectory = path.join(directory, 'bin');
   const sourceHome = path.join(directory, 'user-codex');
@@ -848,7 +848,7 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
 
 test('OpenCode runner uses its own application runtime directory', async (t) => {
   if (process.platform === 'win32') return t.skip('uses a Unix executable fixture');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-opencode-runner-test-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-opencode-runner-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const commandDirectory = path.join(directory, 'bin');
   const userConfigDirectory = path.join(directory, 'user-config');
@@ -903,7 +903,7 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
 
 test('TDDC runner uses the application runtime directory instead of global OpenCode data', async (t) => {
   if (process.platform === 'win32') return t.skip('uses a Unix executable fixture');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-tddc-runner-test-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-tddc-runner-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const commandDirectory = path.join(directory, 'bin');
   const userConfigDirectory = path.join(directory, 'user-config');
@@ -999,8 +999,8 @@ test('agent output parser hides protocol placeholders and reports failed TDDC to
 test('agent process queue defaults to five concurrent tasks and queues the remainder', async () => {
   assert.equal(DEFAULT_MAX_CONCURRENT_AGENT_PROCESSES, 5);
   assert.equal(configuredAgentConcurrency({}), 5);
-  assert.equal(configuredAgentConcurrency({ DINGBOT_AGENT_CONCURRENCY: '3' }), 3);
-  assert.equal(configuredAgentConcurrency({ DINGBOT_AGENT_CONCURRENCY: '50' }), 5);
+  assert.equal(configuredAgentConcurrency({ LOCAL_AGENT_ASSISTANT_CONCURRENCY: '3' }), 3);
+  assert.equal(configuredAgentConcurrency({ LOCAL_AGENT_ASSISTANT_CONCURRENCY: '50' }), 5);
 
   const queue = new AgentProcessQueue(2);
   const gates = Array.from({ length: 4 }, () => {
@@ -1052,10 +1052,10 @@ test('agent process queue removes a cancelled task before it starts', async () =
 });
 
 test('built-in MCP registry injects the same server definition into each supported CLI without global changes', () => {
-  const mcps = listBuiltinMcps(['playwright', 'dingrobot']);
+  const mcps = listBuiltinMcps(['playwright', 'local-agent']);
   assert.equal(mcps.length, 2);
   assert.deepEqual(mcps.map(({ id, enabled }) => ({ id, enabled })), [
-    { id: 'dingrobot', enabled: true },
+    { id: 'local-agent', enabled: true },
     { id: 'playwright', enabled: true },
   ]);
 
@@ -1063,8 +1063,8 @@ test('built-in MCP registry injects the same server definition into each support
   assert.equal(claude.args[0], '--strict-mcp-config');
   assert.equal(claude.args[1], '--mcp-config');
   assert.ok(JSON.parse(claude.args[2]).mcpServers.playwright);
-  const project = createMcpInvocation('claude', ['dingrobot'], { profile: 'central', mode: 'central' });
-  assert.ok(JSON.parse(project.args[2]).mcpServers.dingrobot);
+  const project = createMcpInvocation('claude', ['local-agent'], { profile: 'central', mode: 'central' });
+  assert.ok(JSON.parse(project.args[2]).mcpServers['local-agent']);
   const workflowContext = {
     workflowDispatch: { input: { text: '运行工作流' }, runtimeContext: { mode: 'worker' } },
   };
@@ -1126,7 +1126,7 @@ test('built-in MCP registry injects the same server definition into each support
 
 test('agent runner does not count diagnostic stderr against its answer-output limit', async (t) => {
   if (process.platform === 'win32') return t.skip('uses a Unix executable fixture');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-agent-runner-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agent-runner-'));
   const command = path.join(directory, 'claude');
   fs.writeFileSync(command, '#!/usr/bin/env node\nprocess.stderr.write("x".repeat(100 * 1024));\nprocess.stdout.write("a".repeat(100 * 1024));\n');
   fs.chmodSync(command, 0o755);
@@ -1143,7 +1143,7 @@ test('agent runner does not count diagnostic stderr against its answer-output li
 
 test('cancelling an agent terminates its descendant process group', async (t) => {
   if (process.platform === 'win32') return t.skip('uses POSIX process groups');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-agent-cancel-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agent-cancel-'));
   const command = path.join(directory, 'codex');
   const descendantPidFile = path.join(directory, 'descendant.pid');
   fs.writeFileSync(command, `#!/usr/bin/env node
@@ -1290,7 +1290,7 @@ test('web assistant uses configured agent capabilities and keeps a resettable pr
   const skillPath = path.join(skillDirectory, 'SKILL.md');
   fs.writeFileSync(skillPath, '# Review\n\n检查实际代码后再回答。\n');
   fixture.store.saveSettings({
-    agent: 'codex', model: 'gpt-test', enabledMcps: ['dingrobot'],
+    agent: 'codex', model: 'gpt-test', enabledMcps: ['local-agent'],
     botAgentInstructions: '仅机器人约束', assistantAgentInstructions: '仅限测试约束',
     knowledgeBases: [{ path: fixture.directory, description: '测试项目的代码和配置' }],
     customSkills: [{ id: 'skill_review_01', name: '代码审查', description: '检查代码', path: skillPath }],
@@ -1327,7 +1327,7 @@ test('web assistant uses configured agent capabilities and keeps a resettable pr
   assert.equal(calls[0].model, 'gpt-test');
   assert.equal(calls[0].cwd, projectDirectory);
   assert.equal(calls[0].autoApprovePermissions, true);
-  assert.deepEqual(calls[0].enabledMcps, ['dingrobot', '__assistant_interaction']);
+  assert.deepEqual(calls[0].enabledMcps, ['local-agent', '__assistant_interaction']);
   assert.match(calls[1].prompt, /screen\.png/);
   assert.match(calls[1].prompt, /单文件读取例外/);
   assert.match(calls[1].prompt, /不得执行附件/);
@@ -1347,7 +1347,7 @@ test('web assistant uses configured agent capabilities and keeps a resettable pr
   assert.match(calls[0].prompt, /轻量开发 Harness/);
   assert.match(calls[0].prompt, /纯文档\/说明改动跳过代码测试/);
   assert.match(calls[0].prompt, /development-memory-candidate/);
-  assert.match(calls[0].prompt, /dingrobot_request_user_confirmation/);
+  assert.match(calls[0].prompt, /local_agent_request_user_confirmation/);
   assert.doesNotMatch(calls[0].prompt, /仅机器人约束/);
   assert.match(calls[0].prompt, /项目使用文档/);
   assert.equal(calls[1].sessionId, 'assistant-session');

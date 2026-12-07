@@ -11,7 +11,7 @@ const { createApp } = require('./helpers/create-app');
 const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(fs.existsSync);
 
 test('assistant roles are managed separately, selected in chat and run as an ordered orchestration', { skip: !executable, timeout: 60000 }, async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-agents-ui-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agents-ui-'));
   const projectDirectory = path.join(directory, 'project'); fs.mkdirSync(projectDirectory);
   const calls = [];
   const app = createApp({ store: new ConfigStore(path.join(directory, 'state')),
@@ -77,7 +77,10 @@ test('assistant roles are managed separately, selected in chat and run as an ord
   assert.ok(agentGroup);
   await page.locator('#assistant-agent-group-close').click();
   await page.locator('#assistant-agent-group-filter').selectOption(agentGroup.id);
-  await page.locator('#assistant-agent-templates .assistant-agent-template').filter({ hasText: '开发助手' }).click();
+  assert.equal(await page.locator('#assistant-agent-templates').count(), 0);
+  assert.match(await page.locator('#assistant-agent-detail').textContent(), /从空白配置开始/);
+  await page.locator('#assistant-agent-add').click();
+  assert.equal(await page.locator('#assistant-agent-name').inputValue(), '');
   assert.equal(await page.locator('#assistant-agent-model-field').isHidden(), true);
   assert.deepEqual(await page.locator('#assistant-role-engine option').evaluateAll(options => options.map(option => option.value)), ['inherit', 'codex', 'opencode']);
   await page.locator('#assistant-role-engine').selectOption('opencode');

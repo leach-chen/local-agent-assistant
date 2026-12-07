@@ -17,7 +17,7 @@ test('QR code content validation preserves input and applies a byte limit', () =
 });
 
 test('QR code generator returns a PNG data URL', async () => {
-  const imageDataUrl = await generateQrCodeDataUrl('DingRobot 二维码验证');
+  const imageDataUrl = await generateQrCodeDataUrl('本地智能助手二维码验证');
   assert.match(imageDataUrl, /^data:image\/png;base64,/);
   assert.ok(imageDataUrl.length > 500);
 });
@@ -31,7 +31,7 @@ test('QR code item validation supports editable titles and empty saved content',
 });
 
 test('QR code item API creates, updates, lists, deletes, and persists local data', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-qr-codes-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-qr-codes-'));
   let appClosed = false;
   let reopened;
   const app = createApp({

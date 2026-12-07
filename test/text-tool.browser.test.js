@@ -16,7 +16,7 @@ const executable = [process.env.TEXT_TOOL_BROWSER,
 ].find(file => file && fs.existsSync(file));
 
 test('native text opening remembers paths for copy and reveal, including after reload', { skip: !executable, timeout: 60000 }, async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-native-text-ui-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-native-text-ui-'));
   const file = path.join(directory, '中文 & log.txt'); fs.writeFileSync(file, 'original\n中文');
   const secondFile = path.join(directory, 'second.log'); fs.writeFileSync(secondFile, 'second log');
   let selections = 0;
@@ -79,7 +79,7 @@ test('native text opening remembers paths for copy and reveal, including after r
 });
 
 test('dropping a file associates its source without a file picker and remembers it after reload', { skip: !executable, timeout: 60000 }, async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-dropped-text-ui-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dropped-text-ui-'));
   const file = path.join(directory, '拖入 & notes.txt'); fs.writeFileSync(file, 'dragged original\n中文');
   const stat = fs.statSync(file);
   let discoveries = 0; let pickers = 0; let reveals = 0;
@@ -120,7 +120,7 @@ test('dropping a file associates its source without a file picker and remembers 
 });
 
 test('text tool edits, replaces, restores drafts and saves through native file handles', { skip: !executable, timeout: 90000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-text-ui-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-text-ui-'));
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true, executablePath: executable });

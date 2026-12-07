@@ -93,7 +93,7 @@ function playwrightServerConfig({ directory, profile = 'default', playwrightHead
     const system = findSystemBrowser();
     return { command: process.execPath,
       args: [mcpCli, '--extension', '--browser', system?.browser === 'msedge' ? 'msedge' : 'chrome', '--output-dir', path.join(paths.data, 'browser-output')],
-      env: { ...Object.fromEntries(['DINGBOT_HOME', 'TMPDIR', 'TMP', 'TEMP', 'npm_config_cache'].map(key => [key, env[key]])),
+      env: { ...Object.fromEntries(['LOCAL_AGENT_ASSISTANT_HOME', 'TMPDIR', 'TMP', 'TEMP', 'npm_config_cache'].map(key => [key, env[key]])),
         PLAYWRIGHT_BROWSERS_PATH: browserCache(directory) } };
   }
   const browserArgs = status.executablePath
@@ -107,7 +107,7 @@ function playwrightServerConfig({ directory, profile = 'default', playwrightHead
   return {
     command: process.execPath,
     args: [mcpCli, ...browserArgs, ...(playwrightHeadless === true ? ['--headless'] : []), ...sessionArgs, '--output-dir', path.join(paths.data, 'browser-output')],
-    env: { ...Object.fromEntries(['DINGBOT_HOME', 'TMPDIR', 'TMP', 'TEMP', 'npm_config_cache'].map(key => [key, env[key]])), PLAYWRIGHT_BROWSERS_PATH: browserCache(directory) },
+    env: { ...Object.fromEntries(['LOCAL_AGENT_ASSISTANT_HOME', 'TMPDIR', 'TMP', 'TEMP', 'npm_config_cache'].map(key => [key, env[key]])), PLAYWRIGHT_BROWSERS_PATH: browserCache(directory) },
   };
 }
 

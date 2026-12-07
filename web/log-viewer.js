@@ -13,7 +13,7 @@
   const ROW_HEIGHT = 24;
   // A bounded scroll track avoids browser height limits on million-line files.
   const MAX_TRACK_HEIGHT = 8000000;
-  const WRAP_KEY = 'dingrobot-log-wrap-v1';
+  const WRAP_KEY = 'local-agent-assistant-log-wrap-v1';
   let wrapLines = false;
   try { wrapLines = localStorage.getItem(WRAP_KEY) === 'true'; } catch {}
   byId('wrap').checked = wrapLines;
@@ -29,7 +29,7 @@
   let restoringWorkspace = true;
   let workspaceTimer;
   let wholeWord = false;
-  const TAB_DRAG_TYPE = 'application/x-dingrobot-text-tab';
+  const TAB_DRAG_TYPE = 'application/x-local-agent-assistant-text-tab';
   let draggedTab = null;
   let tabDropTarget = null;
   let analysisUi;

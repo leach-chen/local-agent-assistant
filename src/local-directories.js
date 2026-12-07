@@ -23,7 +23,7 @@ function directoryPickerCommand(platform = process.platform, persistent = false)
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
-public static class DingbotDirectoryDialog {
+public static class LocalAgentAssistantDirectoryDialog {
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
@@ -104,29 +104,29 @@ public static class DingbotDirectoryDialog {
       '$owner.Opacity = 0',
       '$owner.Show()',
       '$owner.Activate()',
-      'try { if ([DingbotDirectoryDialog]::Show($picker, $owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($picker.SelectedPath) } } finally { $picker.Dispose(); $owner.Close(); $owner.Dispose() }',
+      'try { if ([LocalAgentAssistantDirectoryDialog]::Show($picker, $owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($picker.SelectedPath) } } finally { $picker.Dispose(); $owner.Close(); $owner.Dispose() }',
     ];
     let script = [...initialization, ...selection].join('\n');
     if (persistent) script = [...initialization,
       '[Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)',
-      'function Select-DingbotDirectory {',
+      'function Select-LocalAgentAssistantDirectory {',
       ...selection.map((line) => line.replace('[Console]::Write($picker.SelectedPath)', '$picker.SelectedPath')),
       '}',
-      'function Select-DingbotFile {',
+      'function Select-LocalAgentAssistantFile {',
       ...selection.map(line => line.replace('FolderBrowserDialog', 'OpenFileDialog').replace('$picker.Description', '$picker.Title').replace('选择本机目录', '选择文本工具中对应的原文件').replace('$picker.ShowNewFolderButton = $true', '$picker.Multiselect = $false').replace('[Console]::Write($picker.SelectedPath)', '$picker.FileName')),
       '}',
-      'function Select-DingbotFiles {',
+      'function Select-LocalAgentAssistantFiles {',
       ...selection.map(line => line.replace('FolderBrowserDialog', 'OpenFileDialog').replace('$picker.Description', '$picker.Title').replace('选择本机目录', '打开文本文件').replace('$picker.ShowNewFolderButton = $true', '$picker.Multiselect = $true').replace('[Console]::Write($picker.SelectedPath)', '$picker.FileNames')),
       '}',
-      'function Reveal-DingbotLocation([string]$target) {',
-      '  $parent = [DingbotDirectoryDialog]::Reveal($target)',
+      'function Reveal-LocalAgentAssistantLocation([string]$target) {',
+      '  $parent = [LocalAgentAssistantDirectoryDialog]::Reveal($target)',
       '  $shell = New-Object -ComObject Shell.Application',
       '  try {',
       '    for ($attempt = 0; $attempt -lt 40; $attempt++) {',
       '      foreach ($window in $shell.Windows()) {',
       '        try {',
       '          if ([string]$window.Document.Folder.Self.Path -and ([string]$window.Document.Folder.Self.Path).TrimEnd([char]92) -eq $parent.TrimEnd([char]92)) {',
-      '            [DingbotDirectoryDialog]::FocusWindow([IntPtr]$window.HWND)',
+      '            [LocalAgentAssistantDirectoryDialog]::FocusWindow([IntPtr]$window.HWND)',
       '            return',
       '          }',
       '        } catch {}',
@@ -136,7 +136,7 @@ public static class DingbotDirectoryDialog {
       '    throw "未能显示对应的资源管理器窗口，请重试。"',
       '  } finally { if ($null -ne $shell) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) } }',
       '}',
-      'function Find-DingbotDroppedFiles($names) {',
+      'function Find-LocalAgentAssistantDroppedFiles($names) {',
       '  $shell = New-Object -ComObject Shell.Application',
       '  try {',
       '    foreach ($window in $shell.Windows()) {',
@@ -159,11 +159,11 @@ public static class DingbotDirectoryDialog {
       '    $command = ConvertFrom-Json -InputObject $line',
       '    $selected = $null',
       '    $paths = @()',
-      '    if ($command.action -eq "select") { $selected = [string](Select-DingbotDirectory); if (!$selected) { $selected = $null } }',
-      '    elseif ($command.action -eq "select-file") { $selected = [string](Select-DingbotFile); if (!$selected) { $selected = $null } }',
-      '    elseif ($command.action -eq "select-files") { $paths = @(Select-DingbotFiles) }',
-      '    elseif ($command.action -eq "find-dropped-files") { $paths = @(Find-DingbotDroppedFiles @($command.names)) }',
-      '    elseif ($command.action -eq "reveal") { Reveal-DingbotLocation ([string]$command.path) }',
+      '    if ($command.action -eq "select") { $selected = [string](Select-LocalAgentAssistantDirectory); if (!$selected) { $selected = $null } }',
+      '    elseif ($command.action -eq "select-file") { $selected = [string](Select-LocalAgentAssistantFile); if (!$selected) { $selected = $null } }',
+      '    elseif ($command.action -eq "select-files") { $paths = @(Select-LocalAgentAssistantFiles) }',
+      '    elseif ($command.action -eq "find-dropped-files") { $paths = @(Find-LocalAgentAssistantDroppedFiles @($command.names)) }',
+      '    elseif ($command.action -eq "reveal") { Reveal-LocalAgentAssistantLocation ([string]$command.path) }',
       '    else { throw "不支持的系统窗口操作。" }',
       '    $result = @{ id = $command.id; ok = $true; path = $selected; paths = $paths }',
       '  } catch { $result = @{ id = $command.id; ok = $false; error = $_.Exception.Message } }',
@@ -336,7 +336,7 @@ class LocalDirectoryService {
     const target = await this.resolve(rootId, parts);
     return this.locked(target, async () => {
       this.checkVersion(await this.stat({ rootId, parts, kind: 'file' }), version);
-      const temporary = path.join(path.dirname(target), `.dingrobot-save-${crypto.randomUUID()}.tmp`);
+      const temporary = path.join(path.dirname(target), `.local-agent-assistant-save-${crypto.randomUUID()}.tmp`);
       try {
         const mode = (await fsp.stat(target)).mode;
         await fsp.writeFile(temporary, bytes, { flag: 'wx', mode });

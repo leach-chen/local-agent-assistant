@@ -101,7 +101,7 @@ test('direct memory requires a standalone user request and an unambiguous scope'
 });
 
 test('explicit memory activates through JSON and streaming chat without running an agent', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-explicit-memory-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-explicit-memory-'));
   let agentCalls = 0;
   let prompt = '';
   const app = createApp({
@@ -201,7 +201,7 @@ test('development memory output filter streams normal text and hides a split can
 });
 
 test('project scanner reads bounded project guides and derives scripts without traversing source files', async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-dev-knowledge-scan-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dev-knowledge-scan-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, 'AGENTS.md'), 'Use the existing service patterns.');
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
@@ -219,8 +219,8 @@ test('project scanner reads bounded project guides and derives scripts without t
 });
 
 test('development knowledge API manages scoped notes and project chat receives multi-repository context', async (t) => {
-  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-dev-knowledge-api-'));
-  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-dev-knowledge-project-'));
+  const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dev-knowledge-api-'));
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dev-knowledge-project-'));
   t.after(() => {
     fs.rmSync(dataDirectory, { recursive: true, force: true });
     fs.rmSync(workspace, { recursive: true, force: true });

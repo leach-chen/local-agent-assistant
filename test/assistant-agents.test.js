@@ -11,7 +11,7 @@ const { resolveAssistantTarget } = require('../src/assistant-agents');
 const { ExecutionEngine } = require('../src/execution-engine');
 
 async function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-agents-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agents-'));
   const projectPath = path.join(directory, 'project'); fs.mkdirSync(projectPath);
   const firstKnowledge = path.join(directory, 'specifications'); const secondKnowledge = path.join(directory, 'other');
   fs.mkdirSync(firstKnowledge); fs.mkdirSync(secondKnowledge);
@@ -32,7 +32,7 @@ async function fixture(t) {
   };
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} },
     agentRunner: runAgent });
-  app.automation.saveSettings({ ...app.automation.getSettings(), enabled: false, agent: 'codex', enabledMcps: ['dingrobot'],
+  app.automation.saveSettings({ ...app.automation.getSettings(), enabled: false, agent: 'codex', enabledMcps: ['local-agent'],
     knowledgeBases: [{ path: firstKnowledge, description: '项目开发规范' }, { path: secondKnowledge, description: '无关资料' }] });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {

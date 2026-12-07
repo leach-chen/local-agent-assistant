@@ -1,11 +1,11 @@
 {
-  "name": "dingrobot",
+  "name": "local-agent-assistant",
   "version": "0.1.0",
-  "description": "DingRobot central and worker agent for DingTalk",
+  "description": "Local intelligent assistant with local CLI, MCP tools, and DingTalk worker modes",
   "type": "commonjs",
   "main": "src/index.js",
   "bin": {
-    "dingrobot": "./bin/cli.js"
+    "local-agent": "./bin/cli.js"
   },
   "files": [
     "bin/",

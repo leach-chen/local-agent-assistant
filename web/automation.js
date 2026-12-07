@@ -62,7 +62,9 @@ function handleAgentConfigEdit(event) {
 }
 
 function actionLabel(action) {
-  if (action.type === 'local') return action.capability === 'system.time' ? '本地能力：本机时间' : '本地能力已移除：Git 状态';
+  if (action.type === 'local') return action.capability === 'git.status'
+    ? `本地能力：项目 Git 概况（${action.directory}）`
+    : '本地能力：本机环境信息';
   if (action.type === 'command') {
     const runMode = action.runMode === 'background' ? '后台启动' : '等待完成';
     return `自定义命令行（${runMode}）：${action.commandLine || [action.command, ...(action.args || [])].join(' ')}`;
@@ -256,7 +258,7 @@ function renderWorkflows() {
     head.append(title, actions);
     const steps = document.createElement('p');
     steps.textContent = workflow.steps.map((step, index) => {
-      if (step.type === 'local') return `${index + 1}. ${step.capability === 'system.time' ? '本机时间' : '已移除：Git 状态'}`;
+      if (step.type === 'local') return `${index + 1}. ${step.capability === 'git.status' ? `Git 概况：${step.directory}` : '本机环境信息'}`;
       if (step.type === 'http') return `${index + 1}. HTTP：${step.method} ${step.url}`;
       if (step.type === 'assistant') {
         const target = automationData.assistantTargets?.find((item) => item.id === step.assistantTarget);
@@ -894,6 +896,9 @@ async function saveAiCardSettings(event) {
 function setActionFields() {
   const type = autoById('rule-action-type').value;
   autoById('rule-local-field').hidden = type !== 'local';
+  const localNeedsDirectory = type === 'local' && autoById('rule-capability').value === 'git.status';
+  autoById('rule-local-directory-field').hidden = !localNeedsDirectory;
+  autoById('rule-local-directory').required = localNeedsDirectory;
   autoById('rule-http-fields').hidden = type !== 'http';
   if (type === 'http' && !autoById('rule-http-fields').childElementCount) {
     autoById('rule-http-fields').append(createHttpFields());
@@ -1016,7 +1021,10 @@ function editRule(rule) {
   autoById('rule-triggers').value = rule.triggers.join('\n');
   autoById('rule-match-mode').value = rule.matchMode;
   autoById('rule-action-type').value = rule.action.type;
-  if (rule.action.type === 'local') autoById('rule-capability').value = rule.action.capability;
+  if (rule.action.type === 'local') {
+    autoById('rule-capability').value = rule.action.capability;
+    autoById('rule-local-directory').value = rule.action.directory || '';
+  }
   else if (rule.action.type === 'command') {
     autoById('rule-command-line').value = rule.action.commandLine || [rule.action.command, ...(rule.action.args || [])].join(' ');
     autoById('rule-command-run-mode').value = rule.action.runMode === 'background' ? 'background' : 'wait';
@@ -1039,7 +1047,7 @@ function rulePayload(extra = {}) {
     matchMode: autoById('rule-match-mode').value,
     enabled: automationData.rules.find((rule) => rule.id === autoById('rule-id').value)?.enabled ?? true,
     action: type === 'local'
-      ? { type, capability: autoById('rule-capability').value }
+      ? { type, capability: autoById('rule-capability').value, directory: autoById('rule-local-directory').value.trim() }
       : (type === 'command'
         ? {
           type,
@@ -1078,7 +1086,7 @@ async function saveRule(payload = null) {
   }
 }
 
-function addWorkflowStep(step = { type: 'agent', capability: 'system.time', prompt: '' }) {
+function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prompt: '' }) {
   const row = document.createElement('div');
   row.className = 'workflow-step';
   const type = document.createElement('select');
@@ -1103,13 +1111,20 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.time', prom
   const capability = document.createElement('select');
   capability.className = 'workflow-step-capability';
   capability.setAttribute('aria-label', '本地能力');
-  for (const [value, label] of [['system.time', '查询本机时间']]) {
+  for (const [value, label] of [['system.info', '本机环境信息'], ['git.status', '项目 Git 概况（只读）']]) {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = label;
     capability.append(option);
   }
-  capability.value = step.capability || 'system.time';
+  capability.value = step.capability || 'system.info';
+  const localDirectory = document.createElement('input');
+  localDirectory.className = 'workflow-step-directory';
+  localDirectory.type = 'text';
+  localDirectory.maxLength = 2048;
+  localDirectory.placeholder = 'Git 仓库绝对路径，例如 C:\\Projects\\app';
+  localDirectory.setAttribute('aria-label', 'Git 仓库目录');
+  localDirectory.value = step.directory || '';
   const prompt = document.createElement('textarea');
   prompt.className = 'workflow-step-prompt';
   prompt.maxLength = 2000;
@@ -1125,6 +1140,8 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.time', prom
   httpFields.classList.add('workflow-http-fields');
   const update = () => {
     capability.hidden = type.value !== 'local';
+    localDirectory.hidden = type.value !== 'local' || capability.value !== 'git.status';
+    localDirectory.required = !localDirectory.hidden;
     prompt.hidden = !['agent', 'assistant'].includes(type.value);
     prompt.placeholder = type.value === 'assistant' ? '说明这次调用协作编排要完成的任务' : '描述智能体要完成的任务';
     prompt.setAttribute('aria-label', type.value === 'assistant' ? '协作编排任务说明' : '智能体任务');
@@ -1133,7 +1150,8 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.time', prom
     httpFields.querySelector('.http-url').required = type.value === 'http';
   };
   type.addEventListener('change', update);
-  fields.append(capability, prompt, target, httpFields);
+  capability.addEventListener('change', update);
+  fields.append(capability, localDirectory, prompt, target, httpFields);
   row.append(type, remove, fields);
   update();
   autoById('workflow-steps').append(row);
@@ -1152,7 +1170,7 @@ function editWorkflow(workflow) {
 function workflowPayload(extra = {}) {
   const steps = [...document.querySelectorAll('.workflow-step')].map((row) => {
     const type = row.querySelector('.workflow-step-type').value;
-    if (type === 'local') return { type, capability: row.querySelector('.workflow-step-capability').value };
+    if (type === 'local') return { type, capability: row.querySelector('.workflow-step-capability').value, directory: row.querySelector('.workflow-step-directory').value.trim() };
     if (type === 'assistant') return { type, assistantTarget: row.querySelector('.workflow-step-assistant-target').value, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
     if (type === 'http') return { type, ...readHttpFields(row.querySelector('.workflow-http-fields')) };
     return { type, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
@@ -1299,6 +1317,7 @@ autoById('agent-model-select').addEventListener('change', () => {
   if (!autoById('agent-model-custom-field').hidden) autoById('agent-model-custom').focus();
 });
 autoById('rule-action-type').addEventListener('change', setActionFields);
+autoById('rule-capability').addEventListener('change', setActionFields);
 autoById('central-allow-all-staff').addEventListener('change', (event) => {
   autoById('allowed-staff-ids').disabled = event.currentTarget.checked;
 });

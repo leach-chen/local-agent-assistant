@@ -9,7 +9,7 @@ const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = requi
 const { AssistantGeneratedFileStore } = require('../src/assistant-generated-files');
 
 test('generated output files are recent, bounded, and inside an allowed execution root', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-output-files-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-output-files-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const startedAt = Date.now();
   const markdownPath = path.join(directory, '交付说明.md');
@@ -33,7 +33,7 @@ test('generated output files are recent, bounded, and inside an allowed executio
 });
 
 test('generated file registration persists metadata without copying or deleting the original', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-generated-store-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-generated-store-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const filePath = path.join(directory, 'result.json');
   fs.writeFileSync(filePath, '{"ok":true}');
@@ -52,7 +52,7 @@ test('generated file registration persists metadata without copying or deleting 
 });
 
 test('markdown documents are registered as virtual generated files and resolved when opened', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-generated-markdown-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-generated-markdown-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const chatId = 'assistant-chat-12345678';
   const document = {

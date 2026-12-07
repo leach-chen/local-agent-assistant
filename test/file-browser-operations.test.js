@@ -42,7 +42,7 @@ function directoryHandle(directory, faults = {}) {
   };
 }
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-file-actions-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-file-actions-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, 'source'); const target = path.join(root, 'target');
   fs.mkdirSync(source); fs.mkdirSync(target);

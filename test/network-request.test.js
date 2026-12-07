@@ -53,7 +53,7 @@ test('network request validation allows only safe HTTP URLs and valid request da
 });
 
 test('network request API works in worker and central modes', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-network-tool-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-network-tool-'));
   const upstream = http.createServer((request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ path: request.url }));
@@ -107,7 +107,7 @@ test('network request API works in worker and central modes', async (t) => {
   assert.equal((await deleted.json()).ok, true);
   assert.equal((await (await fetch(`${base}/api/network-requests`)).json()).requests.length, 0);
 
-  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-central-network-tool-'));
+  const centralDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-network-tool-'));
   const central = createApp({
     mode: 'central', store: new ConfigStore(centralDirectory),
     listener: { client: null, async start() {}, async stop() {} },

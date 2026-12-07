@@ -9,7 +9,7 @@ const { ConfigStore } = require('../src/config-store');
 const { createApp } = require('./helpers/create-app');
 
 test('automation HTTP API stores settings, rules, workflows, and previews routing without executing', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-automation-api-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-automation-api-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
@@ -36,10 +36,10 @@ test('automation HTTP API stores settings, rules, workflows, and previews routin
   assert.equal(initial.settings.aiCardContentKey, 'content');
   assert.equal(initial.settings.centralRobotName, '超级中转助手');
   assert.deepEqual(initial.builtinMcps.map(({ id, enabled }) => ({ id, enabled })), [
-    { id: 'dingrobot', enabled: true },
+    { id: 'local-agent', enabled: true },
     { id: 'playwright', enabled: true },
   ]);
-  assert.deepEqual(initial.settings.enabledMcps, ['playwright', 'dingrobot']);
+  assert.deepEqual(initial.settings.enabledMcps, ['playwright', 'local-agent']);
   assert.deepEqual(initial.sessionSettings, {
     expirationMode: 'never',
     customExpirationDays: 30,
@@ -152,7 +152,7 @@ test('automation HTTP API stores settings, rules, workflows, and previews routin
 
   const workflowResponse = await post('/api/automation/workflows', {
     name: '项目诊断',
-    steps: [{ type: 'local', capability: 'system.time' }, { type: 'agent', prompt: '分析上一条结果' }],
+    steps: [{ type: 'local', capability: 'system.info' }, { type: 'agent', prompt: '分析上一条结果' }],
   });
   assert.equal(workflowResponse.status, 200);
   const { workflow } = await workflowResponse.json();
@@ -245,7 +245,7 @@ test('automation HTTP API stores settings, rules, workflows, and previews routin
 });
 
 test('central and client session policies stay separate in the same SQLite database', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-session-profiles-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-session-profiles-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     mode: 'central',

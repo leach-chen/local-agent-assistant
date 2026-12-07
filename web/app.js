@@ -10,10 +10,10 @@ let latestStatus = null;
 let updateCommand = '';
 let directAccessDirty = false;
 let credentialsDirty = false;
-const ASSISTANT_STORAGE_KEY = 'dingrobot-assistant-chats-v2';
-const ASSISTANT_LEGACY_STORAGE_KEY = 'dingrobot-assistant-chat-v1';
-const ASSISTANT_PANEL_COLLAPSED_KEY = 'dingrobot-assistant-conversations-collapsed-v1';
-const ASSISTANT_PROJECTS_COLLAPSED_KEY = 'dingrobot-assistant-projects-collapsed-v1';
+const ASSISTANT_STORAGE_KEY = 'local-agent-assistant-chats-v2';
+const ASSISTANT_LEGACY_STORAGE_KEY = 'local-agent-assistant-chat-v1';
+const ASSISTANT_PANEL_COLLAPSED_KEY = 'local-agent-assistant-conversations-collapsed-v1';
+const ASSISTANT_PROJECTS_COLLAPSED_KEY = 'local-agent-assistant-projects-collapsed-v1';
 const UNASSIGNED_ASSISTANT_PROJECT_ID = '__unassigned__';
 const MAX_ASSISTANT_CHATS = 50;
 function newAssistantChatId() {
@@ -2874,9 +2874,14 @@ async function refresh() {
       request('/api/conversations'),
     ]);
     latestStatus = status;
+    const connectionText = status.connected ? '已连接'
+      : status.connecting ? '正在连接'
+        : status.manuallyDisconnected ? '已断开'
+          : status.error ? '连接异常'
+            : status.configured ? '未连接' : '尚未配置';
     renderConnectionStatus(status.connected);
     byId('connection-label').textContent = status.configured
-      ? (status.connected ? '已连接' : '连接中 / 未连接')
+      ? connectionText
       : '尚未配置';
     byId('client-id-label').textContent = status.configured
       ? `Client ID：${status.clientId}`
@@ -2912,13 +2917,15 @@ async function refresh() {
     if (status.connectionMode === 'direct' && status.mode === 'worker') {
       if (!credentialsDirty && !byId('client-id').matches(':focus')) byId('client-id').value = status.clientId || '';
       byId('connection-label').textContent = status.configured
-        ? (status.connected ? '已连接' : '连接中 / 未连接')
+        ? connectionText
         : '尚未配置';
       byId('client-id-label').textContent = status.configured
         ? `Client ID：${status.clientId}`
         : '配置 Client ID 和 Client Secret 后启动直连';
       setIndicator('connection-indicator', status.configured ? (status.connected ? 'online' : 'warning') : 'idle');
-      byId('listen-label').textContent = status.connected ? '正在监听' : (status.configured ? '等待连接' : '等待配置');
+      byId('listen-label').textContent = status.connected ? '正在监听'
+        : status.connecting ? '正在连接'
+          : status.manuallyDisconnected ? '已断开' : (status.configured ? '等待连接' : '等待配置');
       setIndicator('listen-indicator', status.connected ? 'online' : (status.configured ? 'warning' : 'idle'));
       document.querySelector('.page-heading h1').textContent = '配置中心';
       document.querySelector('.page-heading .subheading').textContent = '管理机器人直连、消息回复与本机智能体能力。';
@@ -2946,6 +2953,29 @@ async function refresh() {
       document.querySelector('.page-heading .subheading').textContent = status.mode === 'central'
         ? '管理中央机器人连接、消息回复与服务端智能体能力。'
         : '管理机器人连接、消息回复与本机智能体能力。';
+    }
+    const disconnectButton = byId('disconnect-credentials');
+    const directConnection = status.mode !== 'worker' || status.connectionMode === 'direct';
+    disconnectButton.hidden = !directConnection || !status.configured;
+    disconnectButton.disabled = !status.connected && !status.connecting;
+    if (directConnection && !credentialsDirty) {
+      const credentialMessage = byId('credential-message');
+      if (status.connected) {
+        credentialMessage.textContent = '钉钉 Stream 已连接。';
+        credentialMessage.className = 'form-message success';
+      } else if (status.connecting) {
+        credentialMessage.textContent = '正在连接钉钉 Stream…';
+        credentialMessage.className = 'form-message';
+      } else if (status.manuallyDisconnected) {
+        credentialMessage.textContent = '连接已断开，凭证仍保存在本机。';
+        credentialMessage.className = 'form-message';
+      } else if (status.configured && status.error) {
+        credentialMessage.textContent = status.error;
+        credentialMessage.className = 'form-message error-text';
+      } else if (!status.configured) {
+        credentialMessage.textContent = '';
+        credentialMessage.className = 'form-message';
+      }
     }
     if (status.error) {
       if (status.mode !== 'worker' || status.connectionMode === 'direct') {
@@ -3016,6 +3046,22 @@ byId('direct-access-mode').addEventListener('change', () => {
 byId('direct-staff-id').addEventListener('input', () => { directAccessDirty = true; });
 byId('client-id').addEventListener('input', () => { credentialsDirty = true; });
 byId('client-secret').addEventListener('input', () => { credentialsDirty = true; });
+
+byId('disconnect-credentials').addEventListener('click', async () => {
+  const button = byId('disconnect-credentials');
+  const message = byId('credential-message');
+  button.disabled = true;
+  message.textContent = '正在断开钉钉 Stream…';
+  message.className = 'form-message';
+  try {
+    await request('/api/credentials/disconnect', { method: 'POST', body: '{}' });
+    await refresh();
+  } catch (error) {
+    message.textContent = error.message;
+    message.className = 'form-message error-text';
+    button.disabled = false;
+  }
+});
 
 byId('simulate-test').addEventListener('click', async () => {
   const button = byId('simulate-test');
@@ -3205,7 +3251,7 @@ async function exportDataBackup() {
       throw new Error(data.error || `导出失败 (${response.status})`);
     }
     const disposition = response.headers.get('content-disposition') || '';
-    const filename = disposition.match(/filename="([^"]+)"/i)?.[1] || `dingrobot-backup-${Date.now()}.dingbackup.json`;
+    const filename = disposition.match(/filename="([^"]+)"/i)?.[1] || `local-agent-assistant-backup-${Date.now()}.localagentbackup.json`;
     const backup = await response.json();
     const { checksum: _checksum, ...serverPayload } = backup;
     const payload = { ...serverPayload, browserStorage: collectBrowserBackupStorage() };
@@ -3357,7 +3403,7 @@ function updateMainTab() {
   }
 }
 const toolboxGroupIds = ['smart-toolbox-nav-group', 'toolbox-nav-group'];
-const toolboxOrderKey = 'dingrobot-toolbox-order-v1';
+const toolboxOrderKey = 'local-agent-assistant-toolbox-order-v1';
 const toolboxNav = document.getElementById('smart-toolbox-nav-group')?.parentElement;
 function applyToolboxOrder(ids) {
   const groups = ids.map((id) => document.getElementById(id)).filter(Boolean);
@@ -3378,14 +3424,14 @@ for (const id of toolboxGroupIds) {
   toggle.draggable = true;
   toggle.title = '拖拽排序工具箱';
   toggle.addEventListener('dragstart', (event) => {
-    event.dataTransfer?.setData('application/x-dingrobot-toolbox', id);
+    event.dataTransfer?.setData('application/x-local-agent-assistant-toolbox', id);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   });
   group.addEventListener('dragover', (event) => {
-    if (event.dataTransfer?.types.includes('application/x-dingrobot-toolbox')) event.preventDefault();
+    if (event.dataTransfer?.types.includes('application/x-local-agent-assistant-toolbox')) event.preventDefault();
   });
   group.addEventListener('drop', (event) => {
-    const sourceId = event.dataTransfer?.getData('application/x-dingrobot-toolbox');
+    const sourceId = event.dataTransfer?.getData('application/x-local-agent-assistant-toolbox');
     if (!toolboxGroupIds.includes(sourceId) || sourceId === id) return;
     event.preventDefault();
     const source = document.getElementById(sourceId);

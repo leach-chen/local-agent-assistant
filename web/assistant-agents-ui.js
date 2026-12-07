@@ -7,7 +7,6 @@
   let agents = [];
   let groups = [];
   let resources = {};
-  let templates = [];
   let activeKind = 'agent';
   let activeAgentId = '';
   let activeGroupId = '';
@@ -25,7 +24,7 @@
   async function load() {
     try {
       const data = await request('/api/assistant/agents');
-      agents = data.agents || []; groups = data.groups || []; resources = data.resources || {}; templates = data.templates || [];
+      agents = data.agents || []; groups = data.groups || []; resources = data.resources || {};
       render(); window.refreshAssistantTargets?.();
     } catch (error) { byId('assistant-agent-notice').textContent = `读取智能体失败：${error.message}`; }
   }
@@ -54,49 +53,35 @@
     } catch {}
   };
 
-  function renderTemplates(list = byId('assistant-agent-templates')) {
+  function renderCreationOptions(list) {
     if (!list) return;
     list.replaceChildren();
     const heading = document.createElement('div'); heading.className = 'assistant-agent-detail-heading';
     const title = document.createElement('h2');
     const description = document.createElement('p');
-    if (activeKind === 'agent') {
-      title.textContent = '从角色模板创建';
-      description.textContent = '选择职责方向，再按项目需要补充工具和知识范围。';
-      heading.append(title, description); list.append(heading);
-      for (const template of templates) {
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'assistant-agent-template';
-        const copy = document.createElement('span'); copy.className = 'assistant-agent-template-copy';
-        const templateTitle = document.createElement('strong'); templateTitle.textContent = template.name;
-        const templateDescription = document.createElement('small'); templateDescription.textContent = template.description;
-        copy.append(templateTitle, templateDescription);
-        const action = document.createElement('span'); action.className = 'assistant-agent-template-action'; action.textContent = '使用模板';
-        button.append(copy, action); button.addEventListener('click', () => void openEditor(null, template)); list.append(button);
-      }
-    } else {
-      if (agents.filter(agent => agent.kind === 'agent' && agent.enabled).length < 2) {
-        const empty = document.createElement('div'); empty.className = 'assistant-agent-template-empty';
-        const message = document.createElement('p'); message.textContent = '先创建并启用至少两个智能体，再为它们配置协作方式。';
-        const create = document.createElement('button'); create.type = 'button'; create.className = 'primary-button'; create.textContent = '创建智能体';
-        create.addEventListener('click', () => { activeKind = 'agent'; render(); void openEditor(); });
-        empty.append(message, create); list.append(empty); return;
-      }
-      title.textContent = '创建协作编排';
-      description.textContent = '选择固定顺序，或按交付结果安排参与角色。';
-      heading.append(title, description); list.append(heading);
-      for (const option of [
+    if (activeKind === 'agent') return;
+    if (agents.filter(agent => agent.kind === 'agent' && agent.enabled).length < 2) {
+      const empty = document.createElement('div'); empty.className = 'assistant-agent-option-empty';
+      const message = document.createElement('p'); message.textContent = '先创建并启用至少两个智能体，再为它们配置协作方式。';
+      const create = document.createElement('button'); create.type = 'button'; create.className = 'primary-button'; create.textContent = '创建智能体';
+      create.addEventListener('click', () => { activeKind = 'agent'; render(); void openEditor(); });
+      empty.append(message, create); list.append(empty); return;
+    }
+    title.textContent = '创建协作编排';
+    description.textContent = '选择固定顺序，或按交付结果安排参与角色。';
+    heading.append(title, description); list.append(heading);
+    for (const option of [
         { mode: 'sequential', name: '固定顺序', description: '每个成员按设定顺序执行，并接收前序交付。', detail: '适合步骤明确的重复任务' },
         { mode: 'autonomous', name: '自主协作', description: '根据交付结果安排后续角色，可继续返工和复验。', detail: '最多调用 20 次' },
-      ]) {
-        const button = document.createElement('button'); button.type = 'button'; button.className = 'assistant-agent-template assistant-team-template';
-        const copy = document.createElement('span'); copy.className = 'assistant-agent-template-copy';
-        const templateTitle = document.createElement('strong'); templateTitle.textContent = option.name;
-        const templateDescription = document.createElement('small'); templateDescription.textContent = option.description;
-        const detail = document.createElement('small'); detail.className = 'assistant-agent-template-detail'; detail.textContent = option.detail;
-        copy.append(templateTitle, templateDescription, detail);
-        const action = document.createElement('span'); action.className = 'assistant-agent-template-action'; action.textContent = '开始配置';
-        button.append(copy, action); button.addEventListener('click', () => void openEditor(null, null, option.mode)); list.append(button);
-      }
+    ]) {
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'assistant-agent-creation-option assistant-team-template';
+      const copy = document.createElement('span'); copy.className = 'assistant-agent-option-copy';
+      const templateTitle = document.createElement('strong'); templateTitle.textContent = option.name;
+      const templateDescription = document.createElement('small'); templateDescription.textContent = option.description;
+      const detail = document.createElement('small'); detail.className = 'assistant-agent-option-detail'; detail.textContent = option.detail;
+      copy.append(templateTitle, templateDescription, detail);
+      const action = document.createElement('span'); action.className = 'assistant-agent-option-action'; action.textContent = '开始配置';
+      button.append(copy, action); button.addEventListener('click', () => void openEditor(null, option.mode)); list.append(button);
     }
   }
 
@@ -200,9 +185,15 @@
       const empty = document.createElement('div'); empty.className = 'assistant-agent-detail-empty';
       const message = document.createElement('p'); message.textContent = '没有符合搜索条件的配置'; empty.append(message); root.append(empty); return;
     }
-    const templates = document.createElement('div'); templates.id = 'assistant-agent-templates'; templates.className = 'assistant-agent-templates'; templates.setAttribute('aria-label', '从模板创建');
-    root.append(templates);
-    renderTemplates(templates);
+    if (activeKind === 'orchestration') {
+      const options = document.createElement('div'); options.className = 'assistant-agent-creation-options';
+      root.append(options);
+      renderCreationOptions(options);
+      return;
+    }
+    const empty = document.createElement('div'); empty.className = 'assistant-agent-detail-empty';
+    const message = document.createElement('p'); message.textContent = '暂无智能体，点击左侧“新建智能体”从空白配置开始。';
+    empty.append(message); root.append(empty);
   }
 
   function renderAgentDetail(root, agent) {
@@ -374,14 +365,14 @@
     updateCustomModelField();
   }
 
-  async function openEditor(agent = null, template = null, orchestrationMode = 'sequential') {
-    const kind = agent?.kind || template?.kind || activeKind;
+  async function openEditor(agent = null, orchestrationMode = 'sequential') {
+    const kind = agent?.kind || activeKind;
     const form = byId('assistant-agent-form');
     form.reset();
     byId('assistant-agent-id').value = agent?.id || '';
     byId('assistant-agent-kind').value = kind;
-    byId('assistant-agent-name').value = agent?.name || template?.name || '';
-    byId('assistant-agent-description').value = agent?.description || template?.description || '';
+    byId('assistant-agent-name').value = agent?.name || '';
+    byId('assistant-agent-description').value = agent?.description || '';
     const groupSelect = byId('assistant-agent-group');
     groupSelect.replaceChildren(new Option('未分组', ''));
     for (const group of groups) groupSelect.append(new Option(group.name, group.id));
@@ -400,14 +391,14 @@
     const engineSelect = byId('assistant-role-engine');
     engineSelect.replaceChildren(new Option(`跟随智能配置（${globalEngineLabel}）`, 'inherit'));
     for (const engine of resources.engines || []) engineSelect.append(new Option(engineLabels[engine] || engine, engine));
-    const requestedEngine = agent?.engine || template?.engine || 'inherit';
+    const requestedEngine = agent?.engine || 'inherit';
     const selectedEngine = requestedEngine === 'inherit' || resources.engines?.includes(requestedEngine) ? requestedEngine : 'inherit';
     engineSelect.value = selectedEngine;
-    void updateRoleModelOptions(selectedEngine, selectedEngine === 'inherit' ? '' : agent?.model || template?.model || '');
-    byId('assistant-role-access').value = agent?.accessMode || template?.accessMode || 'standard';
+    void updateRoleModelOptions(selectedEngine, selectedEngine === 'inherit' ? '' : agent?.model || '');
+    byId('assistant-role-access').value = agent?.accessMode || 'standard';
     const effectiveEngine = byId('assistant-role-engine').value === 'inherit' ? resources.globalEngine : byId('assistant-role-engine').value;
     byId('assistant-role-access').disabled = !['codex', 'claude', 'api'].includes(effectiveEngine);
-    byId('assistant-role-instructions').value = agent?.instructions || template?.instructions || '';
+    byId('assistant-role-instructions').value = agent?.instructions || '';
     byId('assistant-role-instructions').required = kind === 'agent';
     appendOptionRows(byId('assistant-agent-tools'), resources.tools || [], agent?.toolIds, 'assistant-agent-tool-checkbox');
     appendOptionRows(byId('assistant-agent-skills'), resources.skills || [], agent?.skillIds || [], 'assistant-agent-skill-checkbox');

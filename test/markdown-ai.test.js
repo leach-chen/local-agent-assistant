@@ -59,7 +59,7 @@ test('all configured agents and API mode use only scoped document tools', async 
   const { store } = fixture(t); const calls = [];
   const engine = new ExecutionEngine({ store, agentRunner: async options => { calls.push(options); return { output: 'ok' }; } });
   for (const agent of ['codex', 'claude', 'opencode', 'tddc']) for (const agentMode of ['local', 'api']) {
-    store.saveSettings({ agent, agentMode, enabled: true, enabledMcps: ['playwright', 'dingrobot'], knowledgeBases: [{ path: 'C:/private' }] });
+    store.saveSettings({ agent, agentMode, enabled: true, enabledMcps: ['playwright', 'local-agent'], knowledgeBases: [{ path: 'C:/private' }] });
     await engine.markdownWriting('写作要求', { markdownWriting: { type: 'http', url: 'http://127.0.0.1:1234/mcp' } });
     const call = calls.at(-1); assert.deepEqual(call.enabledMcps, ['__markdown_writing']); assert.equal(call.sessionId, '');
     assert.match(agentMode === 'api' ? call.systemPrompt : call.prompt, /唯一可读取和修改的目标/);

@@ -14,7 +14,7 @@ const sample = () => ({ chatId: 'text-ai-test-12345678', question: '分析失败
   lines: [{ line: 42, text: 'ERROR request timeout' }, { line: 43, text: 'retry failed' }] }, history: [] });
 
 async function fixture(t, agentRunner, mode = 'worker') {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-text-analysis-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-text-analysis-'));
   const app = createApp({ mode, store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} }, agentRunner });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -50,8 +50,8 @@ test('analysis streams through configured CLI/API without assistant rules or wor
       calls.push(options); options.onOutput?.('原因：');
       return { output: '原因：见 [第 42 行](log-line:42)。', sessionId: 'isolated-analysis' };
     }, mode);
-    app.automation.save('rules', { name: 'Should not run', enabled: true, matchMode: 'contains', triggers: ['ERROR'], action: { type: 'local', capability: 'system.time' } });
-    app.automation.saveSettings({ agent: 'codex', model: 'configured-model', enabledMcps: ['dingrobot', 'playwright'] });
+    app.automation.save('rules', { name: 'Should not run', enabled: true, matchMode: 'contains', triggers: ['ERROR'], action: { type: 'local', capability: 'system.info' } });
+    app.automation.saveSettings({ agent: 'codex', model: 'configured-model', enabledMcps: ['local-agent', 'playwright'] });
     const config = await (await fetch(base + '/api/text-analysis/config')).json();
     assert.equal(config.model, 'configured-model');
     const first = await post('/api/text-analysis/chat', sample());

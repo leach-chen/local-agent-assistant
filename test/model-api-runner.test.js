@@ -26,7 +26,7 @@ test('OpenAI-compatible API runner streams output, sends attachments, and resume
     response.end('data: [DONE]\n\n');
   });
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-model-api-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-model-api-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const textPath = path.join(directory, 'notes.txt');
   const imagePath = path.join(directory, 'image.png');
@@ -89,7 +89,7 @@ test('OpenAI-compatible API executes an MCP tool call and continues the streamed
     requests.push(JSON.parse(body));
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     if (requests.length === 1) {
-      response.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'dingrobot_get_capabilities', arguments: '{"include"' } }] } }] })}\n\n`);
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'local_agent_get_capabilities', arguments: '{"include"' } }] } }] })}\n\n`);
       response.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: ':"rules"}' } }] } }] })}\n\n`);
     } else {
       response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '当前运行端可用。' } }] })}\n\n`);
@@ -100,7 +100,7 @@ test('OpenAI-compatible API executes an MCP tool call and continues the streamed
   const calls = [];
   const runtime = {
     tools: [{
-      name: 'dingrobot_get_capabilities', description: '读取能力',
+      name: 'local_agent_get_capabilities', description: '读取能力',
       inputSchema: { type: 'object', properties: { include: { type: 'string' } } },
     }],
     async callTool(name, args) {
@@ -118,8 +118,8 @@ test('OpenAI-compatible API executes an MCP tool call and continues the streamed
   assert.equal(result.output, '当前运行端可用。');
   assert.deepEqual(progress.filter(step => step.kind !== 'model').map(step => step.status), ['running', 'completed']);
   assert.deepEqual(progress.filter(step => step.kind === 'model').map(step => step.status), ['running', 'completed', 'running', 'completed']);
-  assert.deepEqual(calls, [{ name: 'dingrobot_get_capabilities', args: { include: 'rules' } }]);
-  assert.equal(requests[0].tools[0].function.name, 'dingrobot_get_capabilities');
+  assert.deepEqual(calls, [{ name: 'local_agent_get_capabilities', args: { include: 'rules' } }]);
+  assert.equal(requests[0].tools[0].function.name, 'local_agent_get_capabilities');
   assert.equal(requests[1].messages.at(-2).role, 'assistant');
   assert.equal(requests[1].messages.at(-1).role, 'tool');
   assert.match(requests[1].messages.at(-1).content, /worker/);

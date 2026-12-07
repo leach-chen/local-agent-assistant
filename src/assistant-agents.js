@@ -3,11 +3,6 @@
 const { createHash } = require('node:crypto');
 
 const ENGINES = ['inherit', 'claude', 'codex', 'opencode', 'tddc', 'api'];
-const TEMPLATES = [
-  { name: '开发助手', description: '实现需求、修复问题并验证相关改动', engine: 'inherit', accessMode: 'standard', instructions: '根据用户需求和项目约定定位相关代码，完成必要修改，执行与本次改动相关的检查。交付时说明改动、实际验证结果和待解决问题。' },
-  { name: '代码审查助手', description: '检查代码改动中的逻辑、兼容性和测试遗漏', engine: 'codex', accessMode: 'read-only', instructions: '审查用户指定的代码或当前项目改动。按影响程度报告真实问题，写出文件位置、触发条件及建议。核对实际代码后再下结论。' },
-  { name: '日志排查助手', description: '结合日志和项目资料定位故障原因', engine: 'inherit', accessMode: 'standard', instructions: '根据用户提供的日志、项目代码和本地知识库梳理故障过程。明确区分证据、推断和待验证事项，给出可执行的验证及修复建议。' },
-];
 
 function invalid(message) {
   return Object.assign(new Error(message), { statusCode: 400 });
@@ -23,7 +18,7 @@ function idList(value, allowed, label, nullable = false) {
 
 function agentResources(settings) {
   const tools = [
-    ...((settings.enabledMcps || []).includes('dingrobot') ? [{ id: 'dingrobot', name: '项目与本地工具' }] : []),
+    ...((settings.enabledMcps || []).includes('local-agent') ? [{ id: 'local-agent', name: '项目与本地工具' }] : []),
     ...((settings.enabledMcps || []).includes('playwright') ? [{ id: 'playwright', name: '浏览器' }] : []),
     ...(settings.customMcps || []).filter(tool => tool.enabled).map(({ id, name }) => ({ id, name })),
   ];
@@ -129,4 +124,4 @@ function publicAssistantTarget(target) {
     steps: target.steps.map(step => ({ id: step.profile.id, name: step.profile.name, revision: step.profile.revision })) };
 }
 
-module.exports = { TEMPLATES, agentResources, normalizeAssistantAgent, resolveAssistantTarget, publicAssistantTarget };
+module.exports = { agentResources, normalizeAssistantAgent, resolveAssistantTarget, publicAssistantTarget };

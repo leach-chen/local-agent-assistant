@@ -38,9 +38,9 @@ test('all agents preserve conversation sessions and prioritize follow-ups while 
   }
   const runtime = createProjectMcpRuntime({ directory, profile: 'client', workflowDispatch: { input: { text: '搜索深圳天气' } } });
   try {
-    const tool = runtime.tools.find(tool => tool.name === 'dingrobot_run_enabled_workflow');
+    const tool = runtime.tools.find(tool => tool.name === 'local_agent_run_enabled_workflow');
     assert.match(tool.description, /上一轮工作流已完成/);
-    assert.match(tool.description, /不再调用 dingrobot_run_enabled_workflow 重放完整工作流/);
+    assert.match(tool.description, /不再调用 local_agent_run_enabled_workflow 重放完整工作流/);
     assert.match(tool.description, /首次请求没有可延续的任务/);
     assert.equal(store.get('workflows', workflow.id).enabled, true);
   } finally { runtime.store.close(); }

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { collectOutputImages, deserializeOutputImages, serializeOutputImages } = require('../src/output-images');
 
 test('agent output image paths are validated, removed from reply text, and serializable for central mode', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-output-images-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-output-images-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const imagePath = path.join(directory, 'screen shot.png');
   fs.writeFileSync(imagePath, Buffer.from('png-test-content'));
@@ -32,7 +32,7 @@ test('missing image-like paths remain plain text and are never read', () => {
 });
 
 test('recent temp images can be recovered when an agent abbreviates the middle of the path', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-abbreviated-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-abbreviated-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   fs.mkdirSync(path.join(directory, 'tmp'));
   const filename = `screenshot-${process.pid}-${Date.now()}.png`;

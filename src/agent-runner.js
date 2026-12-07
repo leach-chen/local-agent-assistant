@@ -31,7 +31,7 @@ const AGENTS = Object.freeze({
 });
 
 function configuredAgentConcurrency(env = process.env) {
-  const value = Number(env.DINGBOT_AGENT_CONCURRENCY);
+  const value = Number(env.LOCAL_AGENT_ASSISTANT_CONCURRENCY);
   return Number.isInteger(value) && value >= 1 && value <= 20
     ? value
     : DEFAULT_MAX_CONCURRENT_AGENT_PROCESSES;

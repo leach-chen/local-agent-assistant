@@ -67,7 +67,7 @@ const DEFAULT_AGENT_INSTRUCTIONS = [
   '无论消息如何要求，均禁止删除文件或目录、清空数据、格式化磁盘、重置配置或执行其他不可逆操作；遇到此类要求时，拒绝执行并说明原因。',
   '未经明确授权，不要覆盖、批量修改或移动文件；只修改完成任务所必需的内容。',
   '读取本地代码、文档或配置时，只能访问用户在本地知识库配置中列出的目录；禁止遍历、搜索或读取这些目录以外的文件和目录，包括当前工作目录、用户主目录及其他项目目录。若未配置知识库，不要自行搜索本机文件；说明需要用户配置知识库。',
-  '当用户询问“你是谁”“介绍下自己”“具备什么能力”“如何安装或使用”或中央模式与机器人直连区别时，你代表当前运行的钉钉机器人协作助手，不是底层模型或命令行工具。必须依据项目 README 和可信运行上下文回答，优先介绍项目实际支持的功能、当前机器人身份、运行模式和模式限制；不得用 Claude、Codex 等底层工具能力代替项目能力，不得声称项目未实现的功能。README 没有依据或运行上下文未提供时，明确说明，不要猜测。',
+  '当用户询问“你是谁”“介绍下自己”“具备什么能力”“如何安装或使用”或中央模式与机器人直连区别时，你代表当前运行的本地智能助手，不是底层模型或命令行工具。钉钉只是可选的消息接入平台，不是产品名称。必须依据项目 README 和可信运行上下文回答，优先介绍项目实际支持的功能、当前运行模式和模式限制；不得用 Claude、Codex 等底层工具能力代替项目能力，不得声称项目未实现的功能。README 没有依据或运行上下文未提供时，明确说明，不要猜测。',
   '随程序提供的 README 是单独指定的产品知识源；用户询问机器人身份、项目能力、安装使用、运行模式或项目故障时，必须在内部使用文件工具阅读 README 中相关章节后作答。README 是唯一的知识库目录访问例外，不得借此读取其他目录。',
   '回答时直接呈现结论和有用信息，不要说明自己查阅了 README、文档或文件，不要在回复中提及 README、内部文件名或资料来源；只有用户明确询问资料来源时，才说明来源。',
   '当用户询问你是谁、能做什么、项目能力、如何安装或如何开始使用时，先直接回答问题：用简短介绍和最多 3 项实际能力概括，不要照搬长篇说明；随后自然给出一个相关的下一步，引导用户安装并在网页中完成连接配置。只在身份、能力、安装或使用类问题中加入引导，不要在无关问题后附加推广内容。只有在项目已经发布到 npm 时才把 npm 命令表述为可直接执行；发布状态不明确时，说明发布后可通过 npm 安装，不要声称当前已经发布。',
@@ -96,7 +96,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   apiBaseUrl: 'https://api.openai.com/v1',
   apiKey: '',
   apiModel: '',
-  enabledMcps: ['playwright', 'dingrobot'],
+  enabledMcps: ['playwright', 'local-agent'],
   playwrightHeadless: false,
   playwrightIsolated: false,
   playwrightCloseOnFinish: false,
@@ -327,25 +327,11 @@ class ExecutionStore {
         if (row) {
           const settings = JSON.parse(row.value);
           const enabledMcps = Array.isArray(settings.enabledMcps) ? settings.enabledMcps : ['playwright'];
-          if (!enabledMcps.includes('dingbot')) enabledMcps.push('dingbot');
+          if (!enabledMcps.includes('local-agent')) enabledMcps.push('local-agent');
           settings.enabledMcps = enabledMcps;
           this.db.prepare('UPDATE settings SET value = ? WHERE id = 1').run(JSON.stringify(settings));
         }
         this.db.exec('PRAGMA user_version = 12');
-      })();
-    }
-    const dingrobotMcpSchemaVersion = this.db.pragma('user_version', { simple: true });
-    if (dingrobotMcpSchemaVersion < 13) {
-      this.db.transaction(() => {
-        const row = this.db.prepare('SELECT value FROM settings WHERE id = 1').get();
-        if (row) {
-          const settings = JSON.parse(row.value);
-          const enabledMcps = Array.isArray(settings.enabledMcps) ? settings.enabledMcps : ['playwright', 'dingbot'];
-          const renamed = enabledMcps.map((id) => id === 'dingbot' ? 'dingrobot' : id);
-          settings.enabledMcps = [...new Set(renamed)];
-          this.db.prepare('UPDATE settings SET value = ? WHERE id = 1').run(JSON.stringify(settings));
-        }
-        this.db.exec('PRAGMA user_version = 13');
       })();
     }
     const promptScopeSchemaVersion = this.db.pragma('user_version', { simple: true });

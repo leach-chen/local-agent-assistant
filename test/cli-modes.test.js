@@ -10,14 +10,17 @@ const vm = require('node:vm');
 const { ConfigStore } = require('../src/config-store');
 const { WorkerConfigStore } = require('../src/worker-config-store');
 const { createApp } = require('../src/server');
+const packageInfo = require('../package.json');
 
 const cli = path.join(__dirname, '..', 'bin', 'cli.js');
 
 test('CLI exposes only central and worker startup modes and defaults to worker', () => {
+  assert.equal(packageInfo.name, 'local-agent-assistant');
+  assert.equal(packageInfo.bin['local-agent'], './bin/cli.js');
   const help = execFileSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
-  assert.match(help, /dingrobot central/);
-  assert.match(help, /dingrobot worker/);
-  assert.doesNotMatch(help, /dingrobot \[local\]/);
+  assert.match(help, /local-agent central/);
+  assert.match(help, /local-agent worker/);
+  assert.doesNotMatch(help, /local-agent \[local\]/);
 
   const removedMode = spawnSync(process.execPath, [cli, 'local'], { encoding: 'utf8' });
   assert.equal(removedMode.status, 1);
@@ -29,7 +32,7 @@ test('server runtime accepts only central and worker modes', () => {
 });
 
 test('CLI central connection flags select central while an ordinary restart keeps the saved choice', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-cli-connection-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-cli-connection-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const workerStore = new WorkerConfigStore(directory);
   const source = fs.readFileSync(cli, 'utf8').replace(/^#![^\n]*\n/, '');
@@ -54,7 +57,7 @@ test('CLI central connection flags select central while an ordinary restart keep
 });
 
 test('server runtime defaults to worker mode', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-default-worker-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-default-worker-'));
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null } });
   t.after(() => {
     app.terminal.close();

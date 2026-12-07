@@ -13,7 +13,7 @@ const { createMcpInvocation } = require('../src/builtin-mcp-registry');
 const { createMcpToolRuntime } = require('../src/mcp-tool-runtime');
 
 function temporaryDirectory(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-mcp-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-mcp-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -23,11 +23,11 @@ test('project MCP reads current config and creates disabled validated rules and 
   const runtime = createProjectMcpRuntime({ directory, profile: 'client', mode: 'worker' });
   t.after(() => runtime.store.close());
 
-  assert.deepEqual(runtime.callTool('dingrobot_get_capabilities').mode, 'worker');
-  const workflowResult = runtime.callTool('dingrobot_create_workflow', {
+  assert.deepEqual(runtime.callTool('local_agent_get_capabilities').mode, 'worker');
+  const workflowResult = runtime.callTool('local_agent_create_workflow', {
     name: '查询并总结',
     steps: [
-      { type: 'local', capability: 'system.time' },
+      { type: 'local', capability: 'system.info' },
       { type: 'http', method: 'GET', url: 'https://api.example.test/orders', query: { id: '{{message}}' }, headers: {}, body: null },
       { type: 'agent', prompt: '总结上一步结果' },
     ],
@@ -35,7 +35,7 @@ test('project MCP reads current config and creates disabled validated rules and 
   assert.equal(workflowResult.workflow.enabled, false);
   assert.equal(runtime.store.get('workflows', workflowResult.workflow.id).steps.length, 3);
 
-  const apiRule = runtime.callTool('dingrobot_create_rule', {
+  const apiRule = runtime.callTool('local_agent_create_rule', {
     name: '查询接口', triggers: ['查接口'],
     action: { type: 'http', method: 'GET', url: 'https://api.example.test/orders', headers: { 'x-api-key': 'model-hidden' } },
   });
@@ -43,21 +43,21 @@ test('project MCP reads current config and creates disabled validated rules and 
   assert.equal(apiRule.rule.action.headers['x-api-key'], '••••••••');
   assert.equal(runtime.store.get('rules', apiRule.rule.id).action.headers['x-api-key'], 'model-hidden');
 
-  const ruleResult = runtime.callTool('dingrobot_create_rule', {
-    name: '查时间',
-    triggers: ['几点了'],
+  const ruleResult = runtime.callTool('local_agent_create_rule', {
+    name: '查看环境',
+    triggers: ['查看环境'],
     matchMode: 'contains',
-    action: { type: 'local', capability: 'system.time' },
+    action: { type: 'local', capability: 'system.info' },
   });
   assert.equal(ruleResult.rule.enabled, false);
-  assert.equal(runtime.callTool('dingrobot_preview_message', { text: '现在几点了' }).route, 'agent');
+  assert.equal(runtime.callTool('local_agent_preview_message', { text: '查看本机环境了' }).route, 'agent');
   runtime.store.save('rules', {
     name: '本地命令', enabled: true, matchMode: 'exact', triggers: ['检查'],
     action: { type: 'command', commandLine: 'echo secret-token' },
   });
-  const summary = JSON.stringify(runtime.callTool('dingrobot_list_automations'));
+  const summary = JSON.stringify(runtime.callTool('local_agent_list_automations'));
   assert.doesNotMatch(summary, /secret-token|commandLine/);
-  assert.throws(() => runtime.callTool('dingrobot_create_rule', {
+  assert.throws(() => runtime.callTool('local_agent_create_rule', {
     name: 'shell', triggers: ['run'], action: { type: 'command', commandLine: 'touch unsafe' },
   }), /自定义命令请在网页配置/);
 });
@@ -67,12 +67,12 @@ test('workflow dispatch MCP can run only an enabled workflow and exposes no conf
   const setup = new ExecutionStore(directory);
   setup.saveSettings({ enabled: true });
   const enabled = setup.save('workflows', {
-    name: '查询本机时间', enabled: true,
-    steps: [{ type: 'local', capability: 'system.time' }],
+    name: '查询本机环境信息', enabled: true,
+    steps: [{ type: 'local', capability: 'system.info' }],
   });
   const disabled = setup.save('workflows', {
     name: '停用流程', enabled: false,
-    steps: [{ type: 'local', capability: 'system.time' }],
+    steps: [{ type: 'local', capability: 'system.info' }],
   });
   setup.close();
 
@@ -81,28 +81,28 @@ test('workflow dispatch MCP can run only an enabled workflow and exposes no conf
     profile: 'client',
     mode: 'direct',
     workflowDispatch: {
-      input: { text: '现在几点', senderStaffId: 'staff-1' },
+      input: { text: '查看本机环境', senderStaffId: 'staff-1' },
       runtimeContext: { mode: 'direct' },
     },
   });
   t.after(() => runtime.store.close());
 
-  assert.deepEqual(runtime.tools.map((tool) => tool.name), ['dingrobot_run_enabled_workflow']);
-  assert.match(await runtime.callTool('dingrobot_run_enabled_workflow', { workflowId: enabled.id }), /本机时间/);
-  assert.throws(() => runtime.callTool('dingrobot_run_enabled_workflow', { workflowId: disabled.id }), /不存在或尚未启用/);
+  assert.deepEqual(runtime.tools.map((tool) => tool.name), ['local_agent_run_enabled_workflow']);
+  assert.match(await runtime.callTool('local_agent_run_enabled_workflow', { workflowId: enabled.id }), /操作系统/);
+  assert.throws(() => runtime.callTool('local_agent_run_enabled_workflow', { workflowId: disabled.id }), /不存在或尚未启用/);
 
   const client = await createMcpToolRuntime(['__workflow_dispatch'], {
     directory,
     profile: 'client',
     mode: 'direct',
     workflowDispatch: {
-      input: { text: '现在几点', senderStaffId: 'staff-1' },
+      input: { text: '查看本机环境', senderStaffId: 'staff-1' },
       runtimeContext: { mode: 'direct' },
     },
   });
   t.after(() => client.close());
   assert.equal(client.startupErrors.length, 0);
-  assert.ok(client.tools.some((tool) => tool.name === 'dingrobot_run_enabled_workflow'));
+  assert.ok(client.tools.some((tool) => tool.name === 'local_agent_run_enabled_workflow'));
 });
 
 test('assistant interaction MCP waits for and returns the choice from its own chat', async (t) => {
@@ -122,8 +122,8 @@ test('assistant interaction MCP waits for and returns the choice from its own ch
     runtime.store.close();
   });
 
-  assert.deepEqual(runtime.tools.map((tool) => tool.name), ['dingrobot_request_user_confirmation']);
-  const waiting = runtime.callTool('dingrobot_request_user_confirmation', {
+  assert.deepEqual(runtime.tools.map((tool) => tool.name), ['local_agent_request_user_confirmation']);
+  const waiting = runtime.callTool('local_agent_request_user_confirmation', {
     title: '删除文件',
     message: '该操作会删除一个文件，是否继续？',
     choices: [
@@ -158,7 +158,7 @@ test('assistant interaction MCP returns a custom choice and reserves its interna
     runtime.store.close();
   });
 
-  assert.throws(() => runtime.callTool('dingrobot_request_user_confirmation', {
+  assert.throws(() => runtime.callTool('local_agent_request_user_confirmation', {
     title: '选择方案',
     message: '请选择处理方式',
     choices: [
@@ -167,7 +167,7 @@ test('assistant interaction MCP returns a custom choice and reserves its interna
     ],
   }), /确认选项无效/);
 
-  const waiting = runtime.callTool('dingrobot_request_user_confirmation', {
+  const waiting = runtime.callTool('local_agent_request_user_confirmation', {
     title: '选择方案',
     message: '请选择处理方式',
     choices: [
@@ -193,33 +193,33 @@ test('project MCP stdio implements initialize, tool listing, and tool calls', (t
   const requests = [
     { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
     { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
-    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'dingrobot_get_capabilities', arguments: {} } },
+    { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'local_agent_get_capabilities', arguments: {} } },
   ].map((request) => JSON.stringify(request)).join('\n');
   const result = spawnSync(process.execPath, [cliPath, 'mcp', '--data-dir', directory, '--profile', 'central', '--mode', 'central'], {
     input: `${requests}\n`, encoding: 'utf8', timeout: 5000,
   });
   assert.equal(result.status, 0, result.stderr);
   const responses = result.stdout.trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(responses[0].result.serverInfo.name, 'dingrobot');
+  assert.equal(responses[0].result.serverInfo.name, 'local-agent');
   const tools = responses[1].result.tools;
   assert.deepEqual(tools.map((tool) => tool.name), [
-    'dingrobot_get_capabilities', 'dingrobot_list_automations', 'dingrobot_preview_message',
-    'dingrobot_create_rule', 'dingrobot_create_workflow',
-    'dingrobot_list_network_request_categories', 'dingrobot_create_network_request_category',
-    'dingrobot_update_network_request_category', 'dingrobot_delete_network_request_category',
-    'dingrobot_list_network_requests', 'dingrobot_get_network_request', 'dingrobot_save_network_request',
-    'dingrobot_delete_network_request', 'dingrobot_execute_network_request',
-    'dingrobot_list_navigation_categories', 'dingrobot_create_navigation_category',
-    'dingrobot_update_navigation_category', 'dingrobot_delete_navigation_category',
-    'dingrobot_list_navigation_links', 'dingrobot_create_navigation_link',
-    'dingrobot_update_navigation_link', 'dingrobot_delete_navigation_link', 'dingrobot_open_navigation_link',
-    'dingrobot_search_favorites', 'dingrobot_get_favorite', 'dingrobot_save_favorite', 'dingrobot_delete_favorite',
-    'dingrobot_search_experiences', 'dingrobot_get_experience', 'dingrobot_save_experience', 'dingrobot_delete_experience',
-    'dingrobot_list_markdown_categories', 'dingrobot_save_markdown_category', 'dingrobot_delete_markdown_category',
-    'dingrobot_list_markdown_documents', 'dingrobot_get_markdown_document',
-    'dingrobot_save_markdown_document', 'dingrobot_delete_markdown_document',
+    'local_agent_get_capabilities', 'local_agent_list_automations', 'local_agent_preview_message',
+    'local_agent_create_rule', 'local_agent_create_workflow',
+    'local_agent_list_network_request_categories', 'local_agent_create_network_request_category',
+    'local_agent_update_network_request_category', 'local_agent_delete_network_request_category',
+    'local_agent_list_network_requests', 'local_agent_get_network_request', 'local_agent_save_network_request',
+    'local_agent_delete_network_request', 'local_agent_execute_network_request',
+    'local_agent_list_navigation_categories', 'local_agent_create_navigation_category',
+    'local_agent_update_navigation_category', 'local_agent_delete_navigation_category',
+    'local_agent_list_navigation_links', 'local_agent_create_navigation_link',
+    'local_agent_update_navigation_link', 'local_agent_delete_navigation_link', 'local_agent_open_navigation_link',
+    'local_agent_search_favorites', 'local_agent_get_favorite', 'local_agent_save_favorite', 'local_agent_delete_favorite',
+    'local_agent_search_experiences', 'local_agent_get_experience', 'local_agent_save_experience', 'local_agent_delete_experience',
+    'local_agent_list_markdown_categories', 'local_agent_save_markdown_category', 'local_agent_delete_markdown_category',
+    'local_agent_list_markdown_documents', 'local_agent_get_markdown_document',
+    'local_agent_save_markdown_document', 'local_agent_delete_markdown_document',
   ]);
-  assert.deepEqual(tools.find((tool) => tool.name === 'dingrobot_save_favorite').inputSchema.required, ['content']);
+  assert.deepEqual(tools.find((tool) => tool.name === 'local_agent_save_favorite').inputSchema.required, ['content']);
   assert.equal(JSON.parse(responses[2].result.content[0].text).mode, 'central');
   const store = new ExecutionStore(directory);
   assert.equal(store.getSettings().enabled, true);
@@ -238,8 +238,8 @@ test('project MCP manages categorized network requests, preserves secrets, and e
   const base = await new Promise((resolve) => upstream.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${upstream.address().port}`)));
   t.after(() => new Promise((resolve) => upstream.close(resolve)));
 
-  const category = runtime.callTool('dingrobot_create_network_request_category', { name: '订单服务' });
-  const saved = runtime.callTool('dingrobot_save_network_request', {
+  const category = runtime.callTool('local_agent_create_network_request_category', { name: '订单服务' });
+  const saved = runtime.callTool('local_agent_save_network_request', {
     name: '按编号查询订单', categoryId: category.id, method: 'GET', url: `${base}/orders`,
     description: '查询订单详情；orderNo 是业务订单号。', params: { orderNo: 'A-123' },
     headers: { Authorization: 'Bearer hidden-token' }, body: '',
@@ -249,11 +249,11 @@ test('project MCP manages categorized network requests, preserves secrets, and e
   assert.equal(saved.headers.Authorization, '••••••••');
   assert.equal(runtime.store.getSavedRequest(saved.id).headers.Authorization, 'Bearer hidden-token');
 
-  const listed = runtime.callTool('dingrobot_list_network_requests', { categoryId: category.id });
+  const listed = runtime.callTool('local_agent_list_network_requests', { categoryId: category.id });
   assert.equal(listed[0].description, saved.description);
   assert.equal(listed[0].headers.Authorization, '••••••••');
   assert.doesNotMatch(JSON.stringify(listed), /hidden-token/);
-  const updated = runtime.callTool('dingrobot_save_network_request', {
+  const updated = runtime.callTool('local_agent_save_network_request', {
     id: saved.id, name: saved.name, categoryId: category.id, method: 'GET', url: `${base}/orders`,
     description: '查询订单详情（更新）。', params: { orderNo: 'A-456' },
     headers: { Authorization: '••••••••' }, body: '',
@@ -261,18 +261,18 @@ test('project MCP manages categorized network requests, preserves secrets, and e
   assert.equal(updated.description, '查询订单详情（更新）。');
   assert.equal(runtime.store.getSavedRequest(saved.id).headers.Authorization, 'Bearer hidden-token');
 
-  const execution = await runtime.callTool('dingrobot_execute_network_request', { id: saved.id });
+  const execution = await runtime.callTool('local_agent_execute_network_request', { id: saved.id });
   assert.equal(execution.result.status, 200);
   assert.equal(JSON.parse(execution.result.body).path, '/orders?orderNo=A-456');
   assert.equal(JSON.parse(execution.result.body).authorization, '••••••••');
   assert.doesNotMatch(JSON.stringify(execution), /hidden-token/);
 
-  const renamed = runtime.callTool('dingrobot_update_network_request_category', { id: category.id, name: '订单查询' });
+  const renamed = runtime.callTool('local_agent_update_network_request_category', { id: category.id, name: '订单查询' });
   assert.equal(renamed.name, '订单查询');
-  assert.equal(runtime.callTool('dingrobot_get_network_request', { id: saved.id }).description, '查询订单详情（更新）。');
-  assert.deepEqual(runtime.callTool('dingrobot_delete_network_request', { id: saved.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_delete_network_request_category', { id: category.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_list_network_request_categories'), []);
+  assert.equal(runtime.callTool('local_agent_get_network_request', { id: saved.id }).description, '查询订单详情（更新）。');
+  assert.deepEqual(runtime.callTool('local_agent_delete_network_request', { id: saved.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_delete_network_request_category', { id: category.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_list_network_request_categories'), []);
 });
 
 test('project MCP manages navigation links and opens the URL on the agent host', async (t) => {
@@ -284,51 +284,51 @@ test('project MCP manages navigation links and opens the URL on the agent host',
   });
   t.after(() => runtime.store.close());
 
-  const created = runtime.callTool('dingrobot_create_navigation_link', {
+  const created = runtime.callTool('local_agent_create_navigation_link', {
     name: '公司 OA', url: 'https://oa.example.test/home', description: '公司办公门户。',
   });
   assert.equal(created.name, '公司 OA');
   assert.equal(created.url, 'https://oa.example.test/home');
   assert.equal(created.category, '');
   assert.match(created.id, /^[\da-f-]{36}$/);
-  assert.deepEqual(runtime.callTool('dingrobot_list_navigation_links', { query: '办公' }).map((item) => item.id), [created.id]);
+  assert.deepEqual(runtime.callTool('local_agent_list_navigation_links', { query: '办公' }).map((item) => item.id), [created.id]);
 
-  const opened = await runtime.callTool('dingrobot_open_navigation_link', { id: created.id });
+  const opened = await runtime.callTool('local_agent_open_navigation_link', { id: created.id });
   assert.equal(opened.opened, true);
   assert.equal(opened.url, 'https://oa.example.test/home');
   assert.deepEqual(openedUrls, ['https://oa.example.test/home']);
   assert.equal(opened.description, '公司办公门户。');
-  const updated = runtime.callTool('dingrobot_update_navigation_link', {
+  const updated = runtime.callTool('local_agent_update_navigation_link', {
     id: created.id, name: 'OA 工作台', url: 'https://oa.example.test/workbench', description: '统一办公入口。',
   });
   assert.equal(updated.name, 'OA 工作台');
   assert.equal(updated.category, '');
-  assert.equal((await runtime.callTool('dingrobot_open_navigation_link', { id: created.id })).url, updated.url);
+  assert.equal((await runtime.callTool('local_agent_open_navigation_link', { id: created.id })).url, updated.url);
   assert.deepEqual(openedUrls, ['https://oa.example.test/home', updated.url]);
-  const projectCategory = runtime.callTool('dingrobot_create_navigation_category', { name: '项目系统' });
+  const projectCategory = runtime.callTool('local_agent_create_navigation_category', { name: '项目系统' });
   assert.equal(projectCategory.linkCount, 0);
-  const childCategory = runtime.callTool('dingrobot_create_navigation_category', { name: '研发工具', parentId: projectCategory.id });
+  const childCategory = runtime.callTool('local_agent_create_navigation_category', { name: '研发工具', parentId: projectCategory.id });
   assert.equal(childCategory.path, '项目系统 / 研发工具');
-  const categorized = runtime.callTool('dingrobot_create_navigation_link', {
+  const categorized = runtime.callTool('local_agent_create_navigation_link', {
     name: '项目管理', url: 'https://oa.example.test/projects', category: '项目系统',
   });
-  const childLink = runtime.callTool('dingrobot_create_navigation_link', {
+  const childLink = runtime.callTool('local_agent_create_navigation_link', {
     name: '代码平台', url: 'https://oa.example.test/code', category: '项目系统 / 研发工具',
   });
   assert.equal(categorized.category, '项目系统');
   assert.equal(childLink.categoryPath, '项目系统 / 研发工具');
-  assert.deepEqual(new Set(runtime.callTool('dingrobot_list_navigation_links', { query: '项目系统' }).map((item) => item.id)), new Set([categorized.id, childLink.id]));
-  assert.throws(() => runtime.callTool('dingrobot_delete_navigation_category', { id: projectCategory.id }), /先将该分类下的导航移到其他分类/);
-  const renamedProjectCategory = runtime.callTool('dingrobot_update_navigation_category', { id: projectCategory.id, name: '项目平台' });
+  assert.deepEqual(new Set(runtime.callTool('local_agent_list_navigation_links', { query: '项目系统' }).map((item) => item.id)), new Set([categorized.id, childLink.id]));
+  assert.throws(() => runtime.callTool('local_agent_delete_navigation_category', { id: projectCategory.id }), /先将该分类下的导航移到其他分类/);
+  const renamedProjectCategory = runtime.callTool('local_agent_update_navigation_category', { id: projectCategory.id, name: '项目平台' });
   assert.equal(renamedProjectCategory.name, '项目平台');
-  assert.equal(runtime.callTool('dingrobot_list_navigation_links', { query: '研发工具' })[0].categoryPath, '项目平台 / 研发工具');
-  assert.deepEqual(runtime.callTool('dingrobot_delete_navigation_link', { id: created.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_delete_navigation_link', { id: categorized.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_delete_navigation_link', { id: childLink.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_delete_navigation_category', { id: childCategory.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_delete_navigation_category', { id: projectCategory.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_list_navigation_links'), []);
-  assert.throws(() => runtime.callTool('dingrobot_create_navigation_link', {
+  assert.equal(runtime.callTool('local_agent_list_navigation_links', { query: '研发工具' })[0].categoryPath, '项目平台 / 研发工具');
+  assert.deepEqual(runtime.callTool('local_agent_delete_navigation_link', { id: created.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_delete_navigation_link', { id: categorized.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_delete_navigation_link', { id: childLink.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_delete_navigation_category', { id: childCategory.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_delete_navigation_category', { id: projectCategory.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_list_navigation_links'), []);
+  assert.throws(() => runtime.callTool('local_agent_create_navigation_link', {
     name: '不安全', url: 'javascript:alert(1)',
   }), /HTTP\/HTTPS/);
 });
@@ -338,20 +338,20 @@ test('project MCP manages smart favorites and experiences for agent retrieval', 
   const runtime = createProjectMcpRuntime({ directory, profile: 'client', mode: 'worker' });
   t.after(() => runtime.store.close());
 
-  const favorite = runtime.callTool('dingrobot_save_favorite', {
+  const favorite = runtime.callTool('local_agent_save_favorite', {
     content: '检查构建结果和版本号。', tags: ['发布', '检查'],
   });
   assert.match(favorite.id, /^[\da-f-]{36}$/);
   assert.equal(favorite.title, '');
   assert.ok(favorite.createdAt);
-  assert.deepEqual(runtime.callTool('dingrobot_search_favorites', { query: '构建 检查' }).map((item) => item.id), [favorite.id]);
-  assert.equal(runtime.callTool('dingrobot_get_favorite', { id: favorite.id }).content, favorite.content);
-  const updatedFavorite = runtime.callTool('dingrobot_save_favorite', {
+  assert.deepEqual(runtime.callTool('local_agent_search_favorites', { query: '构建 检查' }).map((item) => item.id), [favorite.id]);
+  assert.equal(runtime.callTool('local_agent_get_favorite', { id: favorite.id }).content, favorite.content);
+  const updatedFavorite = runtime.callTool('local_agent_save_favorite', {
     id: favorite.id, title: '发布检查清单', content: '检查测试、构建结果和版本号。', tags: ['发布'],
   });
   assert.match(updatedFavorite.content, /测试/);
 
-  const experience = runtime.callTool('dingrobot_save_experience', {
+  const experience = runtime.callTool('local_agent_save_experience', {
     title: '机器人回调未收到消息',
     problem: '服务运行时网页没有新消息。',
     cause: '监听长连接掉线。',
@@ -359,11 +359,11 @@ test('project MCP manages smart favorites and experiences for agent retrieval', 
     tags: ['钉钉', '回调'],
   });
   assert.ok(experience.createdAt);
-  assert.deepEqual(runtime.callTool('dingrobot_search_experiences', { query: 'Stream 回调' }).map((item) => item.id), [experience.id]);
-  assert.equal(runtime.callTool('dingrobot_get_experience', { id: experience.id }).cause, '监听长连接掉线。');
-  assert.deepEqual(runtime.callTool('dingrobot_delete_favorite', { id: favorite.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_delete_experience', { id: experience.id }), { deleted: true });
-  assert.throws(() => runtime.callTool('dingrobot_save_experience', { title: '', problem: 'p', solution: 's' }), /经验标题/);
+  assert.deepEqual(runtime.callTool('local_agent_search_experiences', { query: 'Stream 回调' }).map((item) => item.id), [experience.id]);
+  assert.equal(runtime.callTool('local_agent_get_experience', { id: experience.id }).cause, '监听长连接掉线。');
+  assert.deepEqual(runtime.callTool('local_agent_delete_favorite', { id: favorite.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_delete_experience', { id: experience.id }), { deleted: true });
+  assert.throws(() => runtime.callTool('local_agent_save_experience', { title: '', problem: 'p', solution: 's' }), /经验标题/);
 });
 
 test('project MCP manages Markdown documents', (t) => {
@@ -371,59 +371,59 @@ test('project MCP manages Markdown documents', (t) => {
   const runtime = createProjectMcpRuntime({ directory, profile: 'client', mode: 'worker' });
   t.after(() => runtime.store.close());
 
-  const category = runtime.callTool('dingrobot_save_markdown_category', { name: '发布资料' });
+  const category = runtime.callTool('local_agent_save_markdown_category', { name: '发布资料' });
   assert.equal(category.documentCount, 0);
-  const created = runtime.callTool('dingrobot_save_markdown_document', {
+  const created = runtime.callTool('local_agent_save_markdown_document', {
     title: '发布说明', content: '# v1\n\n初始内容', categoryId: category.id,
   });
   assert.match(created.id, /^[\da-f-]{36}$/);
-  assert.deepEqual(runtime.callTool('dingrobot_list_markdown_documents').map(({ id, title }) => ({ id, title })), [
+  assert.deepEqual(runtime.callTool('local_agent_list_markdown_documents').map(({ id, title }) => ({ id, title })), [
     { id: created.id, title: '发布说明' },
   ]);
-  assert.equal(runtime.callTool('dingrobot_get_markdown_document', { id: created.id }).content, '# v1\n\n初始内容');
-  assert.equal(runtime.callTool('dingrobot_list_markdown_categories')[0].documentCount, 1);
-  assert.throws(() => runtime.callTool('dingrobot_delete_markdown_category', { id: category.id }), /先将该分类下的文档移到/);
+  assert.equal(runtime.callTool('local_agent_get_markdown_document', { id: created.id }).content, '# v1\n\n初始内容');
+  assert.equal(runtime.callTool('local_agent_list_markdown_categories')[0].documentCount, 1);
+  assert.throws(() => runtime.callTool('local_agent_delete_markdown_category', { id: category.id }), /先将该分类下的文档移到/);
 
-  const updated = runtime.callTool('dingrobot_save_markdown_document', {
+  const updated = runtime.callTool('local_agent_save_markdown_document', {
     id: created.id, title: '发布说明', content: '# v2', categoryId: '',
   });
   assert.equal(updated.content, '# v2');
   assert.equal(updated.categoryId, '');
-  assert.deepEqual(runtime.callTool('dingrobot_delete_markdown_category', { id: category.id }), { deleted: true });
-  assert.throws(() => runtime.callTool('dingrobot_save_markdown_document', {
+  assert.deepEqual(runtime.callTool('local_agent_delete_markdown_category', { id: category.id }), { deleted: true });
+  assert.throws(() => runtime.callTool('local_agent_save_markdown_document', {
     id: 'missing', title: '不存在', content: '',
   }), /不存在/);
-  assert.deepEqual(runtime.callTool('dingrobot_delete_markdown_document', { id: created.id }), { deleted: true });
-  assert.deepEqual(runtime.callTool('dingrobot_list_markdown_documents'), []);
+  assert.deepEqual(runtime.callTool('local_agent_delete_markdown_document', { id: created.id }), { deleted: true });
+  assert.deepEqual(runtime.callTool('local_agent_list_markdown_documents'), []);
 });
 
 test('agent MCP injection targets the current profile and isolated data directory', () => {
-  const directory = path.join(os.tmpdir(), 'dingbot-data');
+  const directory = path.join(os.tmpdir(), 'local-agent-assistant-data');
   const server = projectMcpServerConfig({ directory, profile: 'central', mode: 'central' });
   assert.equal(server.command, process.execPath);
   assert.deepEqual(server.args.slice(-6), [
     '--profile', 'central', '--mode', 'central', '--data-dir', directory,
   ]);
-  const invocation = createMcpInvocation('claude', ['dingrobot'], { directory, profile: 'central', mode: 'central' });
+  const invocation = createMcpInvocation('claude', ['local-agent'], { directory, profile: 'central', mode: 'central' });
   assert.equal(invocation.args[0], '--strict-mcp-config');
   const config = JSON.parse(invocation.args[2]);
-  assert.deepEqual(config.mcpServers.dingrobot.args.slice(-6), server.args.slice(-6));
+  assert.deepEqual(config.mcpServers['local-agent'].args.slice(-6), server.args.slice(-6));
 });
 
 test('model API MCP runtime discovers and calls enabled built-in MCP tools over stdio', async (t) => {
   const directory = temporaryDirectory(t);
   const progress = [];
-  const runtime = await createMcpToolRuntime(['dingrobot'], {
+  const runtime = await createMcpToolRuntime(['local-agent'], {
     directory, profile: 'client', mode: 'worker',
   }, { onProgress: (message) => progress.push(message) });
   t.after(() => runtime.close());
 
   assert.equal(runtime.startupErrors.length, 0);
-  assert.ok(runtime.tools.some((tool) => tool.name === 'dingrobot_get_capabilities'));
-  const result = await runtime.callTool('dingrobot_get_capabilities', {});
+  assert.ok(runtime.tools.some((tool) => tool.name === 'local_agent_get_capabilities'));
+  const result = await runtime.callTool('local_agent_get_capabilities', {});
   assert.equal(result.isError, false);
   assert.equal(JSON.parse(result.content).mode, 'worker');
-  assert.match(progress[0], /dingrobot_get_capabilities|读取当前 DingRobot/i);
+  assert.match(progress[0], /local_agent_get_capabilities|读取当前本地智能助手/i);
 });
 
 test('model API MCP runtime discovers enabled custom stdio MCP tools', async (t) => {
@@ -439,8 +439,8 @@ test('model API MCP runtime discovers enabled custom stdio MCP tools', async (t)
   });
   t.after(() => runtime.close());
   assert.equal(runtime.startupErrors.length, 0);
-  assert.ok(runtime.tools.some((tool) => tool.name === 'dingrobot_get_capabilities'));
-  const result = await runtime.callTool('dingrobot_get_capabilities', {});
+  assert.ok(runtime.tools.some((tool) => tool.name === 'local_agent_get_capabilities'));
+  const result = await runtime.callTool('local_agent_get_capabilities', {});
   assert.equal(result.isError, false);
   assert.equal(JSON.parse(result.content).mode, 'worker');
 });

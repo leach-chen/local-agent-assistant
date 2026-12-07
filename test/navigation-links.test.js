@@ -20,7 +20,7 @@ test('navigation links accept only safe HTTP URLs', () => {
 });
 
 test('navigation category migration converts flat category names into stable category IDs', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-navigation-migration-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-migration-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const oldStore = new ExecutionStore(directory);
   const link = oldStore.saveNavigationLink({ name: '旧网址', url: 'https://example.test/old', description: '', category: '旧系统' });
@@ -50,7 +50,7 @@ test('navigation category migration converts flat category names into stable cat
 });
 
 test('navigation page and API create, read, update, and delete saved links', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-navigation-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
@@ -125,7 +125,7 @@ test('navigation page and API create, read, update, and delete saved links', asy
 });
 
 test('navigation categories support exactly two levels and keep links attached by category ID', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-navigation-hierarchy-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-hierarchy-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new ExecutionStore(directory);
   t.after(() => store.close());

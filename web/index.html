@@ -260,7 +260,10 @@
               </label>
               <div class="form-actions">
                 <span class="form-message" id="credential-message" role="status"></span>
-                <button class="primary-button" id="save-credentials" type="submit"><span>保存并连接</span><span aria-hidden="true">→</span></button>
+                <div class="button-group">
+                  <button class="secondary-button" id="disconnect-credentials" type="button" hidden>断开连接</button>
+                  <button class="primary-button" id="save-credentials" type="submit"><span>保存并连接</span><span aria-hidden="true">→</span></button>
+                </div>
               </div>
             </form>
           </section>
@@ -448,7 +451,7 @@
               <div class="data-management-actions">
                 <button class="secondary-button" id="export-data-backup" type="button"><span aria-hidden="true">↓</span>导出备份</button>
                 <button class="primary-button" id="import-data-backup" type="button"><span aria-hidden="true">↑</span>导入还原</button>
-                <input id="data-backup-file" type="file" accept=".json,.dingbackup.json,application/json" hidden>
+                <input id="data-backup-file" type="file" accept=".json,.localagentbackup.json,application/json" hidden>
               </div>
               <span class="form-message data-backup-message" id="data-backup-message" role="status" aria-live="polite"></span>
             </section>
@@ -499,10 +502,11 @@
             <form id="rule-form" class="automation-form dialog-form">
               <div class="dialog-heading"><div><h2 id="rule-dialog-title">新建规则</h2><p>设置触发短语和命中后的执行目标。</p></div><button class="dialog-close" type="button" data-close-dialog="rule-dialog" aria-label="关闭">×</button></div>
               <input id="rule-id" type="hidden">
-              <label class="field"><span>规则名称</span><input id="rule-name" maxlength="80" required placeholder="例如：查询本机时间"></label>
-              <label class="field"><span>触发短语</span><textarea id="rule-triggers" rows="3" required placeholder="现在几点&#10;查询本机时间"></textarea><small>每行一个短语，最多 20 个。</small></label>
+              <label class="field"><span>规则名称</span><input id="rule-name" maxlength="80" required placeholder="例如：读取项目 Git 状态"></label>
+              <label class="field"><span>触发短语</span><textarea id="rule-triggers" rows="3" required placeholder="查看项目状态&#10;当前设备环境"></textarea><small>每行一个短语，最多 20 个。</small></label>
               <div class="form-row"><label class="field"><span>匹配方式</span><select id="rule-match-mode"><option value="exact">精确匹配</option><option value="contains">消息包含短语</option></select></label><label class="field"><span>执行目标</span><select id="rule-action-type"><option value="command">自定义命令行</option><option value="reply">回复固定文本</option><option value="workflow">工作流</option><option value="http">调用HTTP接口</option><option value="local">内置本地能力</option></select></label></div>
-              <label class="field" id="rule-local-field"><span>内置本地能力</span><select id="rule-capability"><option value="system.time">查询本机时间</option></select></label>
+              <label class="field" id="rule-local-field"><span>内置本地能力</span><select id="rule-capability"><option value="system.info">本机环境信息</option><option value="git.status">项目 Git 概况（只读）</option></select></label>
+              <label class="field" id="rule-local-directory-field" hidden><span>Git 仓库目录</span><input id="rule-local-directory" type="text" maxlength="2048" placeholder="填写仓库绝对路径，例如 C:\\Projects\\app"><small>仅读取当前分支和工作区变更，不会修改仓库。</small></label>
               <div class="http-action-fields" id="rule-http-fields" hidden></div>
               <label class="field" id="rule-reply-field" hidden><span>回复文本</span><textarea id="rule-reply-text" rows="5" maxlength="4000" placeholder="输入命中规则后发送给用户的固定文本"></textarea><small>命中规则后将把这段文本回复到原钉钉会话。</small></label>
               <div class="custom-command-fields" id="rule-command-fields" hidden><label class="field"><span>命令行命令</span><textarea id="rule-command-line" rows="4" maxlength="4096" placeholder="例如：git status --short&#10;或：scrcpy"></textarea><small>支持当前系统命令行的管道和组合语法。</small></label><label class="field"><span>运行方式</span><select id="rule-command-run-mode"><option value="wait">等待命令执行完成</option><option value="background">后台启动后立即回复</option></select><small>投屏、开发服务器等持续运行的程序请选择“后台启动”，程序不会在 30 秒后被关闭。</small></label><div class="command-warning">命令会以运行服务的当前用户权限执行。请只配置可信命令，并确认机器人配置中的授权工号正确。</div></div>
@@ -516,6 +520,7 @@
               <input id="workflow-id" type="hidden">
               <label class="field"><span>工作流名称</span><input id="workflow-name" maxlength="80" required placeholder="例如：检查并分析项目状态"></label>
               <div class="workflow-step-heading"><span>执行步骤</span><button class="secondary-button" id="add-workflow-step" type="button">＋ 添加步骤</button></div>
+              <p class="workflow-data-flow-hint">后续步骤可使用前序结果：智能体会自动收到紧邻上一步的结果；HTTP 请求可在查询参数、请求头或请求体中用 <code>{{step1}}</code> 至 <code>{{step10}}</code> 引用指定步骤（不能放在 URL 中）。可用“响应路径”提取 HTTP 返回值中的字段。本地动作不接收输入。</p>
               <div class="workflow-steps" id="workflow-steps"></div>
               <div class="dialog-actions"><span class="form-message" id="workflow-message" role="status"></span><button class="secondary-button" type="button" data-close-dialog="workflow-dialog">取消</button><button class="primary-button" type="submit">保存工作流</button></div>
             </form>
@@ -574,7 +579,6 @@
               <div class="assistant-agent-list" id="assistant-agent-list"></div>
             </aside>
             <section class="assistant-agent-detail" id="assistant-agent-detail" aria-live="polite">
-              <div class="assistant-agent-templates" id="assistant-agent-templates" aria-label="从模板创建"></div>
             </section>
             <p class="form-message assistant-agent-notice" id="assistant-agent-notice" role="status"></p>
           </div>

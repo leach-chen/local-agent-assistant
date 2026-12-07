@@ -38,10 +38,10 @@ test('capabilities expose local knowledge status independently of favorites and 
   const runtime = createProjectMcpRuntime({ directory, profile: 'client', mode: 'worker' });
   t.after(() => { runtime.store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   runtime.store.saveSmartFavorite({ title: '已有收藏', content: '普通收藏内容', tags: [] });
-  let status = runtime.callTool('dingrobot_get_capabilities').knowledge;
+  let status = runtime.callTool('local_agent_get_capabilities').knowledge;
   assert.equal(status.favorites, 1); assert.equal(status.localKnowledgeBases.count, 0); assert.equal(status.localKnowledgeBases.configured, false);
   runtime.store.saveSettings({ knowledgeBases: [{ path: directory, description: '本机代码' }] });
-  status = runtime.callTool('dingrobot_get_capabilities').knowledge;
+  status = runtime.callTool('local_agent_get_capabilities').knowledge;
   assert.equal(status.favorites, 1); assert.equal(status.localKnowledgeBases.count, 1);
   assert.deepEqual(status.localKnowledgeBases.items, [{ path: directory, description: '本机代码' }]);
 });

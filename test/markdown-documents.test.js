@@ -21,7 +21,7 @@ test('Markdown document validation requires a bounded title and allows empty con
 });
 
 test('Markdown preview API creates, lists, updates, opens, and deletes local documents', async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-markdown-documents-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-markdown-documents-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),

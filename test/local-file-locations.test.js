@@ -10,7 +10,7 @@ const { ConfigStore } = require('../src/config-store');
 const { createApp } = require('../src/server');
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-local-location-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-local-location-'));
   const cleanups = [];
   t.after(async () => {
     for (const cleanup of cleanups) await cleanup();
@@ -30,7 +30,7 @@ test('native file association verifies Unicode names and bounded content fingerp
   assert.equal(await selectLocalFile({ pick: async () => null }), null);
   assert.match(filePickerCommand('darwin').args.join(' '), /choose file/);
   const script = Buffer.from(require('../src/local-directories').directoryPickerCommand('win32', true).args.at(-1), 'base64').toString('utf16le');
-  assert.match(script, /Select-DingbotFile/); assert.match(script, /OpenFileDialog/); assert.match(script, /CommonDialog picker/);
+  assert.match(script, /Select-LocalAgentAssistantFile/); assert.match(script, /OpenFileDialog/); assert.match(script, /CommonDialog picker/);
 });
 
 test('location resolution returns absolute paths for existing files, directories and quoted root paths', async (t) => {

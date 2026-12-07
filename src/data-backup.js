@@ -5,15 +5,15 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { appPaths, ensureAppDirectories } = require('./app-paths');
 
-const BACKUP_FORMAT = 'dingrobot-data-backup';
+const BACKUP_FORMAT = 'local-agent-assistant-data-backup';
 const BACKUP_VERSION = 2;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 const MANAGED_FILES = new Set(['config/config.json', 'config/config.central.json', 'config/config.client.json', 'config/worker.json', 'config/local-directories.json']);
 const MANAGED_DIRECTORIES = new Set(['data/assistant-attachments', 'data/message-media', 'data/assistant-generated-files']);
 const BROWSER_STORAGE_KEYS = new Set([
-  'dingrobot-assistant-chats-v2',
-  'dingrobot-assistant-conversations-collapsed-v1',
-  'dingrobot-assistant-projects-collapsed-v1',
+  'local-agent-assistant-chats-v2',
+  'local-agent-assistant-conversations-collapsed-v1',
+  'local-agent-assistant-projects-collapsed-v1',
 ]);
 
 function sha256(value) {
@@ -258,7 +258,7 @@ function saveAutomaticBackup(directory, buffer, now = new Date()) {
   const backupDirectory = appPaths(directory).backups;
   fs.mkdirSync(backupDirectory, { recursive: true, mode: 0o700 });
   const stamp = now.toISOString().replaceAll(':', '-').replaceAll('.', '-');
-  const filename = `before-restore-${stamp}-${randomUUID().slice(0, 8)}.dingbackup.json`;
+  const filename = `before-restore-${stamp}-${randomUUID().slice(0, 8)}.localagentbackup.json`;
   const temporary = path.join(backupDirectory, `.${filename}.tmp`);
   const target = path.join(backupDirectory, filename);
   fs.writeFileSync(temporary, buffer, { mode: 0o600 });

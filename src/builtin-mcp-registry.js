@@ -15,13 +15,13 @@ const ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS = ASSISTANT_INTERACTION_TOOL_TIMEOUT
 function installBrowserCommand() {
   const entry = process.argv[1] || '';
   if (path.basename(entry) === 'cli.js') return `node "${path.resolve(entry)}" install-browser`;
-  return 'dingrobot install-browser';
+  return 'local-agent install-browser';
 }
 
 const BUILTIN_MCP_REGISTRY = Object.freeze([
   Object.freeze({
-    id: 'dingrobot',
-    name: 'DingRobot 项目能力',
+    id: 'local-agent',
+    name: '本地智能助手项目能力',
     description: '让智能体查询本运行端能力，管理本地控制规则、网络请求和 Markdown文档，并维护网址导航、用户收藏与问题沉淀。新建自动化配置仍需在网页检查后手动启用。',
     getStatus: projectMcpStatus,
     getServer: projectMcpServerConfig,

@@ -216,7 +216,7 @@ test('log viewer and worker scripts are served in central and worker mode', asyn
   const { ConfigStore } = require('../src/config-store');
   const { createApp } = require('./helpers/create-app');
   for (const mode of ['central', 'worker']) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-log-assets-'));
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-log-assets-'));
     const app = createApp({ mode, store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} } });
     t.after(async () => {
       app.terminal.close();

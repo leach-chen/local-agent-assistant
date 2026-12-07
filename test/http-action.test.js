@@ -54,7 +54,7 @@ test('workflow HTTP steps can pass extracted results to later requests', async (
   });
   const base = await listen(server);
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-http-workflow-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-http-workflow-'));
   const store = new ExecutionStore(directory);
   t.after(() => {
     store.close();

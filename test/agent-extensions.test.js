@@ -13,7 +13,7 @@ const {
 } = require('../src/agent-extensions');
 
 test('custom Skill configuration validates local SKILL.md files and loads selected instructions', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-skill-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-skill-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const skillFile = path.join(directory, 'SKILL.md');
   fs.writeFileSync(skillFile, '# Release Skill\n\nAlways run the focused tests.\n');

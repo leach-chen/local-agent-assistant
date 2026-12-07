@@ -66,7 +66,7 @@ class StdioMcpClient {
     await this.request('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'dingrobot-model-api', version: require('../package.json').version },
+      clientInfo: { name: 'local-agent-model-api', version: require('../package.json').version },
     });
     this.notify('notifications/initialized', {});
     const listed = await this.request('tools/list', {});
@@ -176,7 +176,7 @@ class StreamableHttpMcpClient {
     const initialized = await this.request('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'dingrobot-model-api', version: require('../package.json').version },
+      clientInfo: { name: 'local-agent-model-api', version: require('../package.json').version },
     });
     if (!initialized) throw new Error(`MCP ${this.id} 初始化失败`);
     await this.notify('notifications/initialized', {});
@@ -315,7 +315,7 @@ class SseMcpClient {
     await this.request('initialize', {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'dingrobot-model-api', version: require('../package.json').version },
+      clientInfo: { name: 'local-agent-model-api', version: require('../package.json').version },
     });
     await this.notify('notifications/initialized', {});
     const listed = await this.request('tools/list', {});

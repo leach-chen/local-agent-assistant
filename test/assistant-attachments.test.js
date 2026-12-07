@@ -11,7 +11,7 @@ const {
 } = require('../src/assistant-attachments');
 
 test('assistant attachment store persists bounded files per chat and removes them with the chat', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-attachments-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-attachments-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const chatId = 'assistant-chat-12345678';
   const store = new AssistantAttachmentStore(directory);
@@ -46,7 +46,7 @@ test('assistant attachment store persists bounded files per chat and removes the
 });
 
 test('assistant attachment store rejects unsafe, oversized, and cross-chat files', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-attachment-limits-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-attachment-limits-'));
   try {
     const store = new AssistantAttachmentStore(directory);
     assert.throws(() => store.save({
@@ -65,7 +65,7 @@ test('assistant attachment store rejects unsafe, oversized, and cross-chat files
 });
 
 test('assistant attachment store removes expired and orphaned data files during startup', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-assistant-attachment-cleanup-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-attachment-cleanup-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const now = Date.now();
   const store = new AssistantAttachmentStore(directory, { now: () => now });

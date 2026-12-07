@@ -77,7 +77,7 @@ test('extracts direct-message files, audio recognition and video without treatin
 });
 
 test('persists received media metadata and error records without storing download credentials', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-media-message-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-media-message-'));
   const store = new ExecutionStore(directory);
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   const hub = new MessageHub({ store });
@@ -115,7 +115,7 @@ test('message hub expands a robot reply title using the matching local result', 
 });
 
 test('message hub persists the latest 1000 messages per service scope and supports clearing', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-message-store-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-message-store-'));
   let store = new ExecutionStore(directory);
   t.after(() => {
     store.close();
@@ -148,7 +148,7 @@ test('message hub persists the latest 1000 messages per service scope and suppor
 });
 
 test('startup fixes stale reply indicators from persisted successful results and preserves unknown delivery failures', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingbot-reply-recovery-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-reply-recovery-'));
   const store = new ExecutionStore(directory);
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   const hub = new MessageHub({ store });

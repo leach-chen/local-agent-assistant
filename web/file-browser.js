@@ -34,7 +34,7 @@
   let menu = null;
   let draggedFile = null;
   let dropPending = false;
-  const FILE_DRAG_TYPE = 'application/x-dingrobot-file';
+  const FILE_DRAG_TYPE = 'application/x-local-agent-assistant-file';
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
   const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
   const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif']);
@@ -350,7 +350,7 @@
     if (!window.indexedDB) return Promise.reject(new Error('本地目录记忆不可用'));
     if (!directoryDatabasePromise) {
       directoryDatabasePromise = new Promise((resolve, reject) => {
-        const request = window.indexedDB.open('dingrobot-file-browser', 1);
+        const request = window.indexedDB.open('local-agent-assistant-file-browser', 1);
         request.onupgradeneeded = () => request.result.createObjectStore('directories', { keyPath: 'id' });
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error || new Error('无法打开本地目录记忆'));

@@ -49,11 +49,11 @@ const browserExecutable = ['C:/Program Files (x86)/Microsoft/Edge/Application/ms
 
 test('online assistant reports actual local rule and workflow step completion', async t => {
   const { app, base } = await fixture(t, async () => { throw new Error('a matched local workflow must not invoke an agent'); });
-  const workflow = app.automation.save('workflows', { name: '时间检查', enabled: true, steps: [{ type: 'local', capability: 'system.time' }, { type: 'local', capability: 'system.time' }] });
-  app.automation.save('rules', { name: '时间规则', enabled: true, matchMode: 'exact', triggers: ['运行时间检查'], action: { type: 'workflow', workflowId: workflow.id } });
+  const workflow = app.automation.save('workflows', { name: '环境检查', enabled: true, steps: [{ type: 'local', capability: 'system.info' }, { type: 'local', capability: 'system.info' }] });
+  app.automation.save('rules', { name: '环境检查规则', enabled: true, matchMode: 'exact', triggers: ['运行环境检查'], action: { type: 'workflow', workflowId: workflow.id } });
   app.automation.saveSettings({ enabled: true });
-  const response = await fetch(base + '/api/assistant/chat', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify({ chatId: 'assistant-workflow-123456', text: '运行时间检查' }) });
-  const stream = await response.text(); assert.match(stream, /执行本地规则：时间规则/); assert.match(stream, /工作流 时间检查 · 步骤 1/); assert.match(stream, /工作流 时间检查 · 步骤 2/);
+  const response = await fetch(base + '/api/assistant/chat', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify({ chatId: 'assistant-workflow-123456', text: '运行环境检查' }) });
+  const stream = await response.text(); assert.match(stream, /执行本地规则：时间规则/); assert.match(stream, /工作流 环境检查 · 步骤 1/); assert.match(stream, /工作流 环境检查 · 步骤 2/);
   const result = JSON.parse(stream.split('\n\n').find(block => block.startsWith('event: done')).split('\ndata: ')[1]);
   assert.equal(result.executionTrace.steps.filter(step => step.kind === 'workflow' && step.status === 'completed').length, 2);
 });
@@ -71,7 +71,7 @@ test('online assistant keeps execution details during replies, displays waiting 
   const browser = await chromium.launch({ headless: true, executablePath: browserExecutable }); t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => {
-    const key = 'dingrobot-assistant-chats-v2'; if (localStorage.getItem(key)) return;
+    const key = 'local-agent-assistant-chats-v2'; if (localStorage.getItem(key)) return;
     localStorage.setItem(key, JSON.stringify({ activeChatId: 'assistant-browser-12345678', chats: [{ id: 'assistant-browser-12345678', title: '新对话', messages: [], skillIds: ['skill-review-1234'], draft: '' }] }));
   });
   await page.goto(base + '/#assistant');

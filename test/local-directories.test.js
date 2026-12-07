@@ -10,7 +10,7 @@ const { createApp } = require('../src/server');
 const { ConfigStore } = require('../src/config-store');
 
 function fixture(t) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-native-directory-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-native-directory-'));
   const cleanups = [];
   t.after(async () => { for (const cleanup of cleanups) await cleanup(); fs.rmSync(temp, { recursive: true, force: true }); });
   const root = path.join(temp, '中文 docs');
@@ -31,7 +31,7 @@ test('Windows and macOS native folder pickers return Unicode paths and treat can
   assert.match(script, /选择本机目录/);
   assert.match(script, /\$owner.TopMost = \$true/);
   assert.match(script, /picker.ShowDialog\(owner\)/);
-  assert.match(script, /DingbotDirectoryDialog\]::Show\(\$picker, \$owner\)/);
+  assert.match(script, /LocalAgentAssistantDirectoryDialog\]::Show\(\$picker, \$owner\)/);
   assert.match(script, /SetWindowPos\(window, new IntPtr\(-1\)/);
   assert.match(script, /\$owner.Dispose\(\)/);
   const mac = directoryPickerCommand('darwin');
@@ -85,7 +85,7 @@ test('native file reads and atomic writes preserve bytes and reject stale versio
   fs.writeFileSync(path.join(root, 'note.md'), 'external update');
   await assert.rejects(service.write({ ...input, version: fresh.version, data: '' }), /其他程序修改/);
   assert.equal(fs.readFileSync(path.join(root, 'note.md'), 'utf8'), 'external update');
-  assert.equal(fs.readdirSync(root).some((name) => name.startsWith('.dingrobot-save-')), false);
+  assert.equal(fs.readdirSync(root).some((name) => name.startsWith('.local-agent-assistant-save-')), false);
 });
 
 test('concurrent writes from two pages do not silently overwrite the first completed edit', async (t) => {

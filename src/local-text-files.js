@@ -121,7 +121,7 @@ class LocalTextFiles {
         }
         return stat;
       };
-      const temporary = path.join(path.dirname(target), `.dingrobot-text-${crypto.randomUUID()}.tmp`);
+      const temporary = path.join(path.dirname(target), `.local-agent-assistant-text-${crypto.randomUUID()}.tmp`);
       try {
         const stat = await check();
         await pipeline(source, fs.createWriteStream(temporary, { flags: 'wx', mode: Number(stat.mode) }));

@@ -12,7 +12,7 @@ const { knowledgeChoices } = require('../src/text-analysis-tools');
 const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(fs.existsSync);
 
 test('created assistant projects open their directories from the current project and project menu', { skip: !executable, timeout: 60000 }, async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-project-directory-ui-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-project-directory-ui-'));
   const primary = path.join(directory, '项目 & primary'); const secondary = path.join(directory, 'second repository');
   fs.mkdirSync(primary); fs.mkdirSync(secondary);
   const selections = [primary, primary, null, secondary];

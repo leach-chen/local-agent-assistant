@@ -32,7 +32,7 @@ const input = (overrides = {}) => ({
 });
 
 test('ordinary DingTalk tasks expose progress and can be stopped through HTTP without an AI card', { timeout: 10000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-task-api-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-task-api-'));
   const replies = [];
   let started = false;
   const app = createApp({
@@ -101,7 +101,7 @@ test('DingTalk stop bypasses execution and cancels only the sender tasks in the 
 });
 
 test('cancelling a conversation waiter settles immediately while later work still waits for the active task', { timeout: 5000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-queue-cancel-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-queue-cancel-'));
   const store = new ExecutionStore(directory);
   store.saveSettings({ enabled: true, allowedStaffIds: ['staff-1'] });
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
@@ -130,7 +130,7 @@ test('cancelling a conversation waiter settles immediately while later work stil
 });
 
 test('central stop reaches the worker and frees both task registries without an AI card', { timeout: 10000 }, async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-central-cancel-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-cancel-'));
   const workerStore = new ExecutionStore(path.join(root, 'worker'));
   workerStore.saveSettings({ enabled: true, replyEnabled: true });
   let running = false;
@@ -212,7 +212,7 @@ test('a cancellation requested while preparing the AI card prevents remote work 
 });
 
 test('execution timeout and restart are recorded distinctly from successful completion', { timeout: 5000 }, async (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dingrobot-task-status-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-task-status-'));
   const store = new ExecutionStore(directory);
   store.saveSettings({ enabled: true, allowedStaffIds: ['staff-1'], replyEnabled: false });
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });

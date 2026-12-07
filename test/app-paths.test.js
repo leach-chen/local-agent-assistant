@@ -24,15 +24,15 @@ function fixture(t, close = () => {}) {
 
 test('Windows, macOS and Linux keep the existing user root with one consistent internal layout', () => {
   for (const [platform, home, root] of [
-    ['win32', 'C:\\Users\\测试用户', 'C:\\Users\\测试用户\\.dingtalk-local-agent'],
-    ['darwin', '/Users/test user', '/Users/test user/.dingtalk-local-agent'],
-    ['linux', '/home/test', '/home/test/.dingtalk-local-agent'],
+    ['win32', 'C:\\Users\\测试用户', 'C:\\Users\\测试用户\\.local-agent-assistant'],
+    ['darwin', '/Users/test user', '/Users/test user/.local-agent-assistant'],
+    ['linux', '/home/test', '/home/test/.local-agent-assistant'],
   ]) {
     const paths = appPaths(undefined, { platform, home, env: {} }); const api = platform === 'win32' ? path.win32 : path.posix;
     assert.equal(paths.root, root);
     for (const name of ['config', 'data', 'runtime', 'cache', 'tmp', 'logs', 'backups']) assert.equal(paths[name], api.join(root, name));
-    assert.equal(appPaths('~/custom', { platform, home, env: { DINGBOT_HOME: 'ignored' } }).root, api.join(home, 'custom'));
-    assert.equal(appPaths(undefined, { platform, home, env: { DINGBOT_HOME: api.join(home, 'custom') } }).root, api.join(home, 'custom'));
+    assert.equal(appPaths('~/custom', { platform, home, env: { LOCAL_AGENT_ASSISTANT_HOME: 'ignored' } }).root, api.join(home, 'custom'));
+    assert.equal(appPaths(undefined, { platform, home, env: { LOCAL_AGENT_ASSISTANT_HOME: api.join(home, 'custom') } }).root, api.join(home, 'custom'));
   }
 });
 
