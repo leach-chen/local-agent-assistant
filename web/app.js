@@ -1680,6 +1680,7 @@ async function renderAssistantMermaidPreview(body, url) {
 
 function openAssistantGeneratedPreview(file, chatId) {
   const dialog = byId('assistant-file-preview-dialog');
+  dialog.dataset.previewType = file.mimeType;
   const url = assistantGeneratedFileUrl(file, chatId);
   byId('assistant-file-preview-title').textContent = file.filename;
   byId('assistant-file-preview-path').textContent = file.path;
@@ -1911,6 +1912,12 @@ function renderPendingAssistantAttachments() {
   updateAssistantAttachmentControls();
 }
 
+function assistantTransferFiles(transfer) {
+  const files = [...(transfer?.files || [])];
+  return files.length ? files : [...(transfer?.items || [])]
+    .filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
+}
+
 async function uploadAssistantFiles(fileList) {
   if (byId('assistant-send').disabled) return;
   const chatId = activeAssistantChat().id;
@@ -1929,13 +1936,15 @@ async function uploadAssistantFiles(fileList) {
     try {
       if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name || '附件'}超过 10 MB`);
       const filename = file.name || `pasted-image-${Date.now()}-${index + 1}.png`;
+      // Snapshot clipboard/drop files before fetch streams browser-backed file handles.
+      const bytes = await file.arrayBuffer();
       const response = await fetch(`/api/assistant/attachments?chatId=${encodeURIComponent(chatId)}`, {
         method: 'POST',
         headers: {
           'content-type': file.type || 'application/octet-stream',
           'x-file-name': encodeURIComponent(filename),
         },
-        body: file,
+        body: bytes,
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `上传失败 (${response.status})`);
@@ -2618,17 +2627,15 @@ byId('assistant-file-input').addEventListener('change', (event) => {
   event.currentTarget.value = '';
 });
 byId('assistant-input').addEventListener('paste', (event) => {
-  const files = [...(event.clipboardData?.items || [])]
-    .filter((item) => item.kind === 'file')
-    .map((item) => item.getAsFile())
-    .filter(Boolean);
+  const files = assistantTransferFiles(event.clipboardData);
   if (!files.length) return;
   event.preventDefault();
   void uploadAssistantFiles(files);
 });
 const assistantComposer = byId('assistant-form');
 assistantComposer.addEventListener('dragover', (event) => {
-  if (![...(event.dataTransfer?.items || [])].some((item) => item.kind === 'file')) return;
+  if (![...(event.dataTransfer?.items || [])].some((item) => item.kind === 'file')
+    && ![...(event.dataTransfer?.types || [])].includes('Files')) return;
   event.preventDefault();
   assistantComposer.classList.add('drag-active');
 });
@@ -2637,7 +2644,7 @@ assistantComposer.addEventListener('dragleave', (event) => {
 });
 assistantComposer.addEventListener('drop', (event) => {
   assistantComposer.classList.remove('drag-active');
-  const files = event.dataTransfer?.files || [];
+  const files = assistantTransferFiles(event.dataTransfer);
   if (!files.length) return;
   event.preventDefault();
   void uploadAssistantFiles(files);

@@ -407,6 +407,7 @@
     byId('follow').checked = Boolean(tab?.follow);
     byId('follow-control').title = tab && !tab.handle ? '实时追踪需使用 Chrome / Edge 的“打开文件”选择本机文件；拖入文件可静态查看。' : '每 2 秒检查文件变化，追加内容自动显示在末尾';
     byId('cancel').hidden = !tab?.busy;
+    byId('task-status').hidden = !tab?.busy && !tab?.follow;
     byId('empty').hidden = Boolean(tab); byId('viewport').hidden = !tab || Boolean(tab.editing && tab.editor);
     byId('empty-results').hidden = !tab?.ready || Boolean(tab.stats?.visible) || tab.busy;
     byId('results-panel').hidden = !tab?.ready || !tab.resultsOpen;

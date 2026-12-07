@@ -22,6 +22,8 @@ async function fixture(t) {
     const draftOutput = options.systemPrompt?.includes('只输出一个 JSON 对象')
       ? options.systemPrompt.includes('可直接用于智能体的行为要求')
         ? JSON.stringify({ instructions: '先确认目标，再按约束完成并验证。' })
+        : options.systemPrompt.includes('可直接用于协作编排的协作目标与要求')
+          ? JSON.stringify({ instructions: '明确交付目标，开发后交给测试，发现问题交回开发修复并复验。' })
         : options.systemPrompt.includes('现有智能体 ID')
           ? JSON.stringify({ name: '交付协作', description: '开发后复核', mode: 'sequential', steps: [{ agentId: 'invented-agent-id', prompt: '实现并提交改动' }] })
           : JSON.stringify({ name: '需求分析助手', description: '梳理需求并给出实施方案', instructions: '先澄清目标，再拆解任务并说明验证方式。' })
@@ -73,6 +75,15 @@ test('assistant AI drafts are validated and returned without saving or enabling 
     body: JSON.stringify({ kind: 'instructions', prompt: '面向需求分析' }) });
   assert.equal((await instructions.json()).draft.instructions, '先确认目标，再按约束完成并验证。');
 
+  const collaboration = await fetch(`${base}/api/assistant/agents/draft`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ kind: 'orchestration-instructions', prompt: '开发后测试，有问题返工', engine: 'codex', model: 'ignored-model' }) });
+  assert.equal(collaboration.status, 200);
+  assert.deepEqual((await collaboration.json()).draft, { instructions: '明确交付目标，开发后交给测试，发现问题交回开发修复并复验。' });
+  assert.equal(runs.at(-1).model, 'test-model');
+  assert.match(runs.at(-1).systemPrompt, /不修改名称、角色选择或其他配置/);
+  assert.match(runs.at(-1).systemPrompt, /协作要求不超过 4000 字/);
+  assert.equal(app.automation.listAssistantAgents().length, 2);
+
   const orchestration = await fetch(`${base}/api/assistant/agents/draft`, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ kind: 'orchestration', prompt: '开发完成后进行测试' }) });
   assert.equal(orchestration.status, 400, 'fabricated agent ids are rejected');
@@ -81,7 +92,7 @@ test('assistant AI drafts are validated and returned without saving or enabling 
     body: JSON.stringify({ kind: 'agent', prompt: ' ' }) });
   assert.equal(empty.status, 400);
   assert.ok(first.id);
-  assert.equal(runs.length, 3);
+  assert.equal(runs.length, 4);
   assert.equal(app.automation.listAssistantAgents().length, 2);
 });
 

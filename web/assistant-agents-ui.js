@@ -416,7 +416,7 @@
   async function describeAndDraft(kind) {
     const description = await window.siteDialog.prompt(
       kind === 'orchestration' ? '描述需要完成的目标、验收标准和可用角色分工。' : '描述这个智能体负责什么、需要遵守哪些规则。',
-      '', { title: kind === 'orchestration' ? 'AI 起草协作编排' : 'AI 起草智能体', inputLabel: '需求描述', confirmLabel: '生成草稿' },
+      '', { title: kind === 'orchestration' ? 'AI 起草协作编排' : 'AI 起草智能体', inputLabel: '需求描述', confirmLabel: '生成草稿', multiline: true },
     );
     if (description === null || !description.trim()) return;
     const button = byId('assistant-agent-ai-draft');
@@ -449,18 +449,30 @@
     }
   }
 
-  async function generateBehaviorRequirements() {
-    const userPrompt = await window.siteDialog.prompt('描述这个智能体要处理的任务，或补充希望写进要求的约束。', '', {
-      title: 'AI 生成行为要求', inputLabel: '任务与补充要求', confirmLabel: '生成',
+  async function generateBehaviorRequirements(kind = 'agent') {
+    const orchestration = kind === 'orchestration';
+    const field = byId(orchestration ? 'assistant-team-instructions' : 'assistant-role-instructions');
+    const userPrompt = await window.siteDialog.prompt(orchestration
+      ? '描述协作目标、交付标准，以及角色交接或返工处理要求。'
+      : '描述这个智能体要处理的任务，或补充希望写进要求的约束。', '', {
+      title: orchestration ? 'AI 生成协作目标与要求' : 'AI 生成行为要求', inputLabel: '任务与补充要求', confirmLabel: '生成', multiline: true,
     });
     if (userPrompt === null || !userPrompt.trim()) return;
-    const button = byId('assistant-agent-ai-instructions');
+    const button = byId(orchestration ? 'assistant-team-ai-instructions' : 'assistant-agent-ai-instructions');
     const previous = button.textContent; button.disabled = true; button.textContent = '生成中…';
     try {
-      const prompt = [`智能体名称：${byId('assistant-agent-name').value.trim() || '未命名'}`, `简介：${byId('assistant-agent-description').value.trim() || '未填写'}`, `用户补充：${userPrompt.trim()}`, `现有行为要求：${byId('assistant-role-instructions').value.trim() || '无'}`].join('\n');
-      const { draft } = await requestDraft('instructions', prompt);
-      byId('assistant-role-instructions').value = draft.instructions;
-      byId('assistant-agent-dialog-message').textContent = '行为要求已生成，请检查和调整后再保存。';
+      const context = orchestration ? [
+        '协作方式：自主协作',
+        `参与角色：${[...byId('assistant-team-members').querySelectorAll('input:checked')].map(input => {
+          const agent = agents.find(item => item.id === input.value);
+          return agent ? `${agent.name}：${agent.description || '未填写简介'}` : '';
+        }).filter(Boolean).join('；') || '尚未选择'}`,
+        `最多调用成员次数：${byId('assistant-team-max-turns').value}`,
+      ] : [];
+      const prompt = [`${orchestration ? '编排' : '智能体'}名称：${byId('assistant-agent-name').value.trim() || '未命名'}`, `简介：${byId('assistant-agent-description').value.trim() || '未填写'}`, ...context, `用户补充：${userPrompt.trim()}`, `现有${orchestration ? '协作目标与要求' : '行为要求'}：${field.value.trim() || '无'}`].join('\n');
+      const { draft } = await requestDraft(orchestration ? 'orchestration-instructions' : 'instructions', prompt);
+      field.value = draft.instructions;
+      byId('assistant-agent-dialog-message').textContent = `${orchestration ? '协作目标与要求' : '行为要求'}已生成，请检查和调整后再保存。`;
     } catch (error) { byId('assistant-agent-dialog-message').textContent = error.message; }
     finally { button.disabled = false; button.textContent = previous; }
   }
@@ -598,6 +610,7 @@
   byId('assistant-agent-form').addEventListener('submit', submit);
   byId('assistant-agent-ai-draft').addEventListener('click', () => void describeAndDraft(byId('assistant-agent-kind').value));
   byId('assistant-agent-ai-instructions').addEventListener('click', () => void generateBehaviorRequirements());
+  byId('assistant-team-ai-instructions').addEventListener('click', () => void generateBehaviorRequirements('orchestration'));
   byId('assistant-agent-dialog-close').addEventListener('click', closeEditor);
   byId('assistant-agent-cancel').addEventListener('click', closeEditor);
   byId('assistant-agent-group-close').addEventListener('click', () => byId('assistant-agent-group-dialog').close());

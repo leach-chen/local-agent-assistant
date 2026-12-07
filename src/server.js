@@ -1487,7 +1487,7 @@ function createApp({
     }
     if (request.method === 'POST' && url.pathname === '/api/assistant/agents/draft') {
       const body = await readJson(request);
-      const kind = body.kind === 'orchestration' ? 'orchestration' : body.kind === 'instructions' ? 'instructions' : 'agent';
+      const kind = ['orchestration', 'instructions', 'orchestration-instructions'].includes(body.kind) ? body.kind : 'agent';
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
       if (!prompt || prompt.length > 4000) return sendJson(response, 400, { error: '请描述要创建的角色或协作任务，最多 4000 字' });
       const settings = automation.getSettings();
@@ -1500,10 +1500,15 @@ function createApp({
         .map(agent => ({ id: agent.id, name: agent.name, description: agent.description }));
       const schema = kind === 'instructions'
         ? '{"instructions":"可直接用于智能体的行为要求"}'
+        : kind === 'orchestration-instructions'
+          ? '{"instructions":"可直接用于协作编排的协作目标与要求"}'
         : kind === 'agent'
           ? '{"name":"名称","description":"简要简介","instructions":"行为要求"}'
           : '{"name":"名称","description":"简要简介","mode":"sequential 或 autonomous","steps":[{"agentId":"现有智能体 ID","prompt":"该步骤任务"}],"members":["现有智能体 ID"],"instructions":"协作目标与要求","maxTurns":8}';
-      const systemPrompt = `你是智能体配置起草助手。根据用户描述生成可编辑草稿，只输出一个 JSON 对象，不要 Markdown。输出格式：${schema}。不要虚构智能体 ID；可选角色仅限：${JSON.stringify(availableAgents)}。固定顺序编排返回 steps 并省略 members；自主协作返回 members 并省略 steps。内容简洁、可执行，名称不超过 80 字，简介不超过 1000 字，行为要求不超过 12000 字。`;
+      const orchestrationGuide = kind === 'orchestration-instructions'
+        ? '只生成协作目标与要求，不修改名称、角色选择或其他配置。结合用户已选择的参与角色，说明目标、分工、交接信息、验收标准、失败返工和完成条件；不虚构角色或能力。未选择角色时可生成通用协作要求，不必等待补充角色。协作要求不超过 4000 字。'
+        : '';
+      const systemPrompt = `你是智能体配置起草助手。根据用户描述生成可编辑草稿，只输出一个 JSON 对象，不要 Markdown。输出格式：${schema}。不要虚构智能体 ID；可选角色仅限：${JSON.stringify(availableAgents)}。固定顺序编排返回 steps 并省略 members；自主协作返回 members 并省略 steps。内容简洁、可执行，名称不超过 80 字，简介不超过 1000 字，行为要求不超过 12000 字。${orchestrationGuide}`;
       try {
         const runnerPrompt = `${systemPrompt}\n\n用户需求：\n${prompt}\n\n再次提醒：只输出符合指定格式的 JSON 对象，不要问候、解释或使用 Markdown 代码围栏。`;
         const result = await draftRunner({
@@ -1515,9 +1520,9 @@ function createApp({
         });
         const parsed = parseAssistantDraftOutput(result?.output);
         const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-        if (kind === 'instructions') {
-          const instructions = text(parsed.instructions, 12000);
-          if (!instructions) throw new Error('AI 没有生成行为要求，请换一种描述重试');
+        if (kind === 'instructions' || kind === 'orchestration-instructions') {
+          const instructions = text(parsed.instructions, kind === 'orchestration-instructions' ? 4000 : 12000);
+          if (!instructions) throw new Error(`AI 没有生成${kind === 'orchestration-instructions' ? '协作目标与要求' : '行为要求'}，请换一种描述重试`);
           return sendJson(response, 200, { draft: { instructions } });
         }
         const draft = { name: text(parsed.name, 80), description: text(parsed.description, 1000) };

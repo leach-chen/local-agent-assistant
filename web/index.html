@@ -608,7 +608,7 @@
                   <div class="assistant-agent-steps" id="assistant-orchestration-steps"></div>
                 </div>
                 <div class="assistant-agent-autonomous-fields" id="assistant-agent-autonomous-fields" hidden>
-                  <label class="field"><span>协作目标与要求</span><textarea id="assistant-team-instructions" rows="4" maxlength="4000" placeholder="说明协作目标、交付标准或需要遵守的流程"></textarea></label>
+                  <div class="field"><label class="assistant-agent-ai-field-label" for="assistant-team-instructions"><span>协作目标与要求</span><button class="text-button" id="assistant-team-ai-instructions" type="button">✦ AI 生成</button></label><textarea id="assistant-team-instructions" rows="4" maxlength="4000" placeholder="说明协作目标、交付标准或需要遵守的流程"></textarea></div>
                   <label class="field"><span>最多调用成员次数</span><input id="assistant-team-max-turns" type="number" min="1" max="20" value="8"></label>
                   <small class="assistant-team-engine-note" id="assistant-team-engine-note"></small>
                   <div class="field"><span id="assistant-team-members-label">参与角色（至少 2 个）</span><div class="assistant-agent-option-list" id="assistant-team-members" role="group" aria-labelledby="assistant-team-members-label"></div></div>
@@ -660,7 +660,7 @@
                 <p class="development-standing-summary" id="development-standing-summary" role="status"></p>
                 <details class="development-knowledge-help">
                   <summary>使用说明</summary>
-                  <p>常驻规范在项目会话或识别为开发的问题中固定携带，按范围归组、去重，共享 6000 字符预算；项目范围包含全局规范，实际会话只携带对应仓库的规范。</p>
+                  <p>常驻规范在项目会话或识别为开发的问题中固定携带，按范围归组、去重，共享 12000 字符预算；此为每次对话携带上限，并非记忆存储容量。项目范围包含全局规范，实际会话只携带对应仓库的规范。</p>
                   <p>按需经验根据当前问题检索，最多携带 6 条，常驻规范不占此名额。</p>
                   <p>记忆项目独立管理，删除在线助手项目不会删除这里的记忆。</p>
                 </details>
@@ -832,7 +832,7 @@
                     <button type="button" data-file-view="preview" aria-pressed="false">预览</button>
                   </div>
                 </div>
-                <div class="file-browser-viewer-title"><strong id="file-browser-file-name">选择文件以查看内容</strong><small id="file-browser-file-meta"></small></div>
+                <div class="file-browser-viewer-title"><div class="file-browser-file-heading"><strong id="file-browser-file-name">选择文件以查看内容</strong><span class="file-browser-unsaved-dot" id="file-browser-unsaved" role="img" aria-label="未保存" title="未保存" hidden></span></div><small id="file-browser-file-meta"></small></div>
               </header>
               <div class="file-browser-content" id="file-browser-content" aria-live="polite"><div class="file-browser-empty">选择左侧文件进行查看</div></div>
             </section>
@@ -906,6 +906,7 @@
               <button class="secondary-button" id="log-save" type="button" title="保存（Ctrl / ⌘ + S）">保存</button>
               <details class="log-options log-edit-menu" id="log-edit-menu"><summary>编辑<span aria-hidden="true">⌄</span></summary><div class="log-menu-panel">
                 <button id="log-open-search" type="button"><span>查找 / 替换…</span><kbd>Ctrl / ⌘ + F</kbd></button>
+                <button id="log-show-results" type="button" hidden>显示搜索结果</button>
                 <button id="log-copy-line" type="button">复制当前行</button>
               </div></details>
               <details class="log-options log-view-options" id="log-view-menu"><summary>查看<span aria-hidden="true">⌄</span></summary><div class="log-action-bar">
@@ -932,7 +933,8 @@
               </div>
             </div>
             <nav class="log-file-tabs" id="log-tabs" role="tablist" aria-label="已打开的文本文件"></nav>
-            <div class="log-result-summary"><span id="log-summary"></span><span id="log-level-summary"></span><button class="log-text-button" id="log-show-results" type="button" hidden>显示搜索结果</button><span id="log-progress-text" role="status" aria-live="polite"></span><button class="danger-button" id="log-cancel" type="button" hidden>停止处理</button><span id="log-save-state" role="status" aria-live="polite"></span></div>
+            <div hidden><span id="log-summary"></span><span id="log-level-summary"></span><span id="log-save-state"></span></div>
+            <div class="log-result-summary" id="log-task-status" hidden><span id="log-progress-text" role="status" aria-live="polite"></span><button class="danger-button" id="log-cancel" type="button" hidden>停止处理</button></div>
             <div class="log-empty" id="log-empty"><span class="log-empty-icon" aria-hidden="true">≡</span><strong>新建文本，或打开本地文件</strong><p>支持 .log、.txt、JSON 行日志等文本文件，可编辑、替换和分标签查看。</p><p>草稿自动暂存；输入内容后可查找全部匹配行，点击结果定位原文。</p><small>Ctrl / ⌘ + F 查找，Ctrl / ⌘ + H 替换，Ctrl / ⌘ + S 选择位置保存到电脑。</small></div>
             <div class="log-view-area">
               <div class="log-editor-host" id="log-editor-host" hidden></div>

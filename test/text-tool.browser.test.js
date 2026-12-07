@@ -144,6 +144,9 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   await page.locator('#log-new').click();
   const editor = page.locator('.log-editor-document:not([hidden]) .cm-content');
   await editor.click(); await page.keyboard.insertText('needle\nneedle needle\n中文文本');
+  assert.equal(await page.locator('#log-summary').isVisible(), false);
+  assert.equal(await page.locator('#log-level-summary').isVisible(), false);
+  assert.equal(await page.locator('#log-save-state').isVisible(), false);
   assert.equal(await fileNameIsRed(), true);
   assert.equal(await page.locator('#log-edit').count(), 0);
   await editor.locator('.cm-line').first().dblclick({ position: { x: 25, y: 12 } });

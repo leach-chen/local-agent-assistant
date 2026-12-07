@@ -9,6 +9,7 @@
   const itemCount = document.getElementById('file-browser-item-count');
   const list = document.getElementById('file-browser-list');
   const fileName = document.getElementById('file-browser-file-name');
+  const unsavedIndicator = document.getElementById('file-browser-unsaved');
   const fileMeta = document.getElementById('file-browser-file-meta');
   const content = document.getElementById('file-browser-content');
   const markdownToggle = document.getElementById('file-browser-markdown-toggle');
@@ -37,6 +38,7 @@
   const FILE_DRAG_TYPE = 'application/x-local-agent-assistant-file';
   const MAX_TEXT_BYTES = 5 * 1024 * 1024;
   const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+  const AUTO_SAVE_DELAY = 10_000;
   const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif']);
   let rootHandle = null;
   let handleStack = [];
@@ -68,6 +70,11 @@
   function dirty() { return isEditing && editorText !== currentText.replace(/\r\n?/g, '\n'); }
 
   function updateEditorControls() {
+    const unsaved = dirty() || Boolean(savePromise);
+    unsavedIndicator.hidden = !unsaved;
+    for (const entry of list.querySelectorAll('.file-browser-entry')) {
+      entry.querySelector('.file-browser-unsaved-dot').hidden = !unsaved || !entry.classList.contains('active');
+    }
     markdownToggle.hidden = !hasTextPreview || !currentFile || !['.md', '.markdown'].includes(extensionOf(currentFile.name));
     for (const button of markdownToggle.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.fileView === activeView));
   }
@@ -187,7 +194,7 @@
       updateEditorControls();
       if (isMarkdown) renderMarkdownPreview(layout.querySelector('.file-browser-markdown-preview'), editorText, openSequence);
       clearTimeout(autoSaveTimer);
-      autoSaveTimer = window.setTimeout(() => void saveEditedText(), 500);
+      autoSaveTimer = window.setTimeout(() => void saveEditedText(), AUTO_SAVE_DELAY);
     });
     layout.append(editor);
     if (isMarkdown) {
@@ -597,6 +604,7 @@
     fileName.textContent = '选择文件以查看内容';
     fileMeta.textContent = '';
     content.innerHTML = '<div class="file-browser-empty">选择左侧文件进行查看</div>';
+    updateEditorControls();
   }
 
   function showText() {
@@ -742,7 +750,13 @@
     name.className = 'file-browser-entry-name';
     name.textContent = entry.name;
     name.title = entry.name;
-    button.append(icon, name);
+    const unsaved = document.createElement('span');
+    unsaved.className = 'file-browser-unsaved-dot';
+    unsaved.setAttribute('role', 'img');
+    unsaved.setAttribute('aria-label', '未保存');
+    unsaved.title = '未保存';
+    unsaved.hidden = !isCurrentEntry(entry) || (!dirty() && !savePromise);
+    button.append(icon, name, unsaved);
     if (entry.kind === 'file' && entry.file) {
       const size = document.createElement('span');
       size.className = 'file-browser-entry-size';
@@ -943,12 +957,22 @@
         currentText = await currentFile.text();
         updateFileMeta(currentFile);
         if (status.textContent.startsWith('自动保存失败：')) notice();
-        if (dirty()) autoSaveTimer = window.setTimeout(() => void saveEditedText(), 100);
+        if (dirty()) autoSaveTimer = window.setTimeout(() => void saveEditedText(), AUTO_SAVE_DELAY);
         return true;
       } catch (error) { notice(`自动保存失败：${error.message}`, true); return false; }
-      finally { savePromise = null; }
+      finally { savePromise = null; updateEditorControls(); }
     })();
     return savePromise;
+  }
+
+  async function saveCurrentFile() {
+    if (!isEditing || busy || document.querySelector('dialog[open]')) return;
+    const sequence = openSequence;
+    clearTimeout(autoSaveTimer);
+    // Drain edits made during an in-flight auto-save as well.
+    if (await canLeaveFile() && sequence === openSequence) {
+      clearTimeout(autoSaveTimer);
+    }
   }
 
   refreshButton.addEventListener('click', async () => {
@@ -1008,6 +1032,12 @@
 
   document.addEventListener('click', (event) => { if (menu && !menu.contains(event.target)) closeMenu(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeMenu(); });
+  document.addEventListener('keydown', (event) => {
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+    if (!document.querySelector('.main-content.file-browser-mode')) return;
+    event.preventDefault();
+    void saveCurrentFile();
+  }, true);
   window.addEventListener('resize', closeMenu);
   list.addEventListener('scroll', closeMenu);
   window.addEventListener('hashchange', () => { closeMenu(); clearDragState(); });

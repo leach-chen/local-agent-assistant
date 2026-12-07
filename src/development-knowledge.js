@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 const MAX_SOURCE_BYTES = 48 * 1024;
 const SOURCE_FILES = ['AGENTS.md', 'README.md', 'README.MD', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pom.xml'];
 const MEMORY_CONTEXT_CHARS = 4800;
-const STANDING_CONTEXT_CHARS = 6000;
+const STANDING_CONTEXT_CHARS = 12_000;
 const MEMORY_STOP_WORDS = new Set(('帮我 请帮 请问 请你 帮忙 一下 这个 那个 这些 那些 当前 这里 里面 如何 怎么 什么 为什么 是否 可以 需要 应该 不要 默认 使用 采用 统一 保持 以后 今后 后续 所有 全部 项目 仓库 问题 功能 实现 修改 检查 修复 记住 记忆 知识 约定 偏好 内容 支持 进行 时候 现在 目前 我们 你们 的话 一个 以及 相关 已经 还是 不能 没有 有点 优化 帮助 调整').split(' '));
 for (const term of ['the', 'and', 'for', 'with', 'this', 'that', 'please', 'help', 'use', 'using', 'fix', 'check', 'project', 'how', 'what', 'why', 'can', 'you', 'me', 'my', 'to', 'is', 'in', 'of', 'on', 'it']) MEMORY_STOP_WORDS.add(term);
 const memorySegmenter = new Intl.Segmenter('zh', { granularity: 'word' });

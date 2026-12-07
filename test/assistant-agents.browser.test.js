@@ -53,7 +53,7 @@ test('assistant roles are managed separately, selected in chat and run as an ord
   await page.route(url => new URL(url).pathname === '/api/automation/models', route => route.fulfill({ json: { models: ['openai/gpt-4.1-mini'] } }));
   await page.route(url => new URL(url).pathname === '/api/assistant/agents/draft', async route => {
     const { kind } = route.request().postDataJSON();
-    return route.fulfill({ json: { draft: kind === 'instructions'
+    return route.fulfill({ json: { draft: ['instructions', 'orchestration-instructions'].includes(kind)
       ? { instructions: '先检查需求，再实现并验证。' }
       : { name: 'AI 生成角色', description: '处理用户描述的开发任务', instructions: '先梳理需求，再修改代码并运行相关验证。' } } });
   });
@@ -90,11 +90,14 @@ test('assistant roles are managed separately, selected in chat and run as an ord
   await page.locator('#assistant-role-model-custom').fill('custom-model-id');
   assert.equal(await page.locator('#assistant-agent-model-custom-field').isHidden(), false);
   await page.locator('#assistant-agent-ai-draft').click();
+  assert.equal(await page.locator('#site-dialog-input').evaluate(input => input.tagName), 'TEXTAREA');
+  assert.ok((await page.locator('#site-dialog-input').boundingBox()).height >= 159);
   await page.locator('#site-dialog-input').fill('创建一个负责开发需求的智能体');
   await page.locator('#site-dialog-actions .primary').click();
   await page.waitForFunction(() => document.querySelector('#assistant-agent-name').value === 'AI 生成角色');
   assert.equal(await page.locator('#assistant-agent-name').inputValue(), 'AI 生成角色');
   await page.locator('#assistant-agent-ai-instructions').click();
+  assert.equal(await page.locator('#site-dialog-input').evaluate(input => input.tagName), 'TEXTAREA');
   await page.locator('#site-dialog-input').fill('重视测试验证');
   await page.locator('#site-dialog-actions .primary').click();
   await page.waitForFunction(() => document.querySelector('#assistant-role-instructions').value === '先检查需求，再实现并验证。');
@@ -256,6 +259,19 @@ test('assistant roles are managed separately, selected in chat and run as an ord
   await page.locator('#assistant-orchestration-mode').selectOption('autonomous');
   await page.locator('#assistant-team-instructions').fill('完成开发并通过测试验证');
   await page.locator('#assistant-team-members input').evaluateAll((inputs, ids) => inputs.forEach(input => { input.checked = ids.includes(input.value); }), [developer.id, tester.id]);
+  await page.locator('#assistant-team-ai-instructions').click();
+  assert.equal(await page.locator('#site-dialog-title').textContent(), 'AI 生成协作目标与要求');
+  assert.equal(await page.locator('#site-dialog-input').evaluate(input => input.tagName), 'TEXTAREA');
+  await page.locator('#site-dialog-input').fill('先开发，再测试\n有问题时交回开发修复');
+  const requirementsRequest = page.waitForRequest(request => request.url().endsWith('/api/assistant/agents/draft'));
+  await page.locator('#site-dialog-actions .primary').click();
+  const requirements = (await requirementsRequest).postDataJSON();
+  assert.equal(requirements.kind, 'orchestration-instructions');
+  assert.ok(requirements.prompt.includes(developer.name) && requirements.prompt.includes(tester.name));
+  assert.match(requirements.prompt, /先开发，再测试\n有问题时交回开发修复/);
+  await page.waitForFunction(() => document.querySelector('#assistant-team-instructions').value === '先检查需求，再实现并验证。');
+  assert.equal(await page.locator('#assistant-agent-name').inputValue(), '自主协作流程');
+  assert.equal(await page.locator('#assistant-team-members input:checked').count(), 2);
   await page.locator('#assistant-agent-form button[type="submit"]').click();
   await page.locator('#assistant-agent-dialog').waitFor({ state: 'hidden' });
   const autonomousTeam = app.automation.listAssistantAgents().find(item => item.name === '自主协作流程');

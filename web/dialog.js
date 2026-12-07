@@ -8,7 +8,7 @@
   const message = document.getElementById('site-dialog-message');
   const inputField = document.getElementById('site-dialog-input-field');
   const inputLabel = document.getElementById('site-dialog-input-label');
-  const input = document.getElementById('site-dialog-input');
+  let input = document.getElementById('site-dialog-input');
   const errorMessage = document.getElementById('site-dialog-error');
   const actions = document.getElementById('site-dialog-actions');
   const close = document.getElementById('site-dialog-close');
@@ -26,12 +26,21 @@
       message.hidden = !options.message;
       errorMessage.textContent = '';
       errorMessage.hidden = true;
+      const multiline = options.input?.multiline === true;
+      if ((input.tagName === 'TEXTAREA') !== multiline) {
+        const nextInput = document.createElement(multiline ? 'textarea' : 'input');
+        nextInput.id = input.id;
+        nextInput.autocomplete = 'off';
+        if (multiline) nextInput.rows = 6;
+        input.replaceWith(nextInput);
+        input = nextInput;
+      }
       input.removeAttribute('aria-invalid');
       icon.textContent = tone === 'danger' ? '!' : tone === 'warning' ? 'i' : tone === 'success' ? '✓' : 'i';
       inputField.hidden = !options.input;
       if (options.input) {
         inputLabel.textContent = options.input.label || '内容';
-        input.type = options.input.inputType === 'password' ? 'password' : 'text';
+        if (!multiline) input.type = options.input.inputType === 'password' ? 'password' : 'text';
         input.value = options.input.value || '';
         input.placeholder = options.input.placeholder || '';
         input.readOnly = options.input.readOnly === true;
@@ -148,7 +157,7 @@
       title: options.title || '请输入',
       message: messageText,
       tone: options.tone || 'default',
-      input: { label: options.inputLabel || '内容', value, readOnly: options.readOnly === true, inputType: options.inputType },
+      input: { label: options.inputLabel || '内容', value, readOnly: options.readOnly === true, inputType: options.inputType, multiline: options.multiline === true },
       onSubmit: options.onSubmit,
       submitBusyLabel: options.submitBusyLabel,
       actions: [
