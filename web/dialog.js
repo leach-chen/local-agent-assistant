@@ -9,9 +9,12 @@
   const inputField = document.getElementById('site-dialog-input-field');
   const inputLabel = document.getElementById('site-dialog-input-label');
   const input = document.getElementById('site-dialog-input');
+  const errorMessage = document.getElementById('site-dialog-error');
   const actions = document.getElementById('site-dialog-actions');
   const close = document.getElementById('site-dialog-close');
   let finishCurrent = null;
+  let submitCurrent = null;
+  let busy = false;
   let queue = Promise.resolve();
 
   function open(options) {
@@ -21,10 +24,14 @@
       title.textContent = options.title || '提示';
       message.textContent = options.message || '';
       message.hidden = !options.message;
+      errorMessage.textContent = '';
+      errorMessage.hidden = true;
+      input.removeAttribute('aria-invalid');
       icon.textContent = tone === 'danger' ? '!' : tone === 'warning' ? 'i' : tone === 'success' ? '✓' : 'i';
       inputField.hidden = !options.input;
       if (options.input) {
         inputLabel.textContent = options.input.label || '内容';
+        input.type = options.input.inputType === 'password' ? 'password' : 'text';
         input.value = options.input.value || '';
         input.placeholder = options.input.placeholder || '';
         input.readOnly = options.input.readOnly === true;
@@ -37,10 +44,43 @@
       const finish = (value) => {
         if (!finishCurrent) return;
         finishCurrent = null;
+        submitCurrent = null;
+        input.value = '';
         dialog.close();
         resolve(value);
       };
       finishCurrent = finish;
+
+      const submit = async (item, button) => {
+        if (busy) return;
+        const value = options.input && item.submit ? input.value : item.value;
+        if (!item.submit || !options.onSubmit) { finish(value); return; }
+        busy = true;
+        errorMessage.hidden = true;
+        errorMessage.textContent = '';
+        input.removeAttribute('aria-invalid');
+        input.disabled = true;
+        close.disabled = true;
+        dialog.setAttribute('aria-busy', 'true');
+        for (const action of actions.children) action.disabled = true;
+        button.textContent = options.submitBusyLabel || '正在处理…';
+        try {
+          await options.onSubmit(value);
+          finish(value);
+        } catch (error) {
+          errorMessage.textContent = error.message || '操作失败，请重试';
+          errorMessage.hidden = false;
+          input.setAttribute('aria-invalid', 'true');
+        } finally {
+          busy = false;
+          input.disabled = false;
+          close.disabled = false;
+          dialog.removeAttribute('aria-busy');
+          for (const action of actions.children) action.disabled = false;
+          button.textContent = item.label;
+          if (dialog.open) { input.focus(); input.select(); }
+        }
+      };
 
       for (const item of actionItems) {
         const button = document.createElement('button');
@@ -50,8 +90,9 @@
         button.dataset.dialogValue = String(item.value);
         button.addEventListener('click', (event) => {
           if (item.submit) event.preventDefault();
-          finish(options.input && item.submit ? input.value : item.value);
+          void submit(item, button);
         });
+        if (item.submit) submitCurrent = () => void submit(item, button);
         actions.append(button);
       }
       dialog.showModal();
@@ -73,12 +114,15 @@
     return result;
   }
 
-  close.addEventListener('click', () => finishCurrent?.(null));
+  close.addEventListener('click', () => { if (!busy) finishCurrent?.(null); });
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();
-    finishCurrent?.(null);
+    if (!busy) finishCurrent?.(null);
   });
-  form.addEventListener('submit', (event) => event.preventDefault());
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitCurrent?.();
+  });
 
   window.siteDialog = {
     choose: (options) => enqueue(options),
@@ -104,7 +148,9 @@
       title: options.title || '请输入',
       message: messageText,
       tone: options.tone || 'default',
-      input: { label: options.inputLabel || '内容', value, readOnly: options.readOnly === true },
+      input: { label: options.inputLabel || '内容', value, readOnly: options.readOnly === true, inputType: options.inputType },
+      onSubmit: options.onSubmit,
+      submitBusyLabel: options.submitBusyLabel,
       actions: [
         { value: null, label: options.cancelLabel || '取消', style: 'secondary' },
         { value: true, label: options.confirmLabel || '确定', style: 'primary', submit: true },

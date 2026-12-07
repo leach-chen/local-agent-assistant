@@ -138,7 +138,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
   assert.match(pageHtml, /id="site-dialog"/);
   assert.match(pageHtml, /id="disconnect-credentials"[^>]*>断开连接/);
   assert.match(pageHtml, /所有相关数据和备份均保存在本地，不会上传到云端/);
-  assert.match(pageHtml, /开始前可选择是否先备份/);
+  assert.match(pageHtml, /可先自行导出备份/);
   const ruleActionSelect = pageHtml.match(/<select id="rule-action-type">([\s\S]*?)<\/select>/)?.[1] || '';
   const ruleActionLabels = [...ruleActionSelect.matchAll(/<option value="[^"]+">([^<]+)<\/option>/g)].map((match) => match[1]);
   assert.deepEqual(ruleActionLabels, ['自定义命令行', '回复固定文本', '工作流', '调用HTTP接口', '内置本地能力']);
@@ -224,9 +224,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
   assert.match(assistantScriptText, /credentialsDirty/);
   assert.match(assistantScriptText, /!credentialsDirty && !byId\('client-id'\)\.matches\(':focus'\)/);
   assert.match(assistantScriptText, /api\/data-backup\/export/);
-  assert.match(assistantScriptText, /导入还原会覆盖本地当前数据，是否先对本地数据进行备份/);
-  assert.match(assistantScriptText, /继续还原/);
-  assert.match(assistantScriptText, /备份数据/);
+  assert.match(assistantScriptText, /备份时间：/);
   assert.doesNotMatch(assistantScriptText, /window\.(confirm|alert|prompt)/);
   const dialogScript = await fetch(`${base}/dialog.js`);
   assert.equal(dialogScript.status, 200);
@@ -335,6 +333,57 @@ test('disconnecting the robot Stream keeps saved credentials and reports the dis
   const status = await (await fetch(`${base}/api/status`)).json();
   assert.equal(status.connected, false);
   assert.equal(status.manuallyDisconnected, true);
+});
+
+test('clearing robot credentials disconnects the Stream and removes only credential values', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-clear-credentials-'));
+  const store = new ConfigStore(directory);
+  let stopCalls = 0;
+  const fakeListener = {
+    client: null,
+    async start() { this.client = { connected: true }; },
+    async stop() { stopCalls += 1; this.client = null; },
+  };
+  const app = createApp({ store, listener: fakeListener });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.automation.close();
+    app.server.closeAllConnections();
+    await new Promise(resolve => app.server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const save = await fetch(`${base}/api/credentials`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ clientId: 'clear-id', clientSecret: 'clear-secret', directAccessMode: 'all' }),
+  });
+  assert.equal(save.status, 200);
+  app.automation.saveSettings({ model: 'keep-model-setting' });
+  const cleared = await fetch(`${base}/api/credentials/clear`, { method: 'POST' });
+  assert.equal(cleared.status, 200);
+  assert.deepEqual(store.read(), { clientId: '', clientSecret: '' });
+  assert.equal(app.automation.getSettings().model, 'keep-model-setting');
+  assert.ok(stopCalls >= 1);
+  const status = await (await fetch(`${base}/api/status`)).json();
+  assert.equal(status.configured, false);
+  assert.equal(status.connected, false);
+});
+
+test('opening the storage location delegates to the current operating system file browser', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-open-storage-'));
+  const opened = [];
+  const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} },
+    localPathOpener: async target => opened.push(target) });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.automation.close();
+    app.server.closeAllConnections();
+    await new Promise(resolve => app.server.close(resolve));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const response = await fetch(`http://127.0.0.1:${app.server.address().port}/api/storage-paths/open`, { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(opened, [directory]);
 });
 
 test('web assistant streaming tasks can be stopped only by their owning chat', async (t) => {

@@ -2955,9 +2955,11 @@ async function refresh() {
         : '管理机器人连接、消息回复与本机智能体能力。';
     }
     const disconnectButton = byId('disconnect-credentials');
+    const clearCredentialsButton = byId('clear-credentials');
     const directConnection = status.mode !== 'worker' || status.connectionMode === 'direct';
     disconnectButton.hidden = !directConnection || !status.configured;
     disconnectButton.disabled = !status.connected && !status.connecting;
+    clearCredentialsButton.hidden = !directConnection || !status.configured;
     if (directConnection && !credentialsDirty) {
       const credentialMessage = byId('credential-message');
       if (status.connected) {
@@ -2977,7 +2979,7 @@ async function refresh() {
         credentialMessage.className = 'form-message';
       }
     }
-    if (status.error) {
+    if (status.error && status.configured) {
       if (status.mode !== 'worker' || status.connectionMode === 'direct') {
         byId('connection-label').textContent = '连接异常';
         byId('client-id-label').textContent = status.error;
@@ -3059,6 +3061,46 @@ byId('disconnect-credentials').addEventListener('click', async () => {
   } catch (error) {
     message.textContent = error.message;
     message.className = 'form-message error-text';
+    button.disabled = false;
+  }
+});
+
+byId('clear-credentials').addEventListener('click', async () => {
+  if (!(await window.siteDialog.confirm('清空后会删除本机保存的 Client ID 和 Client Secret，并断开机器人连接。此操作不会删除其他配置。确定继续吗？', {
+    title: '清空机器人凭据', confirmLabel: '清空凭据', danger: true, tone: 'warning',
+  }))) return;
+  const button = byId('clear-credentials');
+  const message = byId('credential-message');
+  button.disabled = true;
+  message.textContent = '正在清空凭据并断开连接…';
+  message.className = 'form-message';
+  try {
+    await request('/api/credentials/clear', { method: 'POST', body: '{}' });
+    credentialsDirty = false;
+    byId('client-id').value = '';
+    byId('client-secret').value = '';
+    byId('secret-hint').textContent = '凭证保存在本机；清空后需要重新填写才能连接。';
+    await refresh();
+    message.textContent = '凭据已清空，机器人已断开。';
+    message.className = 'form-message success';
+  } catch (error) {
+    message.textContent = error.message;
+    message.className = 'form-message error-text';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+byId('open-data-directory').addEventListener('click', async () => {
+  const button = byId('open-data-directory');
+  button.disabled = true;
+  setDataBackupMessage('正在打开系统文件浏览器…');
+  try {
+    await request('/api/storage-paths/open', { method: 'POST', body: '{}' });
+    setDataBackupMessage('已在系统文件浏览器中打开项目存储目录。', 'success');
+  } catch (error) {
+    setDataBackupMessage(error.message, 'error-text');
+  } finally {
     button.disabled = false;
   }
 });
@@ -3216,6 +3258,124 @@ function setDataBackupMessage(text, state = '') {
   message.className = `form-message data-backup-message${state ? ` ${state}` : ''}`;
 }
 
+const ENCRYPTED_BACKUP_FORMAT = 'local-agent-assistant-encrypted-backup';
+const BACKUP_KDF_ITERATIONS = 310000;
+const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
+
+function backupBytesToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function backupBase64ToBytes(value) {
+  if (typeof value !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) {
+    throw new Error('加密备份格式无效');
+  }
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function deriveBackupKey(password, salt) {
+  const passwordKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: BACKUP_KDF_ITERATIONS, hash: 'SHA-256' }, passwordKey,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptBackup(backup, password) {
+  if (!globalThis.crypto?.subtle) throw new Error('当前浏览器不支持安全加密，无法导出加密备份');
+  const plaintext = new TextEncoder().encode(JSON.stringify(backup));
+  if (plaintext.length > MAX_BACKUP_BYTES) throw new Error('完整备份超过 64 MB 上限，请先清理不再需要的附件');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const createdAt = backup.createdAt || new Date().toISOString();
+  const key = await deriveBackupKey(password, salt);
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv,
+    additionalData: new TextEncoder().encode(createdAt) }, key, plaintext));
+  return {
+    format: ENCRYPTED_BACKUP_FORMAT,
+    version: 1,
+    createdAt,
+    cipher: 'AES-256-GCM',
+    kdf: 'PBKDF2-SHA-256',
+    iterations: BACKUP_KDF_ITERATIONS,
+    salt: backupBytesToBase64(salt),
+    iv: backupBytesToBase64(iv),
+    ciphertext: backupBytesToBase64(ciphertext),
+  };
+}
+
+async function decryptBackup(envelope, password) {
+  if (!globalThis.crypto?.subtle) throw new Error('当前浏览器不支持安全解密，无法导入此备份');
+  if (envelope.version !== 1 || envelope.cipher !== 'AES-256-GCM' || envelope.kdf !== 'PBKDF2-SHA-256'
+    || envelope.iterations !== BACKUP_KDF_ITERATIONS) throw new Error('加密备份版本或加密方式不受支持');
+  if (backupBase64ToBytes(envelope.salt).length !== 16 || backupBase64ToBytes(envelope.iv).length !== 12) throw new Error('加密备份参数无效');
+  let plaintext;
+  try {
+    const salt = backupBase64ToBytes(envelope.salt);
+    const iv = backupBase64ToBytes(envelope.iv);
+    const ciphertext = backupBase64ToBytes(envelope.ciphertext);
+    if (!ciphertext.length || ciphertext.length > MAX_BACKUP_BYTES + 16) throw new Error('加密备份大小无效');
+    const key = await deriveBackupKey(password, salt);
+    plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv,
+      ...(envelope.createdAt === undefined ? {} : { additionalData: new TextEncoder().encode(envelope.createdAt) }) }, key, ciphertext);
+  } catch {
+    throw new Error('密码错误或加密备份已损坏');
+  }
+  if (plaintext.byteLength > MAX_BACKUP_BYTES) throw new Error('解密后的备份超过 64 MB 上限');
+  try { return JSON.parse(new TextDecoder().decode(plaintext)); }
+  catch { throw new Error('解密后的备份不是有效 JSON'); }
+}
+
+async function requestBackupPasswordForExport() {
+  const password = await window.siteDialog.prompt('请为本次导出设置密码。此密码只用于加密这一个备份，应用不会保存密码；导入时需再次输入。文件会保存加密参数用于校验，但不会保存密码本身。', '', {
+    title: '设置本次导出密码', inputLabel: '本次备份密码', inputType: 'password', confirmLabel: '下一步',
+  });
+  if (password === null) return null;
+  if (password.length < 1 || password.length > 256) {
+    await window.siteDialog.alert('备份密码长度需为 1 到 256 个字符。', { title: '密码长度无效', tone: 'warning' });
+    return null;
+  }
+  const confirmation = await window.siteDialog.prompt('再次输入本次导出密码以确认。', '', {
+    title: '确认本次导出密码', inputLabel: '再次输入密码', inputType: 'password', confirmLabel: '开始导出',
+  });
+  if (confirmation === null) return null;
+  if (confirmation !== password) {
+    await window.siteDialog.alert('两次输入的密码不一致，请重新导出。', { title: '密码不一致', tone: 'warning' });
+    return null;
+  }
+  return password;
+}
+
+function formatBackupCreatedAt(backup, filename) {
+  let timestamp = typeof backup.createdAt === 'string' ? backup.createdAt : '';
+  if (!timestamp) {
+    const match = filename.match(/backup-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+    if (match) timestamp = `${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`;
+  }
+  const date = timestamp ? new Date(timestamp) : null;
+  return date && Number.isFinite(date.getTime())
+    ? date.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    : '未记录';
+}
+
+async function requestBackupPasswordForImport(backupTime, onSubmit) {
+  return window.siteDialog.prompt(`备份时间：${backupTime}\n\n输入该备份导出时设置的密码。密码只用于本次解密，不会发送给服务端；匹配成功后才能导入，遗忘后无法恢复。`, '', {
+    title: '解密备份', inputLabel: '备份密码', inputType: 'password', confirmLabel: '解密并导入',
+    submitBusyLabel: '正在解密并导入…',
+    onSubmit: async password => {
+      if (password.length < 1 || password.length > 256) throw new Error('备份密码长度需为 1 到 256 个字符。');
+      await onSubmit(password);
+    },
+  });
+}
+
 function collectBrowserBackupStorage() {
   return {
     [ASSISTANT_STORAGE_KEY]: JSON.stringify(assistantState),
@@ -3243,8 +3403,11 @@ async function checksumBackupPayload(payload) {
 async function exportDataBackup() {
   const button = byId('export-data-backup');
   button.disabled = true;
-  setDataBackupMessage('正在生成完整备份…');
+  setDataBackupMessage('等待设置备份密码…');
   try {
+    const password = await requestBackupPasswordForExport();
+    if (password === null) return false;
+    setDataBackupMessage('正在生成并加密完整备份…');
     const response = await fetch('/api/data-backup/export', { headers: { accept: 'application/json' } });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
@@ -3256,15 +3419,16 @@ async function exportDataBackup() {
     const { checksum: _checksum, ...serverPayload } = backup;
     const payload = { ...serverPayload, browserStorage: collectBrowserBackupStorage() };
     const completeBackup = { ...payload, checksum: await checksumBackupPayload(payload) };
-    const url = URL.createObjectURL(new Blob([`${JSON.stringify(completeBackup)}\n`], { type: 'application/json' }));
+    const encryptedBackup = await encryptBackup(completeBackup, password);
+    const url = URL.createObjectURL(new Blob([`${JSON.stringify(encryptedBackup)}\n`], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = filename;
+    link.download = filename.replace(/\.localagentbackup\.json$/i, '.encrypted.localagentbackup.json');
     document.body.append(link);
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setDataBackupMessage('备份已导出，请妥善保管文件中的敏感配置。', 'success');
+    setDataBackupMessage('加密备份已导出。恢复时需要输入密码，请妥善保管。', 'success');
     return true;
   } catch (error) {
     setDataBackupMessage(error.message, 'error-text');
@@ -3276,22 +3440,8 @@ async function exportDataBackup() {
 byId('export-data-backup').addEventListener('click', () => void exportDataBackup());
 
 byId('import-data-backup').addEventListener('click', async () => {
-  const action = await window.siteDialog.choose({
-    title: '导入还原',
-    message: '导入还原会覆盖本地当前数据，是否先对本地数据进行备份？',
-    tone: 'warning',
-    initialFocus: 'secondary',
-    actions: [
-      { value: 'restore', label: '继续还原', style: 'secondary' },
-      { value: 'backup', label: '备份数据', style: 'primary' },
-    ],
-  });
-  if (!action) return;
-  if (action === 'backup') {
-    await exportDataBackup();
-    return;
-  } else if (!(await window.siteDialog.confirm('继续还原将覆盖本地当前数据，覆盖后无法直接撤销。是否确认继续？', {
-    title: '二次确认', confirmLabel: '确认继续还原', danger: true, tone: 'danger',
+  if (!(await window.siteDialog.confirm('接下来请选择需要还原的备份文件。加密备份还需输入导出时设置的密码；还原成功后将覆盖当前本地数据。', {
+    title: '导入还原', confirmLabel: '选择备份文件', tone: 'default',
   }))) return;
   byId('data-backup-file').click();
 });
@@ -3300,6 +3450,10 @@ byId('data-backup-file').addEventListener('change', async (event) => {
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
+  if (file.size > Math.ceil(MAX_BACKUP_BYTES * 4 / 3) + 1024 * 1024) {
+    setDataBackupMessage('备份文件超过加密备份大小上限。', 'error-text');
+    return;
+  }
   const backupBeforeRestore = false;
   const importButton = byId('import-data-backup');
   const exportButton = byId('export-data-backup');
@@ -3308,18 +3462,35 @@ byId('data-backup-file').addEventListener('change', async (event) => {
   setDataBackupMessage(backupBeforeRestore ? '正在校验文件并备份当前本地数据…' : '正在校验文件并还原本地数据…');
   try {
     const selectedBackup = JSON.parse(await file.text());
-    const response = await fetch('/api/data-backup/import', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        backup: selectedBackup,
-        currentBrowserStorage: collectBrowserBackupStorage(),
-        backupBeforeRestore,
-      }),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `导入失败 (${response.status})`);
-    restoreBrowserBackupStorage(data.browserStorage);
+    const restoreBackup = async backup => {
+      const response = await fetch('/api/data-backup/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          backup,
+          currentBrowserStorage: collectBrowserBackupStorage(),
+          backupBeforeRestore,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `导入失败 (${response.status})`);
+      restoreBrowserBackupStorage(data.browserStorage);
+      return data;
+    };
+    let data;
+    if (selectedBackup?.format === ENCRYPTED_BACKUP_FORMAT) {
+      const password = await requestBackupPasswordForImport(formatBackupCreatedAt(selectedBackup, file.name), async password => {
+        setDataBackupMessage('正在解密并校验备份…');
+        const decryptedBackup = await decryptBackup(selectedBackup, password);
+        data = await restoreBackup(decryptedBackup);
+      });
+      if (password === null) {
+        setDataBackupMessage('已取消导入。');
+        importButton.disabled = false;
+        exportButton.disabled = false;
+        return;
+      }
+    } else data = await restoreBackup(selectedBackup);
     setDataBackupMessage(
       data.backupFilename
         ? `还原成功。导入前数据已备份为 ${data.backupFilename}，页面即将刷新。`

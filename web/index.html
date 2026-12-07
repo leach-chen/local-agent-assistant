@@ -120,8 +120,8 @@
             <span class="theme-control-icon" aria-hidden="true">◐</span>
             <span class="theme-control-label">外观主题</span>
             <select id="theme-select" aria-label="外观主题" title="切换浅色、暗夜或跟随系统主题">
-              <option value="system">跟随系统</option>
               <option value="light">浅色模式</option>
+              <option value="system">跟随系统</option>
               <option value="dark">暗夜模式</option>
             </select>
           </label>
@@ -245,14 +245,14 @@
                 <input id="client-secret" name="clientSecret" type="password" autocomplete="new-password" placeholder="仅在修改凭证时重新输入">
                 <small id="secret-hint">凭证保存在本机用户目录中。</small>
               </label>
-              <label class="field direct-staff-field" id="direct-access-field" hidden>
-                <span>消息响应范围</span>
+              <div class="field direct-staff-field" id="direct-access-field" hidden>
+                <label class="field-label" for="direct-access-mode">消息响应范围</label>
                 <select id="direct-access-mode" name="directAccessMode">
                   <option value="staff">仅响应指定工号</option>
                   <option value="all">所有人都可响应</option>
                 </select>
-                <small>响应范围指本机可以响应并执行谁发来的消息。机器人要拉入群聊为大家提供服务时，选择“所有人都可响应”；仅自己使用时，填写自己的工号。</small>
-              </label>
+                <small>响应范围指本机可以响应并执行谁发来的消息。机器人要拉入群聊为大家提供服务时，选择“所有人都可响应”；仅自己使用时，填写自己的工号。<button class="credential-clear-link" id="clear-credentials" type="button" hidden>清空凭据</button></small>
+              </div>
               <label class="field direct-staff-field" id="direct-staff-field" hidden>
                 <span>授权工号</span>
                 <input id="direct-staff-id" name="staffId" type="text" autocomplete="off" maxlength="128" placeholder="填写允许触发机器人的工号">
@@ -444,10 +444,10 @@
             <section class="content-section data-management-section">
               <div class="data-management-copy">
                 <h3>完整数据备份</h3>
-                <p>所有相关数据和备份均保存在本地，不会上传到云端。备份文件包含机器人凭证和模型 API Key 等敏感配置，请妥善保管。</p>
+                <p>所有相关数据和备份均保存在本地，不会上传到云端。导出时必须设置密码加密，备份包含机器人凭证和模型 API Key 等敏感配置；密码无法找回，请妥善保管。</p>
               </div>
-              <div class="data-management-protection"><strong>项目存储目录</strong><code id="app-storage-root">正在读取…</code><span>config 配置 · data 数据 · runtime 运行环境 · cache 缓存 · tmp 临时文件 · logs 日志 · backups 备份</span></div>
-              <div class="data-management-protection"><strong>还原保护</strong><span>导入会覆盖当前本地数据，开始前可选择是否先备份；若还原失败，系统仍会恢复到导入前状态。</span></div>
+              <div class="data-management-protection"><strong>项目存储目录</strong><div class="data-storage-location"><code id="app-storage-root">正在读取…</code><button class="secondary-button" id="open-data-directory" type="button" title="在系统文件浏览器中打开此目录"><span aria-hidden="true">↗</span>打开目录</button></div><span>config 配置 · data 数据 · runtime 运行环境 · cache 缓存 · tmp 临时文件 · logs 日志 · backups 备份</span></div>
+              <div class="data-management-protection"><strong>还原保护</strong><span>导入会覆盖当前本地数据，可先自行导出备份；若还原失败，系统仍会恢复到导入前状态。</span></div>
               <div class="data-management-actions">
                 <button class="secondary-button" id="export-data-backup" type="button"><span aria-hidden="true">↓</span>导出备份</button>
                 <button class="primary-button" id="import-data-backup" type="button"><span aria-hidden="true">↑</span>导入还原</button>
@@ -509,7 +509,7 @@
               <label class="field" id="rule-local-directory-field" hidden><span>Git 仓库目录</span><input id="rule-local-directory" type="text" maxlength="2048" placeholder="填写仓库绝对路径，例如 C:\\Projects\\app"><small>仅读取当前分支和工作区变更，不会修改仓库。</small></label>
               <div class="http-action-fields" id="rule-http-fields" hidden></div>
               <label class="field" id="rule-reply-field" hidden><span>回复文本</span><textarea id="rule-reply-text" rows="5" maxlength="4000" placeholder="输入命中规则后发送给用户的固定文本"></textarea><small>命中规则后将把这段文本回复到原钉钉会话。</small></label>
-              <div class="custom-command-fields" id="rule-command-fields" hidden><label class="field"><span>命令行命令</span><textarea id="rule-command-line" rows="4" maxlength="4096" placeholder="例如：git status --short&#10;或：scrcpy"></textarea><small>支持当前系统命令行的管道和组合语法。</small></label><label class="field"><span>运行方式</span><select id="rule-command-run-mode"><option value="wait">等待命令执行完成</option><option value="background">后台启动后立即回复</option></select><small>投屏、开发服务器等持续运行的程序请选择“后台启动”，程序不会在 30 秒后被关闭。</small></label><div class="command-warning">命令会以运行服务的当前用户权限执行。请只配置可信命令，并确认机器人配置中的授权工号正确。</div></div>
+              <div class="custom-command-fields" id="rule-command-fields" hidden><label class="field"><span>命令行命令</span><textarea id="rule-command-line" rows="4" maxlength="4096" placeholder="例如：git status --short&#10;或：scrcpy"></textarea><small>支持当前系统命令行的管道和组合语法。</small></label><label class="field"><span>运行方式</span><select id="rule-command-run-mode"><option value="background" selected>后台启动后立即回复</option><option value="wait">等待命令执行完成</option></select><small>投屏、开发服务器等持续运行的程序请选择“后台启动”，程序不会在 30 秒后被关闭。</small></label><div class="command-warning">命令会以运行服务的当前用户权限执行。请只配置可信命令，并确认机器人配置中的授权工号正确。</div></div>
               <label class="field" id="rule-workflow-field" hidden><span>工作流</span><select id="rule-workflow"></select></label>
               <div class="dialog-actions"><span class="form-message" id="rule-message" role="status"></span><button class="secondary-button" type="button" data-close-dialog="rule-dialog">取消</button><button class="primary-button" type="submit">保存规则</button></div>
             </form>
@@ -1029,6 +1029,7 @@
         </div>
         <p class="site-dialog-message" id="site-dialog-message"></p>
         <label class="site-dialog-input-field" id="site-dialog-input-field" hidden><span id="site-dialog-input-label">内容</span><input id="site-dialog-input" type="text" autocomplete="off"></label>
+        <p class="site-dialog-error" id="site-dialog-error" role="alert" hidden></p>
         <div class="site-dialog-actions" id="site-dialog-actions"></div>
       </form>
     </dialog>

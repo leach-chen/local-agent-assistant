@@ -312,6 +312,7 @@ function configuredAgentMetadata(settings, target = null) {
 function createApp({
   mode = 'worker', workerConfig, store, listener, hub, sessions = new DingTalkSessions(), responder,
   executionStore, updateChecker, agentRunner, modelApiTester = testModelApi, localDirectoryPicker, localTextFilePicker, localTextDropCandidates,
+  localPathOpener,
 } = {}) {
   if (!['central', 'worker'].includes(mode)) throw new Error('运行模式无效');
   const configStore = store || new ConfigStore(undefined, {
@@ -596,6 +597,15 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname === '/api/storage-paths') {
       return sendJson(response, 200, { paths: storagePaths });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/storage-paths/open') {
+      try {
+        if (localPathOpener) await localPathOpener(storagePaths.root);
+        else await openLocalDirectory({ rootPath: storagePaths.root });
+        return sendJson(response, 200, { ok: true });
+      } catch (error) {
+        return sendJson(response, 500, { error: error.message || '无法打开系统文件浏览器' });
+      }
     }
 
     if (request.method === 'GET' && url.pathname === '/api/data-backup/export') {
@@ -2297,6 +2307,17 @@ function createApp({
       streamManuallyDisconnected = true;
       listenerState = { connected: false, connecting: false, error: '' };
       return sendJson(response, 200, { ok: true, configured: Boolean(configStore.read().clientId), connected: false });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/credentials/clear') {
+      if (mode === 'worker' && connectionMode !== 'direct') {
+        return sendJson(response, 409, { error: '当前执行器连接中央服务，没有本机机器人凭据可清空' });
+      }
+      await stream.stop();
+      const saved = configStore.write({ clientId: '', clientSecret: '' });
+      streamManuallyDisconnected = false;
+      listenerState = { connected: false, connecting: false, error: '' };
+      return sendJson(response, 200, { ok: true, configured: false, clientId: saved.clientId });
     }
 
     if (request.method === 'POST' && url.pathname === '/api/test-message') {

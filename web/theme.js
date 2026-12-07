@@ -2,9 +2,9 @@
 
 (() => {
   const storageKey = 'local-agent-assistant-theme-v1';
-  const preferences = ['system', 'light', 'dark'];
+  const preferences = ['light', 'system', 'dark'];
   const system = window.matchMedia('(prefers-color-scheme: dark)');
-  let preference = 'system';
+  let preference = 'light';
   try {
     const saved = localStorage.getItem(storageKey);
     if (preferences.includes(saved)) preference = saved;
@@ -27,13 +27,13 @@
   system.addEventListener('change', () => { if (preference === 'system') apply(); });
   window.addEventListener('storage', (event) => {
     if (event.key !== storageKey && event.key !== null) return;
-    preference = preferences.includes(event.newValue) ? event.newValue : 'system';
+    preference = preferences.includes(event.newValue) ? event.newValue : 'light';
     apply();
   });
   document.addEventListener('DOMContentLoaded', () => {
     apply();
     document.getElementById('theme-select')?.addEventListener('change', (event) => {
-      preference = preferences.includes(event.target.value) ? event.target.value : 'system';
+      preference = preferences.includes(event.target.value) ? event.target.value : 'light';
       try { localStorage.setItem(storageKey, preference); } catch {}
       apply();
     });
