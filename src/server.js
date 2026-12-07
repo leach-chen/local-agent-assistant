@@ -381,6 +381,8 @@ function createApp({
   });
   const stream = listener || new DingTalkListener({
     onMessage: processMessage,
+    onAttachmentRejected: ({ sessionWebhook }) => sessionWebhook
+      ? responder.reply(sessionWebhook, '暂不支持附件') : undefined,
     onCardAction: ({ action, actionCandidates = [], outTrackId }) => {
       const task = action ? aiCardTasks.cancel(outTrackId) : null;
       if (task) {

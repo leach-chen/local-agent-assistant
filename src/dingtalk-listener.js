@@ -4,6 +4,9 @@ const { DWClient, EventAck, TOPIC_CARD, TOPIC_ROBOT } = require('dingtalk-stream
 const { extractImageDownloadCodes, extractMediaDownloadCodes, extractQuotedText, extractText } = require('./message-hub');
 const { MAX_MEDIA_BYTES } = require('./dingtalk-media');
 
+// Release switch: change to true and publish a new version to accept non-image attachments.
+const ALLOW_ATTACHMENTS = false;
+
 function parseObject(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   if (typeof value !== 'string') return {};
@@ -39,6 +42,7 @@ function extractCardAction(payload) {
 class DingTalkListener {
   constructor({
     onMessage,
+    onAttachmentRejected = () => {},
     onCardAction = () => {},
     onStatus = () => {},
     mediaStore = null,
@@ -48,6 +52,8 @@ class DingTalkListener {
     sleepThresholdMs = 25_000,
   }) {
     this.onMessage = onMessage;
+    this.onAttachmentRejected = onAttachmentRejected;
+    this.allowAttachments = ALLOW_ATTACHMENTS;
     this.onCardAction = onCardAction;
     this.onStatus = onStatus;
     this.mediaStore = mediaStore;
@@ -111,6 +117,12 @@ class DingTalkListener {
           }
           this.receivedMessageIds.add(messageId);
           if (this.receivedMessageIds.size > 1000) this.receivedMessageIds.delete(this.receivedMessageIds.values().next().value);
+        }
+        if (!this.allowAttachments && ['audio', 'voice', 'file', 'video'].includes(receipt.messageType.toLowerCase())) {
+          receipt.stage = 'blocked';
+          receipt.reason = '暂不支持附件';
+          await this.onAttachmentRejected({ sessionWebhook: payload.sessionWebhook });
+          return;
         }
         if (typeof payload.content === 'string') payload.content = parseObject(payload.content);
         const text = extractText(payload);

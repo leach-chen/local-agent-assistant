@@ -161,6 +161,48 @@ test('DingTalk listener accepts compatible group-name callback fields', async (t
   assert.equal(received[1].conversationTitle, '旧版群名称');
 });
 
+test('DingTalk listener blocks non-image attachments before downloading or invoking an agent', async (t) => {
+  let client;
+  let acks = 0;
+  const rejected = [];
+  const messages = [];
+  const listener = new DingTalkListener({
+    onMessage: message => messages.push(message),
+    onAttachmentRejected: input => { assert.ok(acks > 0); rejected.push(input); },
+    mediaStore: {
+      async downloadAttachments() { assert.fail('blocked attachments must not be downloaded'); },
+      async downloadImages() { return [{ path: '/test/image.png', size: 1 }]; },
+    },
+    clientFactory: options => {
+      client = new FakeClient(options);
+      client.socketCallBackResponse = () => { acks += 1; };
+      return client;
+    },
+  });
+  t.after(() => listener.stop());
+  assert.equal(listener.allowAttachments, false);
+  await listener.start({ clientId: 'app-key', clientSecret: 'app-secret' });
+  const callback = client.callbackFor('/v1.0/im/bot/messages/get');
+  for (const [index, kind] of ['file', 'audio', 'voice', 'video'].entries()) {
+    const event = { headers: { messageId: `blocked-${kind}` }, data: JSON.stringify({
+      msgtype: kind, conversationType: index % 2 ? '2' : '1', sessionWebhook: 'https://oapi.dingtalk.com/test',
+      content: { downloadCode: 'blocked-code', recognition: 'private-transcription', fileName: 'private-file' },
+    }) };
+    await callback(event);
+    assert.equal(listener.getRecentReceipts()[0].stage, 'blocked');
+    await callback(event);
+  }
+  assert.equal(rejected.length, 4, 'redelivery must not repeat the rejection reply');
+  assert.equal(messages.length, 0);
+  assert.equal(acks, 8);
+  assert.deepEqual(rejected[0], { sessionWebhook: 'https://oapi.dingtalk.com/test' });
+  await callback({ headers: {}, data: JSON.stringify({ msgtype: 'picture', content: { downloadCode: 'image-code' } }) });
+  await callback({ headers: {}, data: JSON.stringify({ msgtype: 'text', text: { content: '普通文字' } }) });
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].imageAttachments[0].path, '/test/image.png');
+  assert.equal(messages[1].text, '普通文字');
+});
+
 test('DingTalk listener acknowledges before downloading direct media and forwards recognition and errors', async (t) => {
   let client;
   const received = [];
@@ -178,6 +220,7 @@ test('DingTalk listener acknowledges before downloading direct media and forward
       },
     },
   });
+  listener.allowAttachments = true; // Exercise reception for a future release with the switch enabled.
   t.after(() => listener.stop());
   await listener.start({ clientId: 'app-key', clientSecret: 'app-secret' });
   const callback = client.callbackFor('/v1.0/im/bot/messages/get');
@@ -225,6 +268,7 @@ test('receives and persists a streamed 16 MiB log file and reports its reception
     onMessage: (message) => { received = message; }, mediaStore,
     clientFactory: (options) => { client = new FakeClient(options); return client; },
   });
+  listener.allowAttachments = true; // Keep coverage for the disabled download implementation.
   t.after(() => listener.stop());
   await listener.start({ clientId: 'app-key', clientSecret: 'private-secret' });
   const processing = client.callbackFor('/v1.0/im/bot/messages/get')({
