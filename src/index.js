@@ -7,7 +7,7 @@ const { warmSystemWindows, closeSystemWindows } = require('./windows-native-help
 const { ConfigStore } = require('./config-store');
 const { installRuntimeLogs } = require('./runtime-logs');
 
-async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : '127.0.0.1', port = 3210, store, workerConfig } = {}) {
+async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : '127.0.0.1', port = mode === 'central' ? 3218 : 3210, store, workerConfig } = {}) {
   store ||= new ConfigStore(undefined, { profile: mode === 'central' ? 'central' : 'client' });
   const restoreConsole = installRuntimeLogs(store.directory, mode);
   const app = createApp({ mode, ...(store ? { store } : {}), ...(workerConfig ? { workerConfig } : {}) });
@@ -18,7 +18,7 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
 
   const address = app.server.address();
   const displayHost = address.address.includes(':') ? `[${address.address}]` : address.address;
-  console.info(`DingTalk Local Agent is running at http://${displayHost}:${address.port}`);
+  console.info(`本地智能助手已启动：http://${displayHost}:${address.port}`);
   console.info(`项目数据目录：${store.directory}`);
   void warmSystemWindows().catch((error) => console.warn(`[本机窗口] ${error.message}`));
   if (mode === 'worker') {

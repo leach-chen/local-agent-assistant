@@ -1,6 +1,6 @@
 {
   "name": "local-agent-assistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local intelligent assistant with local CLI, MCP tools, and DingTalk worker modes",
   "type": "commonjs",
   "main": "src/index.js",
@@ -16,9 +16,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "start": "node ./bin/cli.js worker",
-    "start:central": "node ./bin/cli.js central --host 0.0.0.0 --port 3218",
-    "start:worker": "node ./bin/cli.js worker --host 127.0.0.1 --port 3210",
+    "start": "node ./bin/cli.js start",
+    "start:server": "node ./bin/cli.js server",
     "test": "node --test",
     "build:text-editor": "node ./scripts/build-text-editor.js",
     "postinstall": "node ./scripts/fix-node-pty-permissions.js"

@@ -1,26 +1,62 @@
 'use strict';
 
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
-const { temporaryEnvironment } = require('./app-paths');
+const REGISTRY_URL = 'https://registry.npmjs.org/';
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_RESPONSE_BYTES = 16 * 1024;
 
-async function readLatestVersion(packageName, execFileImpl = execFile) {
+async function readLatestVersion(packageName, { fetchImpl = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   if (!/^(@[A-Za-z0-9._~-]+\/)?[A-Za-z0-9._~-]+$/.test(packageName)) {
     throw new Error('npm 包名称无效');
   }
-  const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const { stdout } = await promisify(execFileImpl)(npmCommand, ['view', `${packageName}@latest`, 'version', '--json', '--registry=https://registry.npmjs.org/'], {
-    timeout: 10000,
-    maxBuffer: 16 * 1024,
-    windowsHide: true,
-    env: temporaryEnvironment(),
-    ...(process.platform === 'win32' ? { shell: true } : {}),
-  });
-  const value = String(stdout).trim();
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
+  const url = `${REGISTRY_URL}${encodeURIComponent(packageName)}/latest`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+    let retryable = true;
+    try {
+      const response = await fetchImpl(url, {
+        headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+        redirect: 'error', signal: controller.signal,
+      });
+      if (!response.ok) {
+        retryable = response.status >= 500;
+        await response.body?.cancel();
+        throw Object.assign(new Error(`npm 仓库返回 HTTP ${response.status}`), { status: response.status });
+      }
+      retryable = false;
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('npm 仓库返回了空响应');
+      let size = 0;
+      const chunks = [];
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > MAX_RESPONSE_BYTES) {
+            await reader.cancel();
+            throw new Error('npm 仓库版本信息过大');
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } catch (error) {
+        if (controller.signal.aborted || error instanceof TypeError) retryable = true;
+        throw error;
+      } finally { reader.releaseLock(); }
+      let version;
+      try { version = JSON.parse(Buffer.concat(chunks).toString('utf8')).version; }
+      catch { throw new Error('npm 仓库返回了无效的版本信息'); }
+      if (!parseVersion(version)) throw new Error('npm 仓库返回了无效的版本号');
+      return version;
+    } catch (error) {
+      if (attempt === 0 && retryable) continue;
+      if (controller.signal.aborted || error.name === 'TimeoutError' || /TIMEOUT/.test(error.cause?.code || '')) {
+        throw Object.assign(new Error('连接 npm 仓库超时，请稍后重试或检查网络连接'), { code: 'UPDATE_TIMEOUT' });
+      }
+      if (error instanceof TypeError) throw new Error('无法连接 npm 仓库，请检查网络或代理设置');
+      throw error;
+    } finally { clearTimeout(timer); }
   }
 }
 
@@ -58,10 +94,11 @@ function compareVersions(left, right) {
 }
 
 class UpdateChecker {
-  constructor({ name, version, readVersion = readLatestVersion }) {
+  constructor({ name, version, readVersion = readLatestVersion, now = () => Date.now() }) {
     this.name = name;
     this.version = version;
     this.readVersion = readVersion;
+    this.now = now;
     this.checkedAt = '';
     this.result = { state: 'idle', currentVersion: version, latestVersion: '', updateAvailable: false };
     this.lastCheckAt = 0;
@@ -70,8 +107,8 @@ class UpdateChecker {
 
   async check({ force = false } = {}) {
     if (this.inFlight) return this.inFlight;
-    if (this.lastCheckAt && Date.now() - this.lastCheckAt < 30_000) return this.result;
-    if (!force && Date.now() - this.lastCheckAt < 6 * 60 * 60 * 1000) return this.result;
+    const cacheMs = this.result.state === 'ready' ? 6 * 60 * 60 * 1000 : 30_000;
+    if (!force && this.lastCheckAt && this.now() - this.lastCheckAt < cacheMs) return this.result;
     this.inFlight = this.performCheck();
     try {
       return await this.inFlight;
@@ -81,10 +118,10 @@ class UpdateChecker {
   }
 
   async performCheck() {
-    const checkedAt = new Date().toISOString();
+    const checkedAt = new Date(this.now()).toISOString();
     try {
       const latestVersion = await this.readVersion(this.name);
-      this.lastCheckAt = Date.now();
+      this.lastCheckAt = this.now();
       this.checkedAt = checkedAt;
       const comparison = compareVersions(latestVersion, this.version);
       if (comparison === null) throw new Error('npm registry returned an invalid package version');
@@ -97,15 +134,15 @@ class UpdateChecker {
       };
       return this.result;
     } catch (error) {
-      this.lastCheckAt = Date.now();
+      this.lastCheckAt = this.now();
       this.checkedAt = checkedAt;
       this.result = {
-        state: /E404|404 Not Found|404 \(Not Found\)/i.test(String(error.stderr || error.message)) ? 'unpublished' : 'error',
+        state: error.status === 404 || /E404|404 Not Found|404 \(Not Found\)/i.test(String(error.message)) ? 'unpublished' : 'error',
         currentVersion: this.version,
         latestVersion: '',
         updateAvailable: false,
         checkedAt,
-        ...(error.name === 'TimeoutError' || error.killed ? { error: '连接 npm 仓库超时' } : { error: error.message }),
+        error: error.message,
       };
       return this.result;
     }

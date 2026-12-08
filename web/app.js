@@ -203,7 +203,7 @@ async function refreshUpdateStatus(force = false) {
       status.textContent = `当前版本 v${update.currentVersion} · npm 上尚未发布`;
     } else if (update.state === 'ready' && update.updateAvailable) {
       status.textContent = `发现新版 v${update.latestVersion}`;
-      updateCommand = `npm install -g ${update.packageName}@latest`;
+      updateCommand = `npm install -g ${update.packageName}@latest --registry=https://registry.npmjs.org/`;
     } else if (update.state === 'ready') {
       status.textContent = `已是最新版本 v${update.currentVersion}`;
     } else if (update.state === 'error') {
@@ -2117,8 +2117,8 @@ async function attachGeneratedFileToChat(file, chatId, button) {
     byId('assistant-status').textContent = '请先切换到生成此文件的对话。';
     return;
   }
-  if (assistantRequestStates.has(chatId) || assistantUploadsInFlight) {
-    byId('assistant-status').textContent = '请等待当前请求或附件上传完成。';
+  if (assistantUploadsInFlight) {
+    byId('assistant-status').textContent = '请等待附件上传完成。';
     return;
   }
   if (assistantPendingAttachments.length >= 5) {
@@ -2148,15 +2148,18 @@ function updateAssistantAttachmentControls() {
   const send = byId('assistant-send');
   const stop = byId('assistant-stop');
   const requestState = assistantRequestStates.get(activeAssistantChat().id);
-  send.disabled = activeBusy;
-  send.hidden = activeBusy;
+  send.disabled = requestState?.stopping === true || requestState?.submittingFollowup === true || (activeBusy && !requestState?.taskId);
+  send.hidden = false;
+  send.innerHTML = activeBusy ? '<span aria-hidden="true">＋</span>补充' : '<span aria-hidden="true">➤</span>发送';
+  send.title = activeBusy ? '当前轮完成后，自动按顺序处理补充内容' : '发送消息';
+  byId('assistant-input').placeholder = activeBusy ? '可以继续补充，当前轮完成后自动处理…' : '发消息给在线助手，可粘贴图片或添加文件…';
   stop.hidden = !activeBusy;
   stop.disabled = !requestState?.taskId || requestState?.stopping === true;
   stop.querySelector('span:last-child').textContent = requestState?.stopping ? '正在终止' : '终止';
   byId('assistant-skill-toggle').disabled = activeBusy;
   byId('assistant-project-select').disabled = activeBusy || assistantUploadsInFlight > 0;
   byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy; });
-  const unavailable = activeBusy || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
+  const unavailable = requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
   byId('assistant-attach').disabled = unavailable;
   byId('assistant-file-input').disabled = unavailable;
 }
@@ -2561,6 +2564,42 @@ setInterval(() => {
   }
 }, 1000);
 
+function mergeAssistantFollowup(chat, followup, taskId) {
+  let message = chat.messages.find(item => item.role === 'user' && item.followupId === followup.id);
+  if (!message) {
+    message = { role: 'user', text: followup.text || '', attachments: normalizeAssistantAttachments(followup.attachments),
+      projectId: chat.projectId, followupId: followup.id, taskId, createdAt: followup.createdAt, followupStatus: followup.status };
+    chat.messages.push(message);
+  }
+  return message;
+}
+
+function saveAssistantTurn(chat, result, turnId, createdAt = new Date().toISOString()) {
+  const taskId = result.taskId || assistantRequestStates.get(chat.id)?.taskId;
+  const existing = turnId && chat.messages.find(item => item.role === 'assistant' && item.taskId === taskId && item.turnId === turnId);
+  if (existing) return;
+  const message = { role: 'assistant', projectId: assistantRequestStates.get(chat.id)?.projectId ?? chat.projectId,
+    taskId, turnId, text: typeof result.text === 'string' ? result.text : '',
+    generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles), knowledgeCandidate: result.knowledgeCandidate || null,
+    standingMemory: result.standingMemory || null,
+    executionTrace: result.executionTrace ? normalizeAssistantExecutionTrace(result.executionTrace) : assistantTraceSnapshot(assistantRequestStates.get(chat.id)), createdAt };
+  const userIndex = chat.messages.findIndex(item => item.role === 'user' && item.followupId === turnId);
+  const queuedIndex = chat.messages.findIndex(item => item.role === 'user' && item.taskId === taskId && item.followupId);
+  if (userIndex >= 0) chat.messages.splice(userIndex + 1, 0, message);
+  else if (queuedIndex >= 0) chat.messages.splice(queuedIndex, 0, message);
+  else chat.messages.push(message);
+}
+
+function syncAssistantFollowups(chatId, task) {
+  const chat = assistantState.chats.find(item => item.id === chatId);
+  if (!chat) return;
+  for (const followup of task.followups || []) {
+    const message = mergeAssistantFollowup(chat, followup, task.id);
+    message.followupStatus = followup.status;
+  }
+  for (const turn of task.turns || []) saveAssistantTurn(chat, { ...turn.result, taskId: task.id }, turn.turnId, turn.createdAt);
+}
+
 function renderAssistantMessages(pendingText) {
   const list = byId('assistant-messages');
   const chat = activeAssistantChat();
@@ -2595,6 +2634,7 @@ function renderAssistantMessages(pendingText) {
   for (const message of messages) {
     const item = document.createElement('article');
     item.className = `assistant-message ${message.role === 'user' ? 'user' : (message.role === 'error' ? 'assistant error' : 'assistant')}`;
+    if (message.followupId) item.dataset.followupStatus = message.followupStatus;
     const role = document.createElement('span');
     role.className = 'assistant-message-meta';
     const speaker = document.createElement('span');
@@ -2605,6 +2645,11 @@ function renderAssistantMessages(pendingText) {
     if (message.createdAt) time.dateTime = message.createdAt;
     time.textContent = formatAssistantMessageTime(message.createdAt);
     role.append(speaker, time);
+    if (message.followupId) {
+      const label = document.createElement('span'); label.className = 'assistant-followup-status';
+      label.textContent = ({ queued: '补充 · 等待本轮完成', running: '补充 · 正在处理', completed: '补充 · 已处理', cancelled: '补充 · 未继续执行' })[message.followupStatus] || '补充';
+      role.append(label);
+    }
     const content = document.createElement('div');
     content.className = 'assistant-message-content';
     const messageChat = { ...chat, projectId: message.projectId ?? chat.projectId };
@@ -2675,7 +2720,7 @@ function renderAssistantMessages(pendingText) {
     item.append(role);
     appendStandingMemoryWarning(item, requestState?.standingMemory);
     item.append(content);
-    list.append(item);
+    list.insertBefore(item, list.querySelector('[data-followup-status="queued"]'));
   }
   list.scrollTop = list.scrollHeight;
 }

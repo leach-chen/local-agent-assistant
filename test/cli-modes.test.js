@@ -14,17 +14,63 @@ const packageInfo = require('../package.json');
 
 const cli = path.join(__dirname, '..', 'bin', 'cli.js');
 
-test('CLI exposes only central and worker startup modes and defaults to worker', () => {
+test('CLI advertises start and server, and rejects unknown startup commands', () => {
   assert.equal(packageInfo.name, 'local-agent-assistant');
   assert.equal(packageInfo.bin['local-agent'], './bin/cli.js');
   const help = execFileSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
-  assert.match(help, /local-agent central/);
-  assert.match(help, /local-agent worker/);
-  assert.doesNotMatch(help, /local-agent \[local\]/);
+  assert.match(help, /local-agent server/);
+  assert.match(help, /local-agent start/);
+  assert.match(help, /127\.0\.0\.1:3210/);
+  assert.match(help, /0\.0\.0\.0:3218/);
+  assert.doesNotMatch(help, /local-agent (central|worker)/);
 
-  const removedMode = spawnSync(process.execPath, [cli, 'local'], { encoding: 'utf8' });
-  assert.equal(removedMode.status, 1);
-  assert.match(removedMode.stderr, /local 模式已移除/);
+  for (const command of ['local', 'worker', 'central', 'unknown-command']) {
+    const invalid = spawnSync(process.execPath, [cli, command], { encoding: 'utf8' });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /local-agent start.*local-agent server/);
+  }
+});
+
+test('startup commands choose matching runtime modes, ports, hosts and credential profiles', () => {
+  const source = fs.readFileSync(cli, 'utf8').replace(/^#![^\n]*\n/, '');
+  function optionsFor(args, env = {}) {
+    let options;
+    vm.runInNewContext(`(function () {\n${source}\n})();`, {
+      require(id) {
+        if (id === '../src') return { start: async value => { options = value; } };
+        if (id === '../src/config-store') return { ConfigStore: class {
+          constructor(directory, { profile }) { this.directory = directory || '/isolated-test'; this.profile = profile; }
+        } };
+        if (id === '../src/worker-config-store') return { WorkerConfigStore: class {
+          read() { return { connectionMode: 'direct' }; }
+          write(value) { return value; }
+        } };
+        return require(id);
+      },
+      process: { argv: [process.execPath, cli, ...args], env, exit(code) { throw new Error(`Unexpected exit: ${code}`); } },
+      console,
+    });
+    return options;
+  }
+  for (const args of [[], ['start']]) {
+    const options = optionsFor(args);
+    assert.equal(options.mode, 'worker');
+    assert.equal(options.port, 3210);
+    assert.equal(options.host, '127.0.0.1');
+    assert.equal(options.store.profile, 'client');
+  }
+  const server = optionsFor(['server']);
+  assert.equal(server.mode, 'central');
+  assert.equal(server.port, 3218);
+  assert.equal(server.host, '0.0.0.0');
+  assert.equal(server.store.profile, 'central');
+  const environment = optionsFor(['server'], { PORT: '4500', HOST: '127.0.0.1' });
+  assert.equal(environment.port, 4500);
+  const custom = optionsFor(['server', '--port', '4567', '--host', '127.0.0.1', '--data-dir', '/chosen-data'], { PORT: '4500' });
+  assert.equal(custom.port, 4567);
+  assert.equal(custom.host, '127.0.0.1');
+  assert.equal(custom.store.directory, '/chosen-data');
+  assert.equal(optionsFor(['--port', '4568']).port, 4568);
 });
 
 test('server runtime accepts only central and worker modes', () => {
@@ -43,7 +89,7 @@ test('CLI central connection flags select central while an ordinary restart keep
         if (id === '../src/config-store') return { ConfigStore: class { constructor() { this.directory = directory; } } };
         return require(id);
       },
-      process: { argv: [process.execPath, cli, 'worker', ...args], env: {}, exit(code) { throw new Error(`Unexpected CLI exit: ${code}`); } },
+      process: { argv: [process.execPath, cli, 'start', ...args], env: {}, exit(code) { throw new Error(`Unexpected CLI exit: ${code}`); } },
       console,
     });
     return workerStore.read();

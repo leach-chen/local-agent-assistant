@@ -8,7 +8,7 @@ const { installBrowser } = require('../src/playwright-mcp');
 const { runProjectMcpServer } = require('../src/project-mcp');
 
 const args = process.argv.slice(2);
-const modes = new Set(['central', 'worker']);
+const commands = new Map([['start', 'worker'], ['server', 'central']]);
 if (args[0] === 'mcp') {
   const option = (name, fallback = '') => {
     const index = args.indexOf(name);
@@ -45,28 +45,29 @@ if (args[0] === 'install-browser') {
 }
 if (args.includes('--help') || args.includes('-h')) {
   console.info(`Usage:
-  local-agent [worker] [--host HOST] [--port PORT] [--data-dir ROOT]
-  local-agent central [--host 0.0.0.0] [--port PORT] [--data-dir ROOT]
-  local-agent worker --central-url URL --staff-id ID [--name NAME] [--host HOST] [--port PORT]
+  local-agent [start] [--host HOST] [--port PORT] [--data-dir ROOT]
+  local-agent server [--host HOST] [--port PORT] [--data-dir ROOT]
+  local-agent start --central-url URL --staff-id ID [--name NAME] [--host HOST] [--port PORT]
   local-agent install-browser [--data-dir ROOT]
 
+Defaults: start = 127.0.0.1:3210; server = 0.0.0.0:3218
 Default storage: ~/.local-agent-assistant
 Subdirectories: config, data, runtime, cache, tmp, logs, backups
 LOCAL_AGENT_ASSISTANT_HOME overrides the root; --data-dir takes precedence.`);
   process.exit(0);
 }
-if (args[0] === 'local') {
-  console.error('local 模式已移除，请使用 local-agent central 或 local-agent worker。');
+if (args[0] && !args[0].startsWith('-') && !commands.has(args[0])) {
+  console.error('启动命令无效，请使用 local-agent start（本机助手）或 local-agent server（中央服务器）。');
   process.exit(1);
 }
-const mode = modes.has(args[0]) ? args.shift() : 'worker';
+const mode = commands.has(args[0]) ? commands.get(args.shift()) : 'worker';
 
 function option(name, fallback) {
   const index = args.indexOf(name);
   return index >= 0 ? args[index + 1] : fallback;
 }
 
-const port = Number(option('--port', process.env.PORT || 3210));
+const port = Number(option('--port', process.env.PORT || (mode === 'central' ? 3218 : 3210)));
 const defaultHost = mode === 'central' ? '0.0.0.0' : '127.0.0.1';
 const host = option('--host', process.env.HOST || defaultHost);
 
@@ -92,12 +93,12 @@ if (mode === 'worker') {
     if (configured.centralUrl && configured.staffId) workerConfig = configured;
   } catch (error) {
     console.error(error.message);
-    console.error('用法：local-agent worker --central-url http://服务器地址:3210 --staff-id 工号 [--name 设备名]');
+    console.error('用法：local-agent start --central-url http://服务器地址:3218 --staff-id 工号 [--name 设备名]');
     process.exit(1);
   }
 }
 
 start({ mode, port, host, workerConfig, store: configStore }).catch((error) => {
-  console.error(`Unable to start DingTalk Local Agent: ${error.message}`);
+  console.error(`无法启动本地智能助手：${error.message}`);
   process.exit(1);
 });

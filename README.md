@@ -104,7 +104,7 @@ npm install
 管理员启动中央服务：
 
 ```bash
-npm run start:central
+npm run start:server
 ```
 
 中央服务默认监听 `0.0.0.0:3218`。启动后打开终端显示的地址，在网页的机器人接入设置中填写共享机器人的 Client ID 和 Client Secret。
@@ -112,10 +112,10 @@ npm run start:central
 每位使用者在自己的电脑启动执行器：
 
 ```bash
-npm run start:worker -- --central-url http://中央服务地址:3218 --staff-id 工号 --name "设备名称"
+npm start -- --central-url http://中央服务地址:3218 --staff-id 工号 --name "设备名称"
 ```
 
-执行器网页默认监听 `127.0.0.1:3210`。首次启动也可以运行 `npm start` 或 `node ./bin/cli.js worker`，再打开 `http://127.0.0.1:3210/`，选择连接中央服务或机器人直连并完成对应配置。连接设置保存在本机，之后可以直接运行 `npm start`。
+执行器网页默认监听 `127.0.0.1:3210`。首次启动也可以运行 `npm start` 或 `node ./bin/cli.js start`，再打开 `http://127.0.0.1:3210/`，选择连接中央服务或机器人直连并完成对应配置。连接设置保存在本机，之后可以直接运行 `npm start`。
 
 中央服务网页管理接口和 `/worker` WebSocket 应限制在可信内网。当前版本不提供公网身份认证，不要将服务端口直接暴露到公网；远程访问应通过组织的 HTTPS/WSS 反向代理和网络访问控制。
 
@@ -124,30 +124,30 @@ npm run start:worker -- --central-url http://中央服务地址:3218 --staff-id 
 通过 npm 全局安装：
 
 ```bash
-npm install -g local-agent-assistant
+npm install -g local-agent-assistant --registry=https://registry.npmjs.org/
 ```
 
 中央服务器运行：
 
 ```bash
-local-agent central --port 3218
+local-agent server
 ```
 
 连接中央服务器的执行器电脑运行：
 
 ```bash
-local-agent worker --central-url http://中央服务地址:3218 --staff-id 工号 --name "设备名称"
+local-agent start --central-url http://中央服务地址:3218 --staff-id 工号 --name "设备名称"
 ```
 
 机器人直连模式不需要中央服务器或 `--central-url`，在执行器电脑运行：
 
 ```bash
-local-agent worker
+local-agent start
 ```
 
 然后打开 `http://127.0.0.1:3210/`，选择“机器人直连”，填写自己申请的钉钉机器人的 Client ID 和 Client Secret，并设置允许响应的工号范围。该电脑会直接连接钉钉并处理消息。
 
-中央服务默认监听 `3218`，执行器网页默认监听 `3210`。中央服务管理员在网页配置共享机器人并管理在线执行器；中央连接模式下的执行器用户填写管理员提供的中央服务地址、自己的工号和设备名称。无参数运行 `local-agent` 等同于 `local-agent worker`；也可使用 `--data-dir` 或 `LOCAL_AGENT_ASSISTANT_HOME` 指定本机数据目录。
+中央服务默认监听 `3218`，执行器网页默认监听 `3210`。中央服务管理员在网页配置共享机器人并管理在线执行器；中央连接模式下的执行器用户填写管理员提供的中央服务地址、自己的工号和设备名称。无参数运行 `local-agent` 等同于 `local-agent start`；也可使用 `--data-dir` 或 `LOCAL_AGENT_ASSISTANT_HOME` 指定本机数据目录。
 
 更新安装包后需要重启服务，新版本才会加载。应用自身的 HTML、JS、CSS 和 API 响应不使用浏览器缓存；页面无法连接时，先确认服务已启动并打开对应服务地址。
 

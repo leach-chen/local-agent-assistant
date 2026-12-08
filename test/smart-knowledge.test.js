@@ -61,7 +61,7 @@ test('smart favorites and experiences API create, search, update, and delete rec
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
   const favoriteResponse = await post('smart-favorites', {
-    content: '运行 local-agent worker', tags: ['部署'],
+    content: '运行 local-agent start', tags: ['部署'],
   });
   assert.equal(favoriteResponse.status, 200);
   const { favorite } = await favoriteResponse.json();
@@ -70,7 +70,7 @@ test('smart favorites and experiences API create, search, update, and delete rec
   assert.deepEqual((await (await fetch(`${base}/api/smart-favorites`)).json()).favorites.map((item) => item.id), [favorite.id]);
   const favoriteSearch = await (await fetch(`${base}/api/smart-favorites?q=${encodeURIComponent('local-agent 部署')}`)).json();
   assert.deepEqual(favoriteSearch.favorites.map((item) => item.id), [favorite.id]);
-  assert.equal((await post('smart-favorites', { id: favorite.id, title: '启动命令', content: 'local-agent worker', tags: [] })).status, 200);
+  assert.equal((await post('smart-favorites', { id: favorite.id, title: '启动命令', content: 'local-agent start', tags: [] })).status, 200);
   assert.equal((await post('smart-favorites', { title: '无内容', content: '' })).status, 400);
 
   const experienceResponse = await post('smart-experiences', {
