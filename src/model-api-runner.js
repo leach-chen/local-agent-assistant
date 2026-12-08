@@ -124,7 +124,7 @@ async function readErrorResponse(response, action) {
   throw new Error(`${action}失败 (HTTP ${response.status})${detail ? `：${detail}` : ''}`);
 }
 
-async function consumeSse(response, onEvent) {
+async function consumeSse(response, onEvent, onActivity) {
   const reader = response.body?.getReader();
   if (!reader) throw new Error('模型 API 没有返回可读取的流');
   const decoder = new TextDecoder();
@@ -138,6 +138,7 @@ async function consumeSse(response, onEvent) {
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
+    if (value?.length) onActivity?.();
     buffer += decoder.decode(value, { stream: true });
     let boundary = buffer.search(/\r?\n\r?\n/);
     while (boundary >= 0) {
@@ -156,11 +157,19 @@ function requestSignal(externalSignal, timeoutMs) {
   const onAbort = () => controller.abort(externalSignal?.reason || new Error('任务已取消'));
   if (externalSignal?.aborted) onAbort();
   else externalSignal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(new Error('模型 API 请求超时')), timeoutMs);
+  const timer = setTimeout(() => controller.abort(Object.assign(
+    new Error(`模型 API 执行超时（连续 ${Math.round(timeoutMs / 1000)} 秒没有活动）`),
+    { code: 'AGENT_TIMEOUT' },
+  )), timeoutMs);
   timer.unref?.();
+  let closed = false;
   return {
     signal: controller.signal,
+    activity() {
+      if (!closed && !controller.signal.aborted) timer.refresh();
+    },
     cleanup() {
+      closed = true;
       clearTimeout(timer);
       externalSignal?.removeEventListener('abort', onAbort);
     },
@@ -225,7 +234,7 @@ async function executeToolCalls(toolCalls, callTool, usedCalls, onProgress, prog
 }
 
 async function runOpenAi(config, {
-  systemPrompt, prompt, history, images, tools, callTool, onOutput, onProgress, progressContext, signal, timeoutMs,
+  systemPrompt, prompt, history, images, tools, callTool, onOutput, onProgress, onActivity, progressContext, signal,
 }) {
   const content = images.length
     ? [{ type: 'text', text: prompt }, ...images.map((image) => ({
@@ -240,7 +249,6 @@ async function runOpenAi(config, {
   let output = '';
   let usedCalls = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
-    const request = requestSignal(signal, timeoutMs);
     const reportRequest = modelRequestProgress(onProgress, round);
     try {
       const response = await fetch(apiEndpoint('openai', config.baseUrl), {
@@ -255,7 +263,7 @@ async function runOpenAi(config, {
             function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
           })) } : {}),
         }),
-        signal: request.signal,
+        signal,
       });
       if (!response.ok) await readErrorResponse(response, 'OpenAI 兼容模型请求');
       let text = '';
@@ -288,7 +296,7 @@ async function runOpenAi(config, {
             if (fragment.function?.arguments) current.arguments += fragment.function.arguments;
             partialCalls.set(index, current);
           }
-        });
+        }, onActivity);
         toolCalls = [...partialCalls.entries()].sort(([a], [b]) => a - b).map(([index, call]) => ({
           id: call.id || `call_${round}_${index}`,
           name: call.name,
@@ -314,18 +322,15 @@ async function runOpenAi(config, {
       }
     } catch (error) {
       reportRequest('failed');
-      if (signal?.aborted) throw new Error('任务已取消');
-      if (request.signal.aborted) throw new Error('模型 API 请求超时');
+      if (signal?.aborted) throw signal.reason || new Error('任务已取消');
       throw error;
-    } finally {
-      request.cleanup();
     }
   }
   return output;
 }
 
 async function runAnthropic(config, {
-  systemPrompt, prompt, history, images, tools, callTool, onOutput, onProgress, progressContext, signal, timeoutMs,
+  systemPrompt, prompt, history, images, tools, callTool, onOutput, onProgress, onActivity, progressContext, signal,
 }) {
   const content = [
     { type: 'text', text: prompt },
@@ -338,7 +343,6 @@ async function runAnthropic(config, {
   let output = '';
   let usedCalls = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
-    const request = requestSignal(signal, timeoutMs);
     const reportRequest = modelRequestProgress(onProgress, round);
     try {
       const response = await fetch(apiEndpoint('anthropic', config.baseUrl), {
@@ -358,7 +362,7 @@ async function runAnthropic(config, {
             name: tool.name, description: tool.description, input_schema: tool.inputSchema,
           })) } : {}),
         }),
-        signal: request.signal,
+        signal,
       });
       if (!response.ok) await readErrorResponse(response, 'Anthropic 模型请求');
       const blocks = [];
@@ -395,7 +399,7 @@ async function runAnthropic(config, {
             }
             partial.set(parsed.index, block);
           }
-        });
+        }, onActivity);
         for (const [, block] of [...partial.entries()].sort(([a], [b]) => a - b)) {
           if (block.type === 'tool_use') {
             let input = {};
@@ -424,11 +428,8 @@ async function runAnthropic(config, {
       });
     } catch (error) {
       reportRequest('failed');
-      if (signal?.aborted) throw new Error('任务已取消');
-      if (request.signal.aborted) throw new Error('模型 API 请求超时');
+      if (signal?.aborted) throw signal.reason || new Error('任务已取消');
       throw error;
-    } finally {
-      request.cleanup();
     }
   }
   return output;
@@ -436,38 +437,59 @@ async function runAnthropic(config, {
 
 async function runModelApi({
   protocol, baseUrl, apiKey, model, systemPrompt = '', prompt, sessionId = '', attachments = [],
-  enabledMcps = [], mcpContext = {}, progressContext = {}, mcpRuntime = null, onOutput, onProgress, signal, timeoutMs = 120000,
+  enabledMcps = [], mcpContext = {}, progressContext = {}, mcpRuntime = null, onOutput, onProgress, onActivity, signal, timeoutMs = 60 * 60 * 1000,
 }) {
   const config = validateModelApiConfig({ protocol, baseUrl, apiKey, model });
   const history = decodeSession(sessionId);
   const prepared = prepareAttachments(attachments);
   const userPrompt = `${String(prompt || '')}${prepared.textSuffix}`;
+  const request = requestSignal(signal, timeoutMs);
+  const recordActivity = () => {
+    request.activity();
+    try { onActivity?.(); } catch {}
+  };
+  const reportProgress = (text, detail) => {
+    if (detail?.activity === true) recordActivity();
+    try { onProgress?.(text, detail); } catch {}
+  };
   let runtime = mcpRuntime;
   let ownsRuntime = false;
-  if (!runtime && Array.isArray(enabledMcps) && enabledMcps.length) {
-    runtime = await createMcpToolRuntime(enabledMcps, mcpContext, {
-      signal,
-      onProgress,
-      traceTools: false,
-      ...(mcpContext.assistantInteraction || mcpContext.workflowDispatch
-        ? { requestTimeoutMs: ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS }
-        : {}),
-    });
-    ownsRuntime = true;
-  }
-  for (const error of runtime?.startupErrors || []) emit(onProgress, `MCP 未就绪：${error}`);
-  const options = {
-    systemPrompt: String(systemPrompt || ''), prompt: userPrompt, history, images: prepared.images,
-    tools: Array.isArray(runtime?.tools) ? runtime.tools : [],
-    callTool: runtime ? (name, args) => runtime.callTool(name, args) : null,
-    onOutput, onProgress, progressContext, signal, timeoutMs,
-  };
   let output;
   try {
+    request.signal.throwIfAborted();
+    if (!runtime && Array.isArray(enabledMcps) && enabledMcps.length) {
+      runtime = await createMcpToolRuntime(enabledMcps, mcpContext, {
+        signal: request.signal,
+        onProgress: reportProgress,
+        traceTools: false,
+        ...(mcpContext.assistantInteraction || mcpContext.workflowDispatch
+          ? { requestTimeoutMs: ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS }
+          : {}),
+      });
+      ownsRuntime = true;
+    }
+    for (const error of runtime?.startupErrors || []) emit(reportProgress, `MCP 未就绪：${error}`);
+    const options = {
+      systemPrompt: String(systemPrompt || ''), prompt: userPrompt, history, images: prepared.images,
+      tools: Array.isArray(runtime?.tools) ? runtime.tools : [],
+      callTool: runtime ? async (name, args) => {
+        request.signal.throwIfAborted();
+        const result = await runtime.callTool(name, args);
+        request.signal.throwIfAborted();
+        return result;
+      } : null,
+      onOutput, onProgress: reportProgress, onActivity: recordActivity, progressContext, signal: request.signal,
+    };
     output = config.protocol === 'anthropic'
       ? await runAnthropic(config, options)
       : await runOpenAi(config, options);
+    request.signal.throwIfAborted();
+  } catch (error) {
+    if (signal?.aborted) throw new Error('任务已取消');
+    if (request.signal.aborted) throw request.signal.reason;
+    throw error;
   } finally {
+    request.cleanup();
     if (ownsRuntime) runtime?.close?.();
   }
   if (!String(output || '').trim()) throw new Error('模型 API 没有返回文本内容');

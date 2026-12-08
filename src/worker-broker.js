@@ -7,14 +7,14 @@ const { WebSocket, WebSocketServer } = require('ws');
 const { deserializeOutputImages } = require('./output-images');
 const { isAiCardErrorResult } = require('./dingtalk-responder');
 
-const MAX_TASK_WAIT_MS = 2 * 60 * 60 * 1000;
+const MAX_TASK_IDLE_MS = 60 * 60 * 1000;
 
 function send(socket, message) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
 class WorkerBroker {
-  constructor({ server, store, hub, responder, aiCardTasks = null, getRuntimeContext = () => null, now = () => Date.now(), timeoutMs = MAX_TASK_WAIT_MS }) {
+  constructor({ server, store, hub, responder, aiCardTasks = null, getRuntimeContext = () => null, now = () => Date.now(), timeoutMs = MAX_TASK_IDLE_MS }) {
     this.store = store;
     this.hub = hub;
     this.responder = responder;
@@ -57,6 +57,7 @@ class WorkerBroker {
       } else if (message.type === 'progress') {
         const task = this.pending.get(message.taskId);
         if (task && task.deviceId === socket.deviceId && !task.finalizing) {
+          if (message.activity === true && !task.cancelled) task.timer?.refresh();
           this.hub.updateTaskProgress(task.message.id, String(message.text || '').slice(0, 500), {
             activity: message.activity === true,
             phase: ['queued', 'running'].includes(message.phase) ? message.phase : undefined,
@@ -218,6 +219,7 @@ class WorkerBroker {
     if (typeof message.taskId !== 'string' || typeof message.delta !== 'string' || !message.delta) return;
     const task = this.pending.get(message.taskId);
     if (!task || task.deviceId !== socket.deviceId || task.finalizing) return;
+    if (!task.cancelled) task.timer?.refresh();
     this.hub.updateTaskProgress(task.message.id, '智能体正在输出…', { activity: true, phase: 'running' });
     if (!task.aiCard) return;
     task.streamContent = (task.streamContent + message.delta).slice(-32000);
@@ -319,7 +321,7 @@ class WorkerBroker {
     this.pending.delete(taskId);
     this.aiCardTasks?.complete(task.aiCard?.outTrackId);
     task.message.result = cancelled ? '已请求取消任务，执行器未及时确认终止，请检查执行器状态。'
-      : `执行超时：中央服务等待执行结果超过 ${Math.round(this.timeoutMs / 60000)} 分钟，已请求执行器终止任务。`;
+      : `执行超时：执行器连续 ${Math.round(this.timeoutMs / 60000)} 分钟没有活动，已请求终止任务。`;
     this.hub.setExecutionStatus?.(task.message.id, cancelled ? 'interrupted' : 'timed-out');
     if (task.sessionWebhook && task.expiresAt > this.now()) {
       this.hub.updateReply(task.message.id, 'sending');

@@ -61,3 +61,26 @@ test('public execution steps only contain bounded display metadata', () => {
   assert.ok(!JSON.stringify(step).includes('SECRET')); assert.ok(!JSON.stringify(step).includes('PRIVATE'));
   assert.equal(publicStep({ arguments: 'not an event' }), null);
 });
+
+test('Codex exposes every changed file and retains paths when a completion event omits the changes', () => {
+  const steps = []; const parser = createStreamingOutputParser(() => {}, (_text, detail) => steps.push(detail.step), { cwd: '/sample/project' });
+  parser.write(JSON.stringify({ type: 'item.started', item: { type: 'file_change', id: 'patch-1', changes: [
+    { path: 'src/new.ts', kind: 'add', diff: 'PRIVATE DIFF' }, { path: 'web/app.js', kind: 'update' }, { path: 'old.txt', kind: 'delete' },
+  ] } }) + '\n');
+  parser.write(JSON.stringify({ type: 'item.completed', item: { type: 'file_change', id: 'patch-1', status: 'completed' } }) + '\n'); parser.end();
+  assert.equal(steps[0].kind, 'file');
+  assert.deepEqual(steps[1].files.map(file => [file.path, file.action]), [
+    ['/sample/project/src/new.ts', 'add'], ['/sample/project/web/app.js', 'update'], ['/sample/project/old.txt', 'delete'],
+  ]);
+  assert.equal(steps[1].status, 'completed');
+  assert.deepEqual(publicStep(steps[1]).files, steps[1].files);
+  assert.ok(!JSON.stringify(steps).includes('PRIVATE DIFF'));
+});
+
+test('Claude edits and patch calls expose paths without exposing file contents or patch bodies', () => {
+  const edit = describeToolCall('Edit', { file_path: 'src/app.ts', old_string: 'PRIVATE OLD', new_string: 'PRIVATE NEW' }, { cwd: 'D:\\project' });
+  assert.deepEqual(edit.files, [{ path: 'D:\\project\\src\\app.ts', line: 1, action: 'update' }]);
+  const patch = describeToolCall('apply_patch', '*** Begin Patch\n*** Update File: web/app.js\n@@\n-PRIVATE\n+OTHER\n*** Add File: src/new.ts\n+PRIVATE\n*** End Patch', { cwd: '/sample' });
+  assert.deepEqual(patch.files.map(file => file.path), ['/sample/web/app.js', '/sample/src/new.ts']);
+  assert.ok(!JSON.stringify([edit, patch]).includes('PRIVATE'));
+});

@@ -19,6 +19,23 @@ const MIME_EXTENSIONS = new Map([
   ['image/webp', '.webp'], ['image/bmp', '.bmp'],
 ]);
 const METADATA_FILENAME = /^[0-9a-f-]{36}\.json$/i;
+const PREVIEW_MIME_TYPES = new Map([
+  ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.bmp', 'image/bmp'], ['.svg', 'image/svg+xml'], ['.avif', 'image/avif'],
+  ['.mp4', 'video/mp4'], ['.webm', 'video/webm'], ['.mov', 'video/quicktime'], ['.m4v', 'video/mp4'], ['.ogv', 'video/ogg'], ['.avi', 'video/x-msvideo'],
+]);
+const TEXT_PREVIEW_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.log', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg', '.properties', '.html', '.htm', '.css', '.scss', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.py', '.java', '.kt', '.swift', '.go', '.rs', '.c', '.cpp', '.h', '.cs', '.sh', '.sql', '.vue', '.svelte']);
+const BINARY_EXTENSIONS = new Set(['.zip', '.rar', '.7z', '.gz', '.tar', '.bz2', '.xz', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.bin', '.dat', '.db', '.sqlite']);
+
+function attachmentPreviewType(attachment) {
+  const extension = path.extname(attachment.filename || '').toLowerCase();
+  if (BINARY_EXTENSIONS.has(extension)) return null;
+  if (['.md', '.markdown'].includes(extension) || attachment.mimeType === 'text/markdown') return 'text/markdown';
+  const inferred = PREVIEW_MIME_TYPES.get(extension);
+  if (inferred) return inferred;
+  if (/^(?:image|video)\/[a-z\d.+-]+$/i.test(attachment.mimeType)) return attachment.mimeType;
+  if (extension === '.pdf' || attachment.mimeType === 'application/pdf') return 'application/pdf';
+  return TEXT_PREVIEW_EXTENSIONS.has(extension) || attachment.mimeType?.startsWith('text/') || ['application/json', 'application/xml'].includes(attachment.mimeType) ? 'text/plain' : null;
+}
 
 function validateChatId(chatId) {
   if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) throw new Error('对话标识无效');
@@ -199,4 +216,5 @@ module.exports = {
   MAX_TOTAL_ATTACHMENT_BYTES,
   PREVIEWABLE_IMAGES,
   validateChatId,
+  attachmentPreviewType,
 };

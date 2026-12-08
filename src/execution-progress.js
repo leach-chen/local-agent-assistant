@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { normalizeFiles } = require('../web/assistant-file-references');
 
 function label(value, max = 180) {
   return String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/(?:bearer\s+|(?:token|password|secret|api[_-]?key|authorization)\s*[=:]\s*)[^\s,;]+/ig, '[已隐藏]').trim().slice(0, max);
@@ -12,10 +13,31 @@ function argumentsObject(value) {
   try { return JSON.parse(String(value || '{}')); } catch { return {}; }
 }
 
+function toolFiles(name, input, context = {}) {
+  const args = argumentsObject(input);
+  const type = String(name || '').toLowerCase();
+  if (!/write|edit|patch|file_change|read|open_file/.test(type)) return [];
+  const action = /read|open_file/.test(type) ? 'read' : 'update';
+  const changes = Array.isArray(args.changes) ? args.changes.map(change => ({ path: change.path, action: ({ added: 'add', add: 'add', deleted: 'delete', delete: 'delete' })[change.kind] || 'update' })) : [];
+  const file = args.filePath || args.file_path || args.path || args.file;
+  if (typeof file === 'string') changes.push({ path: file, action, line: args.startLine ?? args.start_line ?? args.offset });
+  const patch = typeof input === 'string' ? input : args.patch || args.patchText || args.patch_text || args.input;
+  if (typeof patch === 'string') for (const match of patch.matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)) {
+    changes.push({ path: match[2].trim(), action: match[1].toLowerCase() });
+  }
+  const cwd = args.workdir || args.cwd || context.cwd;
+  const resolved = changes.map(change => {
+    if (!cwd || typeof change.path !== 'string') return change;
+    const api = /^[A-Za-z]:/.test(String(cwd)) ? path.win32 : path.posix;
+    return { ...change, path: api.resolve(cwd, change.path) };
+  });
+  return normalizeFiles(resolved).filter((file, index, files) => files.findIndex(item => item.path === file.path) === index);
+}
+
 function describeToolCall(name, input = {}, context = {}) {
   const args = argumentsObject(input); const tool = label(name, 100) || '工具';
   const toolType = tool.toLowerCase();
-  let kind = /search|grep|glob|find|检索|搜索/.test(toolType) ? 'search' : /read|open_file|读取/.test(toolType) ? 'read' : /write|edit|patch/.test(toolType) ? 'file' : /bash|shell|exec|terminal|command/.test(toolType) ? 'command' : 'tool';
+  let kind = /search|grep|glob|find|检索|搜索/.test(toolType) ? 'search' : /read|open_file|读取/.test(toolType) ? 'read' : /write|edit|patch|file_change/.test(toolType) ? 'file' : /bash|shell|exec|terminal|command/.test(toolType) ? 'command' : 'tool';
   const command = typeof args.command === 'string' ? args.command : typeof args.cmd === 'string' ? args.cmd : '';
   if (kind === 'command' && /\b(?:rg|grep|findstr|Select-String|Get-ChildItem)\b/i.test(command)) kind = 'search';
   else if (kind === 'command' && /\b(?:cat|head|tail|sed|Get-Content|read_file)\b/i.test(command)) kind = 'read';
@@ -62,7 +84,8 @@ function describeToolCall(name, input = {}, context = {}) {
   else title = `调用工具：${tool}`;
   const line = args.startLine ?? args.start_line ?? args.offset;
   if (['read', 'skill'].includes(kind) && Number.isSafeInteger(line) && line >= 1) title += ` · 第 ${line} 行起`;
-  return { kind, title: label(title, 240), tool, ...(root ? { source: label(root.name || basename(root.path), 80) } : {}) };
+  const files = toolFiles(name, input, context);
+  return { kind, title: label(title, 240), tool, ...(root ? { source: label(root.name || basename(root.path), 80) } : {}), ...(files.length ? { files } : {}) };
 }
 
 function createExecutionTraceParser(context = {}) {
@@ -105,7 +128,7 @@ function createExecutionTraceParser(context = {}) {
       const blockType = String(block.type || '').replace(/-/g, '_');
       if (['tool_use', 'tool', 'mcp_tool_call', 'tool_call', 'dynamic_tool_call', 'command_execution', 'file_change', 'web_search'].includes(blockType)) {
         let tool = block;
-        if (blockType === 'file_change') tool = { ...block, name: 'file_change', input: { file: block.path || block.changes?.[0]?.path } };
+        if (blockType === 'file_change') tool = { ...block, name: 'file_change', input: block.path || block.changes ? { file: block.path, changes: block.changes } : undefined };
         if (blockType === 'web_search') tool = { ...block, name: 'web_search' };
         out.push(step(tool, block.status || block.state?.status || type));
       } else if (['tool.start', 'tool_use', 'tool.end', 'tool.complete'].includes(event.type)) out.push(step({ ...event, name: event.name || event.tool }, type));
@@ -119,6 +142,8 @@ function publicStep(value) {
   const result = { id: label(value.id, 120), title: label(value.title, 240), kind: label(value.kind, 30), status: ['running', 'completed', 'failed', 'info', 'waiting', 'ended'].includes(value.status) ? value.status : 'info' };
   for (const key of ['tool', 'source']) if (value[key]) result[key] = label(value[key], 100);
   for (const key of ['startedAt', 'finishedAt']) if (Number.isFinite(value[key])) result[key] = value[key];
+  const files = normalizeFiles(value.files);
+  if (files.length) result.files = files;
   return result;
 }
 

@@ -10,12 +10,28 @@ let latestStatus = null;
 let updateCommand = '';
 let directAccessDirty = false;
 let credentialsDirty = false;
+let assistantFilePreviewSequence = 0;
 const ASSISTANT_STORAGE_KEY = 'local-agent-assistant-chats-v2';
 const ASSISTANT_LEGACY_STORAGE_KEY = 'local-agent-assistant-chat-v1';
 const ASSISTANT_PANEL_COLLAPSED_KEY = 'local-agent-assistant-conversations-collapsed-v1';
 const ASSISTANT_PROJECTS_COLLAPSED_KEY = 'local-agent-assistant-projects-collapsed-v1';
 const UNASSIGNED_ASSISTANT_PROJECT_ID = '__unassigned__';
+const ASSISTANT_CHAT_DRAG_TYPE = 'application/x-local-agent-assistant-chat';
+let assistantDraggedChatId = '';
 const MAX_ASSISTANT_CHATS = 50;
+let assistantProgressSaveTimer = 0;
+let assistantPageLeaving = false;
+
+function assistantExecutionFiles(step) {
+  let files = Array.isArray(step?.files) ? step.files : [];
+  if (!files.length && step?.kind === 'file') {
+    const match = String(step.title || '').match(/(?:更新|修改|新增|删除)文件[：:]\s*(.+?)(?:\s*·.*)?$/);
+    if (match) files = [{ path: match[1], action: 'update', line: 1 }];
+  }
+  if (window.AssistantFileReferences?.normalizeFiles) return window.AssistantFileReferences.normalizeFiles(files);
+  return files.slice(0, 30).filter(file => typeof file?.path === 'string' && file.path.length <= 4096 && !/[\u0000-\u001f]/.test(file.path))
+    .map(file => ({ path: file.path, line: Math.max(1, Number(file.line) || 1), action: ['add', 'update', 'delete', 'rename', 'read'].includes(file.action) ? file.action : 'update' }));
+}
 function newAssistantChatId() {
   return globalThis.crypto?.randomUUID?.() || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -62,7 +78,7 @@ function normalizeAssistantMessages(value) {
         : '',
       attachments: normalizeAssistantAttachments(message.attachments),
       generatedFiles: normalizeAssistantGeneratedFiles(message.generatedFiles),
-      executionTrace: normalizeAssistantExecutionTrace(message.executionTrace),
+      executionTrace: normalizeAssistantExecutionTrace(message.interrupted && message.executionTrace ? { ...message.executionTrace, outcome: 'disconnected' } : message.executionTrace),
     }));
 }
 function normalizeAssistantSkillIds(value) {
@@ -77,12 +93,23 @@ function normalizeAssistantChat(value) {
   if (!value || !/^[A-Za-z0-9_-]{16,80}$/.test(value.id)) return null;
   const createdAt = Number.isFinite(Date.parse(value.createdAt)) ? value.createdAt : new Date().toISOString();
   const updatedAt = Number.isFinite(Date.parse(value.updatedAt)) ? value.updatedAt : createdAt;
+  const messages = normalizeAssistantMessages(value.messages);
+  const pending = value.pendingResponse && typeof value.pendingResponse === 'object' ? value.pendingResponse : null;
+  const resumable = pending && (typeof pending.taskId === 'string' && /^[A-Za-z0-9_-]{16,220}$/.test(pending.taskId)
+    || typeof pending.requestId === 'string' && /^[A-Za-z0-9_-]{16,80}$/.test(pending.requestId));
+  if (pending && !resumable) {
+    messages.push({ role: 'assistant', text: String(value.pendingResponse.text || ''), interrupted: true,
+      projectId: value.pendingResponse.projectId ?? value.projectId ?? '',
+      executionTrace: normalizeAssistantExecutionTrace({ ...value.pendingResponse.executionTrace, outcome: 'disconnected' }),
+      createdAt: value.pendingResponse.createdAt || updatedAt });
+  }
   return {
     id: value.id,
     title: typeof value.title === 'string' && value.title.trim() ? value.title.trim().slice(0, 60) : '新对话',
     projectId: typeof value.projectId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value.projectId) ? value.projectId : '',
     assistantTarget: typeof value.assistantTarget === 'string' ? value.assistantTarget : 'project',
-    messages: normalizeAssistantMessages(value.messages),
+    messages,
+    ...(resumable ? { pendingResponse: pending } : {}),
     draft: typeof value.draft === 'string' ? value.draft.slice(0, 8000) : '',
     skillIds: normalizeAssistantSkillIds(value.skillIds),
     createdAt,
@@ -125,6 +152,16 @@ let assistantAgentLabel = '智能体';
 let assistantPendingAttachments = [];
 let assistantUploadsInFlight = 0;
 const assistantRequestStates = new Map();
+for (const chat of assistantState.chats) if (chat.pendingResponse) {
+  const pending = chat.pendingResponse;
+  assistantRequestStates.set(chat.id, {
+    requestId: pending.requestId || '', taskId: pending.taskId || '', background: pending.background === true,
+    projectId: pending.projectId ?? chat.projectId, streamedText: String(pending.text || ''),
+    startedAt: Number(pending.startedAt) || Date.parse(pending.createdAt) || Date.now(), lastEventAt: Date.now(),
+    status: '正在恢复后台任务…', recovering: true, executionSteps: pending.executionTrace?.steps || [],
+    interactions: [], progressSteps: [], progressSequence: 0, traceOpen: false,
+  });
+}
 let assistantAvailableSkills = [];
 let assistantExtensionsLoaded = false;
 let assistantProjects = [];
@@ -437,11 +474,26 @@ function renderMessages(messages) {
 }
 
 function persistAssistantState() {
+  for (const chat of assistantState.chats) {
+    const state = assistantRequestStates.get(chat.id);
+    if (state && !state.completed) chat.pendingResponse = { text: state.streamedText || '', projectId: state.projectId ?? chat.projectId,
+      requestId: state.requestId || '', taskId: state.taskId || '', background: state.background === true, startedAt: state.startedAt,
+      executionTrace: assistantTraceSnapshot(state, 'stopped'), createdAt: new Date(state.startedAt).toISOString() };
+    else delete chat.pendingResponse;
+  }
   try {
     localStorage.setItem(ASSISTANT_STORAGE_KEY, JSON.stringify(assistantState));
     localStorage.removeItem(ASSISTANT_LEGACY_STORAGE_KEY);
-  } catch {}
+  } catch {
+    byId('assistant-status').textContent = '会话保存失败：浏览器存储空间不足，请导出备份后清理空间。';
+  }
 }
+
+function scheduleAssistantProgressSave() {
+  if (assistantProgressSaveTimer) return;
+  assistantProgressSaveTimer = setTimeout(() => { assistantProgressSaveTimer = 0; persistAssistantState(); }, 300);
+}
+window.addEventListener('pagehide', () => { assistantPageLeaving = true; persistAssistantState(); });
 
 function formatAssistantConversationTime(value) {
   const date = new Date(value);
@@ -478,10 +530,6 @@ function assistantProjectById(id) {
   return assistantProjects.find((project) => project.id === id) || null;
 }
 
-function recentAssistantProjectId() {
-  return assistantProjects[0]?.id || '';
-}
-
 function persistAssistantCollapsedProjects() {
   try { localStorage.setItem(ASSISTANT_PROJECTS_COLLAPSED_KEY, JSON.stringify([...assistantCollapsedProjectIds])); } catch {}
 }
@@ -494,11 +542,12 @@ function renderAssistantProjectContext() {
     chat.projectId = '';
     persistAssistantState();
   }
-  select.replaceChildren(new Option('不在项目中工作', ''));
+  select.replaceChildren();
   for (const project of assistantProjects) select.append(new Option(project.name, project.id));
+  select.append(new Option('未归属', ''));
   select.value = chat.projectId || '';
-  select.disabled = chat.messages.length > 0 || assistantRequestStates.has(chat.id);
-  select.title = select.disabled ? '发送第一条消息后，当前会话的项目不可更改' : '选择当前会话所属项目';
+  select.disabled = assistantRequestStates.has(chat.id) || assistantUploadsInFlight > 0;
+  select.title = select.disabled ? '任务执行或附件上传期间暂不可更改归属' : '选择当前会话所属项目或未归属';
   const project = assistantProjectById(chat.projectId);
   const targetSelect = byId('assistant-target-select');
   if (targetSelect) {
@@ -532,16 +581,11 @@ async function refreshAssistantProjectStatus(projectId) {
   finally { assistantProjectStatusRequests.delete(projectId); }
 }
 
-async function refreshAssistantProjects({ assignRecentToEmptyChat = true } = {}) {
+async function refreshAssistantProjects() {
   try {
     const data = await request('/api/assistant/projects');
     assistantProjects = Array.isArray(data.projects) ? data.projects : [];
     assistantProjectsLoaded = true;
-    const chat = activeAssistantChat();
-    if (assignRecentToEmptyChat && !chat.projectId && !chat.messages.length && !chat.draft && assistantProjects.length) {
-      chat.projectId = recentAssistantProjectId();
-      persistAssistantState();
-    }
   } catch (error) {
     byId('assistant-status').textContent = `项目读取失败：${error.message}`;
   }
@@ -695,7 +739,7 @@ async function deleteAssistantProject(project) {
     assistantProjectMenuId = '';
     persistAssistantCollapsedProjects();
     persistAssistantState();
-    await refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    await refreshAssistantProjects();
   } catch (error) {
     byId('assistant-status').textContent = `项目删除失败：${error.message}`;
   }
@@ -793,7 +837,7 @@ async function deleteAssistantConversation(chat, trigger) {
       body: JSON.stringify({ chatId: chat.id }),
     });
     assistantState.chats = assistantState.chats.filter((item) => item.id !== chat.id);
-    if (!assistantState.chats.length) assistantState.chats.push(newAssistantChat(recentAssistantProjectId()));
+    if (!assistantState.chats.length) assistantState.chats.push(newAssistantChat(assistantProjectById(chat.projectId)?.id || ''));
     if (assistantState.activeChatId === chat.id) assistantState.activeChatId = assistantState.chats[0].id;
     assistantConversationMenuChatId = '';
     assistantRenamingChatId = '';
@@ -852,6 +896,16 @@ function createAssistantConversationRow(chat) {
   const row = document.createElement('div');
   row.className = `assistant-conversation-row${chat.id === assistantState.activeChatId ? ' active' : ''}`;
   row.setAttribute('role', 'listitem');
+  row.dataset.chatId = chat.id;
+  row.draggable = chat.id !== assistantRenamingChatId && !assistantRequestStates.has(chat.id);
+  row.addEventListener('dragstart', event => {
+    if (!row.draggable || event.target.closest('.assistant-conversation-actions') || !event.dataTransfer) { event.preventDefault(); return; }
+    assistantDraggedChatId = chat.id;
+    event.dataTransfer.setData(ASSISTANT_CHAT_DRAG_TYPE, chat.id);
+    event.dataTransfer.effectAllowed = 'move';
+    row.classList.add('dragging');
+  });
+  row.addEventListener('dragend', clearAssistantChatDrag);
   if (chat.id === assistantRenamingChatId) {
     row.classList.add('renaming');
     const form = document.createElement('form');
@@ -956,28 +1010,50 @@ function createAssistantConversationRow(chat) {
   return row;
 }
 
+function clearAssistantChatDrag() {
+  assistantDraggedChatId = '';
+  document.querySelectorAll('.assistant-project-group.drop-target, .assistant-conversation-row.dragging').forEach(node => node.classList.remove('drop-target', 'dragging'));
+}
+
+function moveAssistantChat(chat, projectId) {
+  if (assistantRequestStates.has(chat.id) || (chat.id === assistantState.activeChatId && assistantUploadsInFlight)) {
+    byId('assistant-status').textContent = '任务执行或附件上传期间暂不可更改会话归属。';
+    renderAssistantProjectContext(); return;
+  }
+  if (projectId && !assistantProjectById(projectId)) return;
+  if (chat.projectId === projectId) return;
+  chat.projectId = projectId;
+  chat.updatedAt = new Date().toISOString();
+  assistantCollapsedProjectIds.delete(projectId || UNASSIGNED_ASSISTANT_PROJECT_ID);
+  persistAssistantCollapsedProjects(); persistAssistantState();
+  renderAssistantConversations(); renderAssistantProjectContext();
+  if (projectId) void refreshAssistantProjectStatus(projectId);
+}
+
 function renderAssistantConversations() {
   const list = byId('assistant-conversation-list');
   list.replaceChildren();
   const chats = [...assistantState.chats].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const knownIds = new Set(assistantProjects.map((project) => project.id));
-  const groups = assistantProjects.map((project) => ({ id: project.id, name: project.name, project }));
-  if (chats.some((chat) => !chat.projectId || !knownIds.has(chat.projectId))) {
-    groups.push({ id: '', name: '未归属', project: null });
-  }
-  if (!groups.length) {
-    const empty = document.createElement('div');
-    empty.className = 'assistant-project-list-empty';
-    empty.textContent = '新建项目并指定代码目录，会话将按项目归档。';
-    list.append(empty);
-    return;
-  }
+  const groups = [...assistantProjects.map((project) => ({ id: project.id, name: project.name, project })), { id: '', name: '未归属', project: null }];
   for (const groupData of groups) {
     const projectChats = chats.filter((chat) => groupData.id
       ? chat.projectId === groupData.id
       : !chat.projectId || !knownIds.has(chat.projectId));
     const group = document.createElement('section');
     group.className = 'assistant-project-group';
+    group.dataset.projectId = groupData.id;
+    group.addEventListener('dragover', event => {
+      const chat = assistantState.chats.find(item => item.id === assistantDraggedChatId);
+      if (!chat || chat.projectId === groupData.id || ![...(event.dataTransfer?.types || [])].includes(ASSISTANT_CHAT_DRAG_TYPE)) return;
+      event.preventDefault(); event.dataTransfer.dropEffect = 'move'; group.classList.add('drop-target');
+    });
+    group.addEventListener('dragleave', event => { if (!group.contains(event.relatedTarget)) group.classList.remove('drop-target'); });
+    group.addEventListener('drop', event => {
+      const chat = assistantState.chats.find(item => item.id === assistantDraggedChatId);
+      if (!chat || event.dataTransfer?.getData(ASSISTANT_CHAT_DRAG_TYPE) !== chat.id) return;
+      event.preventDefault(); event.stopPropagation(); clearAssistantChatDrag(); moveAssistantChat(chat, groupData.id);
+    });
     const header = document.createElement('div');
     header.className = 'assistant-project-group-header';
     const activeChat = assistantState.chats.find(chat => chat.id === assistantState.activeChatId);
@@ -1098,6 +1174,33 @@ function formatAssistantMessageTime(value) {
 
 function assistantAttachmentUrl(id) {
   return `/api/assistant/attachments/${encodeURIComponent(id)}`;
+}
+
+function assistantAttachmentPreviewUrl(id, chatId) {
+  return `${assistantAttachmentUrl(id)}?preview=1&chatId=${encodeURIComponent(chatId)}`;
+}
+
+function assistantAttachmentKind(file) {
+  if (/\.(?:zip|rar|7z|gz|tar|bz2|xz|docx?|xlsx?|pptx?|bin|dat|db|sqlite)$/i.test(file.filename)) return 'unsupported';
+  if (file.mimeType === 'text/markdown' || /\.(?:md|markdown)$/i.test(file.filename)) return 'markdown';
+  if (file.mimeType?.startsWith('image/') || /\.(?:png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(file.filename)) return 'image';
+  if (file.mimeType?.startsWith('video/') || /\.(?:mp4|webm|mov|m4v|ogv|avi)$/i.test(file.filename)) return 'video';
+  if (file.mimeType === 'application/pdf' || /\.pdf$/i.test(file.filename)) return 'pdf';
+  return file.mimeType?.startsWith('text/') || ['application/json', 'application/xml'].includes(file.mimeType)
+    || /\.(?:txt|log|csv|tsv|jsonl?|xml|ya?ml|toml|ini|conf|cfg|properties|html?|css|scss|[cm]?js|jsx|tsx?|py|java|kt|swift|go|rs|c|cpp|h|cs|sh|sql|vue|svelte)$/i.test(file.filename) ? 'text' : 'unsupported';
+}
+
+function bindAssistantAttachmentPreview(link, file, chatId) {
+  if (assistantAttachmentKind(file) === 'unsupported') {
+    link.href = assistantAttachmentUrl(file.id); link.download = file.filename;
+    link.title = `${file.filename} · 仅支持下载`; return;
+  }
+  link.href = assistantAttachmentPreviewUrl(file.id, chatId);
+  link.target = '_blank'; link.rel = 'noopener'; link.title = `预览 ${file.filename}`;
+  link.addEventListener('click', event => {
+    if (assistantAttachmentKind(file) === 'video') return;
+    event.preventDefault(); void openAssistantAttachmentPreview(file, chatId);
+  });
 }
 
 function assistantGeneratedFileUrl(file, chatId, { download = false } = {}) {
@@ -1632,7 +1735,7 @@ function enhanceAssistantMarkdownPreview(preview) {
   }
 }
 
-async function renderAssistantMarkdownPreview(body, url) {
+async function renderAssistantMarkdownPreview(body, url, sequence = assistantFilePreviewSequence) {
   const loading = document.createElement('div');
   loading.className = 'assistant-file-preview-loading';
   loading.textContent = '正在加载文档…';
@@ -1640,7 +1743,9 @@ async function renderAssistantMarkdownPreview(body, url) {
   try {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`文档读取失败 (${response.status})`);
-    const markdown = await response.text();
+    const loaded = await readAssistantPreviewText(response);
+    const markdown = loaded.text.slice(0, 100_000);
+    if (sequence !== assistantFilePreviewSequence || !byId('assistant-file-preview-dialog').open) return;
     const preview = document.createElement('article');
     preview.className = 'assistant-markdown-preview';
     preview.innerHTML = window.DOMPurify.sanitize(window.marked.parse(markdown, { gfm: true, breaks: false }), {
@@ -1648,12 +1753,69 @@ async function renderAssistantMarkdownPreview(body, url) {
     });
     enhanceAssistantMarkdownPreview(preview);
     body.replaceChildren(preview);
+    if (loaded.truncated || loaded.text.length > markdown.length) prependAssistantPreviewLimit(body);
     const diagrams = extractAssistantMermaidBlocks(preview);
     await renderAssistantMermaidNodes(diagrams);
   } catch (error) {
+    if (sequence !== assistantFilePreviewSequence) return;
     loading.className = 'assistant-file-preview-error';
     loading.textContent = error.message;
   }
+}
+
+async function openAssistantAttachmentPreview(file, chatId) {
+  const sequence = ++assistantFilePreviewSequence;
+  const kind = assistantAttachmentKind(file);
+  if (kind === 'unsupported') return;
+  const url = assistantAttachmentPreviewUrl(file.id, chatId);
+  const dialog = byId('assistant-file-preview-dialog');
+  dialog.dataset.previewType = kind === 'markdown' ? 'text/markdown' : kind;
+  byId('assistant-file-preview-title').textContent = file.filename;
+  byId('assistant-file-preview-path').textContent = `附件 · ${formatAssistantFileSize(file.size)}`;
+  const download = byId('assistant-file-preview-download'); download.hidden = false;
+  download.href = assistantAttachmentUrl(file.id); download.download = file.filename;
+  const newWindow = byId('assistant-file-preview-new-window'); newWindow.hidden = false; newWindow.href = url;
+  const body = byId('assistant-file-preview-body'); body.replaceChildren();
+  if (!dialog.open) dialog.showModal();
+  if (kind === 'markdown') { void renderAssistantMarkdownPreview(body, url, sequence); return; }
+  if (kind === 'image') {
+    const image = document.createElement('img'); image.src = url; image.alt = file.filename; body.append(image); return;
+  }
+  if (kind === 'pdf') { const frame = document.createElement('iframe'); frame.src = url; frame.title = file.filename; body.append(frame); return; }
+  const loading = document.createElement('p'); loading.className = 'assistant-file-preview-loading'; loading.textContent = '正在读取附件…'; body.append(loading);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`附件读取失败 (${response.status})`);
+    const loaded = await readAssistantPreviewText(response);
+    if (sequence !== assistantFilePreviewSequence || !dialog.open) return;
+    const preview = document.createElement('pre'); preview.className = 'assistant-attachment-text'; preview.textContent = loaded.text.slice(0, 200_000);
+    body.replaceChildren(preview);
+    if (loaded.truncated || loaded.text.length > 200_000) prependAssistantPreviewLimit(body);
+  } catch (error) {
+    if (sequence !== assistantFilePreviewSequence || !dialog.open) return;
+    loading.className = 'assistant-file-preview-error'; loading.textContent = error.message;
+  }
+}
+
+async function readAssistantPreviewText(response) {
+  const reader = response.body.getReader(); const decoder = new TextDecoder();
+  let bytes = 0; let text = ''; let truncated = false;
+  const limit = 512 * 1024;
+  try {
+    while (true) {
+      const { value, done } = await reader.read(); if (done) break;
+      if (value.subarray(0, Math.min(value.length, 4096)).includes(0)) throw new Error('二进制文件不支持文本预览，请下载查看');
+      const available = Math.max(0, limit - bytes);
+      text += decoder.decode(value.subarray(0, available), { stream: true }); bytes += value.length;
+      if (bytes >= limit) { truncated = true; await reader.cancel(); break; }
+    }
+    text += decoder.decode();
+    return { text, truncated };
+  } finally { reader.releaseLock(); }
+}
+
+function prependAssistantPreviewLimit(body) {
+  const note = document.createElement('p'); note.className = 'assistant-preview-limit'; note.textContent = '内容较长，当前仅预览部分内容，可下载完整文件。'; body.prepend(note);
 }
 
 async function renderAssistantMermaidPreview(body, url) {
@@ -1679,7 +1841,10 @@ async function renderAssistantMermaidPreview(body, url) {
 }
 
 function openAssistantGeneratedPreview(file, chatId) {
+  assistantFilePreviewSequence += 1;
   const dialog = byId('assistant-file-preview-dialog');
+  byId('assistant-file-preview-download').hidden = false;
+  byId('assistant-file-preview-new-window').hidden = false;
   dialog.dataset.previewType = file.mimeType;
   const url = assistantGeneratedFileUrl(file, chatId);
   byId('assistant-file-preview-title').textContent = file.filename;
@@ -1694,6 +1859,8 @@ function openAssistantGeneratedPreview(file, chatId) {
     void renderAssistantMarkdownPreview(body, url);
   } else if (file.mimeType === 'text/mermaid') {
     void renderAssistantMermaidPreview(body, url);
+  } else if (file.mimeType === 'text/html' || /\.html?$/i.test(file.filename)) {
+    void renderAssistantHtmlPreview(body, url, file.filename, assistantFilePreviewSequence);
   } else if (file.mimeType.startsWith('image/')) {
     const image = document.createElement('img');
     image.src = url;
@@ -1708,17 +1875,164 @@ function openAssistantGeneratedPreview(file, chatId) {
   dialog.showModal();
 }
 
-function createAssistantMessageAttachments(attachments) {
+async function renderAssistantHtmlPreview(body, url, filename, sequence) {
+  const loading = document.createElement('p'); loading.className = 'assistant-file-preview-loading'; loading.textContent = '正在加载网页预览…'; body.append(loading);
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`网页读取失败 (${response.status})`);
+    const loaded = await readAssistantPreviewText(response);
+    if (sequence !== assistantFilePreviewSequence || !byId('assistant-file-preview-dialog').open) return;
+    const document = new DOMParser().parseFromString(loaded.text, 'text/html');
+    document.querySelectorAll('script, iframe, object, embed, base, meta[http-equiv]').forEach(node => node.remove());
+    const policy = document.createElement('meta'); policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';";
+    document.head.prepend(policy);
+    const frame = window.document.createElement('iframe'); frame.title = filename;
+    frame.setAttribute('sandbox', '');
+    frame.srcdoc = '<!doctype html>\n' + document.documentElement.outerHTML;
+    body.replaceChildren(frame);
+    if (loaded.truncated) prependAssistantPreviewLimit(body);
+  } catch (error) {
+    if (sequence !== assistantFilePreviewSequence || !byId('assistant-file-preview-dialog').open) return;
+    loading.className = 'assistant-file-preview-error'; loading.textContent = error.message;
+  }
+}
+
+async function openAssistantFileReference(reference, chat = activeAssistantChat()) {
+  const sequence = ++assistantFilePreviewSequence;
+  const dialog = byId('assistant-file-preview-dialog');
+  const body = byId('assistant-file-preview-body');
+  dialog.dataset.previewType = 'source';
+  byId('assistant-file-preview-title').textContent = reference.path.replace(/\\/g, '/').split('/').at(-1);
+  byId('assistant-file-preview-path').textContent = reference.path;
+  byId('assistant-file-preview-download').hidden = true;
+  byId('assistant-file-preview-new-window').hidden = true;
+  const loading = document.createElement('p'); loading.className = 'assistant-file-preview-loading'; loading.textContent = '正在读取文件…'; body.replaceChildren(loading);
+  if (!dialog.open) dialog.showModal();
+  try {
+    const normalized = value => value.replace(/\\/g, '/');
+    const known = [...(assistantRequestStates.get(chat.id)?.executionSteps || []), ...chat.messages.flatMap(message => message.executionTrace?.steps || [])]
+      .flatMap(step => step.files || []).map(file => file.path);
+    const matches = [...new Set(known.filter(file => normalized(file) === normalized(reference.path) || normalized(file).endsWith(`/${normalized(reference.path).replace(/^\.\//, '')}`)))];
+    const filePath = matches.length === 1 ? matches[0] : reference.path;
+    const data = await loadAssistantReferencedFile(filePath, reference.line || 1, chat);
+    if (sequence !== assistantFilePreviewSequence || !dialog.open) return;
+    byId('assistant-file-preview-title').textContent = `${data.filename} · 第 ${data.line} 行`;
+    byId('assistant-file-preview-path').textContent = data.path;
+    const lines = data.content.split(/\r\n?|\n/);
+    const pageSize = 500;
+    const render = start => {
+      start = Math.max(0, Math.min(start, Math.max(0, lines.length - pageSize)));
+      const end = Math.min(lines.length, start + pageSize);
+      const layout = document.createElement('section'); layout.className = 'assistant-source-preview';
+      const toolbar = document.createElement('div'); toolbar.className = 'assistant-source-toolbar';
+      const range = document.createElement('span'); range.textContent = `当前文件 · 只读 · 第 ${start + 1}–${end} 行 / 共 ${lines.length} 行`; toolbar.append(range);
+      for (const [title, offset, disabled] of [['上一段', -pageSize, !start], ['下一段', pageSize, end >= lines.length]]) {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'text-button'; button.textContent = title; button.disabled = disabled;
+        button.addEventListener('click', () => render(start + offset)); toolbar.append(button);
+      }
+      const code = document.createElement('pre'); code.className = 'assistant-source-lines';
+      for (let index = start; index < end; index++) {
+        const row = document.createElement('span'); row.className = 'assistant-source-line'; row.classList.toggle('target', index + 1 === data.line);
+        const number = document.createElement('span'); number.className = 'assistant-source-number'; number.textContent = String(index + 1);
+        const text = document.createElement('code'); text.textContent = lines[index] || ' ';
+        row.append(number, text); code.append(row);
+      }
+      layout.append(toolbar, code); body.replaceChildren(layout);
+      if (data.truncated) prependAssistantPreviewLimit(body);
+      requestAnimationFrame(() => { if (body.contains(layout)) code.querySelector('.target')?.scrollIntoView({ block: 'center' }); });
+    };
+    render(data.line - 121);
+  } catch (error) {
+    if (sequence !== assistantFilePreviewSequence || !dialog.open) return;
+    loading.className = 'assistant-file-preview-error'; loading.textContent = /未找到(?:页面|接口)/.test(error.message) ? '文件查看接口尚未加载，请重启本地服务后刷新页面。' : error.message;
+  }
+}
+
+async function loadAssistantReferencedFile(filePath, line, chat) {
+  const normalized = value => {
+    const path = String(value || '').replace(/\\/g, '/');
+    return /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
+  };
+  const target = normalized(filePath).replace(/^\.\//, '');
+  const matches = new Map();
+  for (const file of chat.messages.flatMap(message => normalizeAssistantGeneratedFiles(message.generatedFiles))) {
+    const path = normalized(file.path);
+    if ((path === target || path.endsWith(`/${target}`)) && ['text', 'markdown'].includes(assistantAttachmentKind(file))) matches.set(path, file);
+  }
+  if (matches.size === 1) {
+    // Existing generated-file URLs work on older services and are already scoped to this chat.
+    const file = [...matches.values()][0];
+    const response = await fetch(assistantGeneratedFileUrl(file, chat.id));
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || `文件读取失败 (${response.status})`);
+    }
+    const loaded = await readAssistantPreviewText(response);
+    const lineCount = loaded.text.split(/\r\n?|\n/).length;
+    return { filename: file.filename, path: file.path, content: loaded.text, line: Math.min(Math.max(1, line), lineCount), lineCount, truncated: loaded.truncated };
+  }
+  return request('/api/assistant/file-preview', { method: 'POST', body: JSON.stringify({ projectId: chat.projectId || '', path: `${filePath}#L${line}` }) });
+}
+
+function assistantFileReferenceButton(reference, chat, text) {
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'assistant-file-reference';
+  button.title = reference.path; button.dataset.filePath = reference.path;
+  const icon = document.createElement('span'); icon.className = 'assistant-code-file-icon'; icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = reference.path.split('.').at(-1).slice(0, 4).toUpperCase();
+  const label = document.createElement('span'); label.textContent = text || `${reference.path.replace(/\\/g, '/').split('/').slice(-2).join('/')}${reference.line > 1 ? `:${reference.line}` : ''}`;
+  button.append(icon, label);
+  button.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); void openAssistantFileReference(reference, chat); });
+  return button;
+}
+
+function renderAssistantReply(content, text, chat) {
+  if (!window.AssistantFileReferences) {
+    content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: false }), { USE_PROFILES: { html: true } });
+    return;
+  }
+  const renderer = new window.marked.Renderer();
+  const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  renderer.link = function(token) {
+    const reference = window.AssistantFileReferences.parse(token.href);
+    if (!reference) return window.marked.Renderer.prototype.link.call(this, token);
+    return `<a href="#" data-assistant-file-path="${escape(reference.path)}" data-assistant-file-line="${reference.line}">${this.parser.parseInline(token.tokens)}</a>`;
+  };
+  content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: false, renderer }), { USE_PROFILES: { html: true } });
+  for (const anchor of content.querySelectorAll('a[data-assistant-file-path]')) {
+    const reference = { path: anchor.dataset.assistantFilePath, line: Number(anchor.dataset.assistantFileLine) || 1 };
+    anchor.replaceWith(assistantFileReferenceButton(reference, chat, anchor.textContent));
+  }
+  for (const code of content.querySelectorAll('code')) {
+    if (code.closest('pre, button, a')) continue;
+    const reference = window.AssistantFileReferences.parse(code.textContent);
+    if (reference) code.replaceWith(assistantFileReferenceButton(reference, chat, code.textContent));
+  }
+  const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('a, button, pre, code, svg, .mermaid')) nodes.push(walker.currentNode);
+  const filePattern = /(?:[A-Za-z]:[\/\\]|\.{1,2}[\/\\]|\/)?(?:[\p{L}\p{N}_.@+-]+[\/\\])*[\p{L}\p{N}_@+-]+\.(?:js|jsx|ts|tsx|py|java|kt|swift|go|rs|c|cpp|h|cs|vue|svelte|css|scss|html|json|xml|yaml|yml|toml|md|txt|log|sql|sh)(?:#L\d+|:\d+(?::\d+)?|\s*\(line\s*:?[ ]*\d+\))?(?![\p{L}\p{N}_])/giu;
+  for (const node of nodes) {
+    let position = 0; const fragment = document.createDocumentFragment();
+    for (const match of node.textContent.matchAll(filePattern)) {
+      const reference = window.AssistantFileReferences.parse(match[0]); if (!reference) continue;
+      fragment.append(document.createTextNode(node.textContent.slice(position, match.index)), assistantFileReferenceButton(reference, chat, match[0]));
+      position = match.index + match[0].length;
+    }
+    if (position) { fragment.append(document.createTextNode(node.textContent.slice(position))); node.replaceWith(fragment); }
+  }
+  void renderAssistantMermaidNodes(extractAssistantMermaidBlocks(content, { copySource: true }));
+}
+
+function createAssistantMessageAttachments(attachments, chatId) {
   const container = document.createElement('div');
   container.className = 'assistant-message-attachments';
   for (const attachment of normalizeAssistantAttachments(attachments)) {
     const link = document.createElement('a');
-    link.className = `assistant-message-attachment${attachment.previewable ? ' image' : ''}`;
-    link.href = assistantAttachmentUrl(attachment.id);
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.title = attachment.filename;
-    if (attachment.previewable) {
+    const kind = assistantAttachmentKind(attachment);
+    link.className = `assistant-message-attachment${kind === 'image' ? ' image' : ''}`;
+    bindAssistantAttachmentPreview(link, attachment, chatId);
+    if (kind === 'image') {
       const image = document.createElement('img');
       image.src = link.href;
       image.alt = attachment.filename;
@@ -1733,7 +2047,7 @@ function createAssistantMessageAttachments(attachments) {
     const name = document.createElement('strong');
     name.textContent = attachment.filename;
     const size = document.createElement('small');
-    size.textContent = formatAssistantFileSize(attachment.size);
+    size.textContent = `${formatAssistantFileSize(attachment.size)}${kind === 'unsupported' ? ' · 仅支持下载' : ''}`;
     detail.append(name, size);
     link.append(detail);
     container.append(link);
@@ -1856,6 +2170,7 @@ function updateAssistantAttachmentControls() {
   stop.disabled = !requestState?.taskId || requestState?.stopping === true;
   stop.querySelector('span:last-child').textContent = requestState?.stopping ? '正在终止' : '终止';
   byId('assistant-skill-toggle').disabled = activeBusy;
+  byId('assistant-project-select').disabled = activeBusy || assistantUploadsInFlight > 0;
   byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy; });
   const unavailable = activeBusy || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
   byId('assistant-attach').disabled = unavailable;
@@ -1869,23 +2184,25 @@ function renderPendingAssistantAttachments() {
   for (const attachment of assistantPendingAttachments) {
     const item = document.createElement('div');
     item.className = 'assistant-pending-attachment';
-    if (attachment.previewable) {
+    const preview = document.createElement('a'); preview.className = 'assistant-pending-preview';
+    bindAssistantAttachmentPreview(preview, attachment, activeAssistantChat().id);
+    if (assistantAttachmentKind(attachment) === 'image') {
       const image = document.createElement('img');
-      image.src = assistantAttachmentUrl(attachment.id);
+      image.src = preview.href;
       image.alt = '';
-      item.append(image);
+      preview.append(image);
     } else {
       const fileMark = document.createElement('span');
       fileMark.className = 'assistant-file-mark';
       fileMark.textContent = 'FILE';
-      item.append(fileMark);
+      preview.append(fileMark);
     }
     const detail = document.createElement('span');
     detail.className = 'assistant-pending-detail';
     const name = document.createElement('strong');
     name.textContent = attachment.filename;
     const size = document.createElement('small');
-    size.textContent = formatAssistantFileSize(attachment.size);
+    size.textContent = `${formatAssistantFileSize(attachment.size)}${assistantAttachmentKind(attachment) === 'unsupported' ? ' · 仅支持下载' : ''}`;
     detail.append(name, size);
     const remove = document.createElement('button');
     remove.type = 'button';
@@ -1906,7 +2223,7 @@ function renderPendingAssistantAttachments() {
         remove.disabled = false;
       }
     });
-    item.append(detail, remove);
+    preview.append(detail); item.append(preview, remove);
     container.append(item);
   }
   updateAssistantAttachmentControls();
@@ -2178,11 +2495,12 @@ function appendStandingMemoryWarning(parent, standing) {
 
 function normalizeAssistantExecutionTrace(value) {
   if (!value || !Array.isArray(value.steps)) return null;
-  return { elapsedMs: Math.max(0, Math.min(Number(value.elapsedMs) || 0, 7 * 86400000)), truncated: Boolean(value.truncated || value.steps.length > 40), outcome: ['completed', 'failed', 'stopped'].includes(value.outcome) ? value.outcome : 'completed',
+  return { elapsedMs: Math.max(0, Math.min(Number(value.elapsedMs) || 0, 7 * 86400000)), truncated: Boolean(value.truncated || value.steps.length > 40), outcome: ['completed', 'failed', 'stopped', 'disconnected'].includes(value.outcome) ? value.outcome : 'completed',
     steps: value.steps.filter(step => step && typeof step.title === 'string').slice(-40).map(step => ({
       id: String(step.id || '').slice(0, 120), title: step.title.slice(0, 240), kind: String(step.kind || '').slice(0, 30),
       status: ['completed', 'failed', 'info', 'waiting', 'ended'].includes(step.status) ? step.status : 'ended',
       startedAt: Number(step.startedAt) || 0, finishedAt: Number(step.finishedAt) || 0,
+      files: assistantExecutionFiles(step),
     })) };
 }
 
@@ -2196,7 +2514,7 @@ function assistantDuration(milliseconds) {
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
-function createAssistantExecutionTrace(trace, requestState) {
+function createAssistantExecutionTrace(trace, requestState, chat = activeAssistantChat()) {
   const steps = requestState?.executionSteps || trace?.steps || [];
   if (!steps.length) return null;
   const details = document.createElement('details'); details.className = 'assistant-execution-trace';
@@ -2210,7 +2528,7 @@ function createAssistantExecutionTrace(trace, requestState) {
   if (requestState) elapsed.dataset.assistantElapsed = activeAssistantChat().id;
   summary.append(title, count, elapsed); details.append(summary);
   const current = document.createElement('span'); current.className = 'assistant-execution-current';
-  current.textContent = requestState?.status || (trace.outcome === 'stopped' ? '任务已终止' : trace.outcome === 'failed' ? '本次执行失败' : '本次执行已结束');
+  current.textContent = requestState?.status || (trace.outcome === 'disconnected' ? '连接已中断，任务状态待核对' : trace.outcome === 'stopped' ? '任务已终止' : trace.outcome === 'failed' ? '本次执行失败' : '本次执行已结束');
   summary.append(current);
   const list = document.createElement('ol'); list.className = 'assistant-execution-steps';
   for (const step of steps) {
@@ -2218,6 +2536,7 @@ function createAssistantExecutionTrace(trace, requestState) {
     const state = document.createElement('span'); state.className = 'assistant-execution-state';
     state.textContent = ({ running: '进行中', completed: '完成', failed: '失败', info: '记录', waiting: '等待', ended: '已结束' })[step.status] || '记录';
     const description = document.createElement('span'); description.textContent = step.title;
+    for (const file of step.files || []) description.append(assistantFileReferenceButton(file, chat));
     row.append(state, description);
     if (step.finishedAt && step.startedAt) { const duration = document.createElement('small'); duration.textContent = assistantDuration(step.finishedAt - step.startedAt); row.append(duration); }
     list.append(row);
@@ -2226,7 +2545,21 @@ function createAssistantExecutionTrace(trace, requestState) {
   if (requestState) {
     const quiet = document.createElement('span'); quiet.className = 'assistant-execution-quiet'; quiet.dataset.assistantQuiet = activeAssistantChat().id; quiet.hidden = true; summary.append(quiet);
   }
-  return details;
+  const changed = new Map();
+  for (const step of steps) if (step.kind === 'file' && step.status !== 'failed') for (const file of step.files || []) {
+    if (file.action !== 'read') changed.set(file.path, { ...file, status: step.status });
+  }
+  if (!changed.size) return details;
+  const wrapper = document.createElement('div'); wrapper.className = 'assistant-execution-with-files'; wrapper.append(details);
+  const files = document.createElement('section'); files.className = 'assistant-changed-files';
+  const heading = document.createElement('strong'); heading.textContent = `文件改动 · ${changed.size}`; files.append(heading);
+  for (const file of changed.values()) {
+    const row = document.createElement('div'); row.className = 'assistant-changed-file';
+    const action = document.createElement('span'); action.textContent = file.status === 'running' ? '进行中' : ({ add: '新增', delete: '删除', rename: '重命名', update: '修改' })[file.action];
+    row.append(action, assistantFileReferenceButton(file, chat)); files.append(row);
+  }
+  wrapper.append(files);
+  return wrapper;
 }
 
 setInterval(() => {
@@ -2290,18 +2623,23 @@ function renderAssistantMessages(pendingText) {
     role.append(speaker, time);
     const content = document.createElement('div');
     content.className = 'assistant-message-content';
+    const messageChat = { ...chat, projectId: message.projectId ?? chat.projectId };
     if (message.role === 'assistant' && window.marked && window.DOMPurify) {
-      content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(message.text, { gfm: true, breaks: false }), { USE_PROFILES: { html: true } });
-      void renderAssistantMermaidNodes(extractAssistantMermaidBlocks(content, { copySource: true }));
+      try { renderAssistantReply(content, message.text, messageChat); }
+      catch { content.textContent = message.text; }
     } else {
       content.textContent = message.text;
     }
     item.append(role);
-    const trace = createAssistantExecutionTrace(message.executionTrace);
+    if (message.interrupted) {
+      const notice = document.createElement('p'); notice.className = 'assistant-execution-recovery-note';
+      notice.textContent = '上次执行连接已中断，已保留收到的回复和执行进度；连接中断不代表任务已终止。'; item.append(notice);
+    }
+    const trace = createAssistantExecutionTrace(message.executionTrace, null, messageChat);
     if (trace) item.append(trace);
     appendStandingMemoryWarning(item, message.standingMemory);
     if (message.text) item.append(content);
-    if (message.attachments?.length) item.append(createAssistantMessageAttachments(message.attachments));
+    if (message.attachments?.length) item.append(createAssistantMessageAttachments(message.attachments, chat.id));
     if (message.generatedFiles?.length) item.append(createAssistantGeneratedFiles(message.generatedFiles, chat.id));
     if (message.role === 'assistant' && message.knowledgeCandidate?.id && window.mountDevelopmentMemoryConfirmation) {
       const memory = document.createElement('div');
@@ -2364,7 +2702,7 @@ function recordAssistantProgress(state, text, step) {
   state.status = normalized;
   state.lastEventAt = Date.now();
   state.executionSteps ||= [];
-  const entry = step && typeof step.title === 'string' ? { ...step, title: step.title.slice(0, 240) }
+  const entry = step && typeof step.title === 'string' ? { ...step, title: step.title.slice(0, 240), files: assistantExecutionFiles(step) }
     : { id: `client-${++state.progressSequence}`, title: normalized.slice(0, 240), kind: 'stage', status: 'info', startedAt: Date.now() };
   const index = state.executionSteps.findIndex(item => item.id === entry.id);
   if (index >= 0) state.executionSteps[index] = entry;
@@ -2382,10 +2720,11 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
   const response = await fetch('/api/assistant/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
+    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, requestId: assistantRequestStates.get(chatId)?.requestId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
   });
   if (!response.ok) {
     const data = await response.json();
+    if (response.status === 409 && assistantRequestStates.get(chatId)?.requestId) return waitForAssistantBackgroundResult(chatId);
     throw new Error(data.error || `请求失败 (${response.status})`);
   }
 
@@ -2393,6 +2732,8 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
   const responseState = assistantRequestStates.get(chatId);
   if (responseState && responseTaskId) {
     responseState.taskId = responseTaskId;
+    responseState.background = response.headers.get('x-assistant-background-task') === 'true';
+    scheduleAssistantProgressSave();
     updateAssistantAttachmentControls();
   }
 
@@ -2455,6 +2796,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
     } else if (eventName === 'error') {
       throw new Error(payload.error || '智能体处理失败');
     }
+    if (['start', 'delta', 'progress'].includes(eventName)) scheduleAssistantProgressSave();
   }
   try {
     while (true) {
@@ -2475,6 +2817,82 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
   }
   if (!result) throw new Error('智能体连接已中断');
   return result;
+}
+
+async function waitForAssistantBackgroundResult(chatId) {
+  const state = assistantRequestStates.get(chatId);
+  if (!state) throw new Error('任务恢复状态不存在');
+  state.recovering = true;
+  const recoveryStartedAt = Date.now();
+  while (assistantRequestStates.get(chatId) === state && !state.completed && !assistantPageLeaving) {
+    const params = new URLSearchParams({ chatId });
+    if (state.requestId) params.set('requestId', state.requestId);
+    else if (state.taskId) params.set('taskId', state.taskId);
+    let response; let payload;
+    const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 10_000);
+    try {
+      response = await fetch(`/api/assistant/tasks?${params}`, { cache: 'no-store', signal: controller.signal });
+      if (response.status >= 500 || [408, 429].includes(response.status)) throw new Error('服务暂时无法连接');
+      // A connection can fail after headers arrive, while the JSON body is being read.
+      if (response.ok) payload = await response.json();
+    } catch {
+      state.status = '连接已断开，正在重新连接后台任务…';
+      persistAssistantState();
+      if (!assistantPageLeaving && assistantState.activeChatId === chatId) { byId('assistant-status').textContent = state.status; renderAssistantMessages(); }
+      await new Promise(resolve => setTimeout(resolve, 1500)); continue;
+    } finally { clearTimeout(timeout); }
+    if (response.status === 404) throw new Error('当前服务尚不支持后台任务恢复，请重启本地服务后重试。');
+    if (!response.ok) throw new Error(`任务恢复失败 (${response.status})`);
+    const { task } = payload;
+    if (!task) {
+      if (Date.now() - recoveryStartedAt > 30_000) throw new Error('未找到后台任务，已保留收到的回复和执行记录。');
+      state.status = '正在等待后台任务登记…';
+    } else {
+      state.taskId = task.id; state.background = true; state.projectId = task.projectId;
+      state.startedAt = task.startedAt; state.lastEventAt = task.lastActivityAt || task.startedAt;
+      state.streamedText = task.text || ''; state.executionSteps = task.steps || [];
+      state.executionTruncated = task.truncated === true; state.standingMemory = task.standingMemory || null;
+      state.status = task.progress || '任务正在后台执行…';
+      if (task.status === 'completed') return { ...task.result, taskId: task.id, executionTrace: task.executionTrace };
+      if (task.status !== 'running') {
+        state.terminalStatus = task.status;
+        if (task.status === 'stopped') state.stopping = true;
+        throw new Error(task.error || '后台任务已结束');
+      }
+      void pollAssistantInteractions(chatId);
+    }
+    persistAssistantState(); updateAssistantAttachmentControls(); renderAssistantConversations(); renderAssistantProjectContext();
+    if (assistantState.activeChatId === chatId) { byId('assistant-status').textContent = state.status; renderAssistantMessages(); }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  throw new Error('任务恢复已结束');
+}
+
+async function recoverAssistantInterruptedMessage(chat) {
+  if (assistantRequestStates.has(chat.id)) return;
+  const message = chat.messages.at(-1);
+  if (!message || message.role === 'user' || (!message.interrupted && !/^(?:Failed to fetch|network error)$/i.test(message.text.trim()))) return;
+  try {
+    const params = new URLSearchParams({ chatId: chat.id });
+    if (message.requestId) params.set('requestId', message.requestId);
+    else if (message.taskId) params.set('taskId', message.taskId);
+    const response = await fetch(`/api/assistant/tasks?${params}`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const { task } = await response.json();
+    if (!task || task.status === 'interrupted' || task.status === 'stopped' || assistantRequestStates.has(chat.id) || chat.messages.at(-1) !== message) return;
+    if (!message.taskId && !message.requestId) {
+      const user = [...chat.messages].reverse().find(item => item.role === 'user');
+      const userTime = Date.parse(user?.createdAt), errorTime = Date.parse(message.createdAt);
+      if (!Number.isFinite(userTime) || !Number.isFinite(errorTime) || task.startedAt < userTime - 2000 || task.startedAt > errorTime + 60_000) return;
+    }
+    chat.messages.pop();
+    assistantRequestStates.set(chat.id, { taskId: task.id, requestId: task.requestId, background: true, recovering: true,
+      projectId: task.projectId, startedAt: task.startedAt, lastEventAt: task.lastActivityAt, streamedText: task.text || '',
+      status: '正在同步后台任务状态…', executionSteps: task.steps || [], interactions: [], progressSteps: [], progressSequence: 0, replacedMessage: message });
+    persistAssistantState(); renderAssistantConversations(); renderAssistantProjectContext(); updateAssistantAttachmentControls();
+    if (assistantState.activeChatId === chat.id) renderAssistantMessages();
+    await executeAssistantRequest(chat, () => waitForAssistantBackgroundResult(chat.id));
+  } catch {}
 }
 
 async function refreshAssistantAgentLabel() {
@@ -2504,13 +2922,14 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   const attachments = assistantPendingAttachments.map((attachment) => ({ ...attachment }));
   const skillIds = [...chat.skillIds];
   chat.assistantTarget = byId('assistant-target-select').value || 'project';
-  chat.messages.push({ role: 'user', text, attachments, createdAt: new Date().toISOString() });
+  chat.messages.push({ role: 'user', text, attachments, projectId: chat.projectId, createdAt: new Date().toISOString() });
   chat.messages = chat.messages.slice(-200);
   if (chat.title === '新对话') chat.title = deriveAssistantChatTitle(text, attachments);
   chat.draft = '';
   chat.updatedAt = new Date().toISOString();
   const initialProgress = '正在处理任务…';
   assistantRequestStates.set(chat.id, {
+    projectId: chat.projectId, requestId: newAssistantChatId(),
     streamedText: '',
     status: initialProgress,
     progressSteps: [initialProgress],
@@ -2529,15 +2948,35 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   updateAssistantAttachmentControls();
   status.textContent = assistantRequestStates.get(chat.id).status;
   renderAssistantMessages();
+  await executeAssistantRequest(chat, () => streamAssistantMessage(chat.id, text, attachments.map(attachment => attachment.id), skillIds, chat.projectId, chat.assistantTarget));
+});
+
+async function executeAssistantRequest(chat, execute) {
+  const input = byId('assistant-input');
+  const status = byId('assistant-status');
   try {
-    const result = await streamAssistantMessage(chat.id, text, attachments.map((attachment) => attachment.id), skillIds, chat.projectId, chat.assistantTarget);
+    let result;
+    try { result = await execute(); }
+    catch (error) {
+      if (assistantPageLeaving) return;
+      const state = assistantRequestStates.get(chat.id);
+      const connectionLost = error.name === 'AbortError' || /network|Failed to fetch|连接.*中断/i.test(error.message);
+      if (!connectionLost || !state?.requestId || state.recovering) throw error;
+      state.status = '连接已断开，正在恢复后台任务…';
+      result = await waitForAssistantBackgroundResult(chat.id);
+    }
+    assistantRequestStates.get(chat.id).completed = true;
+    const replaced = assistantRequestStates.get(chat.id).replacedMessage;
+    if (replaced) chat.messages = chat.messages.filter(message => message !== replaced);
     chat.messages.push({
       role: 'assistant',
-      text: result.text,
+      projectId: assistantRequestStates.get(chat.id)?.projectId ?? chat.projectId,
+      text: typeof result.text === 'string' ? result.text : '',
+      taskId: result.taskId || assistantRequestStates.get(chat.id)?.taskId,
       generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles),
       knowledgeCandidate: result.knowledgeCandidate || null,
       standingMemory: result.standingMemory || null,
-      executionTrace: assistantTraceSnapshot(assistantRequestStates.get(chat.id)),
+      executionTrace: result.executionTrace ? normalizeAssistantExecutionTrace(result.executionTrace) : assistantTraceSnapshot(assistantRequestStates.get(chat.id)),
       createdAt: new Date().toISOString(),
     });
     chat.messages = chat.messages.slice(-200);
@@ -2546,20 +2985,27 @@ byId('assistant-form').addEventListener('submit', async (event) => {
     renderAssistantConversations();
     assistantAgentLabel = `${result.agentLabel || result.agent}${result.model ? ` · ${result.model}` : ' · CLI 默认模型'}`;
     byId('assistant-agent-label').textContent = assistantAgentLabel;
-    void refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    void refreshAssistantProjects();
     if (assistantState.activeChatId === chat.id) {
       status.textContent = result.knowledgeCandidate
         ? result.knowledgeCandidate.status === 'active' ? '此条约定已在本网站知识记忆中生效。' : '已整理一条知识记忆，请在回复下方确认适用范围。'
         : '';
     }
   } catch (error) {
-    chat.messages.push({ role: 'error', text: error.message, executionTrace: assistantTraceSnapshot(assistantRequestStates.get(chat.id), assistantRequestStates.get(chat.id)?.stopping ? 'stopped' : 'failed'), standingMemory: assistantRequestStates.get(chat.id)?.standingMemory || null, createdAt: new Date().toISOString() });
+    if (assistantPageLeaving) return;
+    const state = assistantRequestStates.get(chat.id); if (state) state.completed = true;
+    if (state?.replacedMessage) chat.messages = chat.messages.filter(message => message !== state.replacedMessage);
+    const interrupted = !state?.terminalStatus && !state?.stopping && (error.name === 'AbortError' || /network|Failed to fetch|连接.*中断/i.test(error.message));
+    chat.messages.push({ role: interrupted ? 'assistant' : 'error', projectId: state?.projectId ?? chat.projectId, taskId: state?.taskId, requestId: state?.requestId,
+      text: interrupted && state?.streamedText ? state.streamedText : [state?.streamedText, error.message].filter(Boolean).join('\n\n'),
+      interrupted, executionTrace: assistantTraceSnapshot(state, state?.stopping ? 'stopped' : interrupted ? 'disconnected' : 'failed'), standingMemory: state?.standingMemory || null, createdAt: new Date().toISOString() });
     chat.messages = chat.messages.slice(-200);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
     renderAssistantConversations();
     if (assistantState.activeChatId === chat.id) status.textContent = '请求失败';
   } finally {
+    if (assistantPageLeaving) return;
     assistantRequestStates.delete(chat.id);
     renderAssistantConversations();
     renderAssistantProjectContext();
@@ -2569,7 +3015,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
       input.focus();
     }
   }
-});
+}
 
 byId('assistant-stop').addEventListener('click', async () => {
   const chat = activeAssistantChat();
@@ -2650,7 +3096,7 @@ assistantComposer.addEventListener('drop', (event) => {
   void uploadAssistantFiles(files);
 });
 
-function createNewAssistantChat(projectId = recentAssistantProjectId()) {
+function createNewAssistantChat(projectId = activeAssistantChat().projectId || '') {
   if (assistantInteractionBlocked()) return;
   const current = activeAssistantChat();
   current.draft = byId('assistant-input').value.slice(0, 8000);
@@ -2710,20 +3156,14 @@ byId('assistant-target-select').addEventListener('change', async event => {
 });
 byId('assistant-project-select').addEventListener('change', async (event) => {
   const chat = activeAssistantChat();
-  if (chat.messages.length || assistantRequestStates.has(chat.id)) {
-    renderAssistantProjectContext();
-    return;
-  }
-  chat.projectId = event.currentTarget.value;
-  chat.updatedAt = new Date().toISOString();
-  persistAssistantState();
-  renderAssistantConversations();
-  renderAssistantProjectContext();
+  const projectId = event.currentTarget.value;
+  moveAssistantChat(chat, projectId);
+  if (chat.projectId !== projectId) return;
   if (!chat.projectId) return;
   void refreshAssistantProjectStatus(chat.projectId);
   try {
     await request(`/api/assistant/projects/${encodeURIComponent(chat.projectId)}/use`, { method: 'POST' });
-    await refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    await refreshAssistantProjects();
   } catch (error) {
     byId('assistant-status').textContent = `项目选择失败：${error.message}`;
   }
@@ -2753,7 +3193,7 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
     });
     const isNew = !id;
     closeAssistantProjectDialog();
-    await refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    await refreshAssistantProjects();
     if (window.loadDevelopmentKnowledge) void window.loadDevelopmentKnowledge({ refreshProjects: true });
     const chat = activeAssistantChat();
     if (isNew && !chat.messages.length && !chat.draft) {
@@ -2808,6 +3248,10 @@ renderAssistantProjectContext();
 renderPendingAssistantAttachments();
 renderAssistantSkillOptions();
 renderAssistantMessages();
+for (const chat of assistantState.chats) if (assistantRequestStates.get(chat.id)?.recovering) {
+  void executeAssistantRequest(chat, () => waitForAssistantBackgroundResult(chat.id));
+}
+for (const chat of assistantState.chats) void recoverAssistantInterruptedMessage(chat);
 void refreshAssistantExtensions();
 void refreshAssistantProjects();
 
@@ -3577,7 +4021,7 @@ function updateMainTab() {
     renderAssistantMessages();
     void refreshAssistantAgentLabel();
     void refreshAssistantExtensions();
-    void refreshAssistantProjects({ assignRecentToEmptyChat: false });
+    void refreshAssistantProjects();
   }
 }
 const toolboxGroupIds = ['smart-toolbox-nav-group', 'toolbox-nav-group'];

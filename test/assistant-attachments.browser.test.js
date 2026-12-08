@@ -24,7 +24,7 @@ test('assistant uploads picker, dropped and pasted files with their original byt
   ]);
   for (const [name, bytes] of contents) fs.writeFileSync(path.join(directory, name), bytes);
   const app = createApp({ store: new ConfigStore(path.join(directory, 'state')),
-    listener: { client: null, async start() {}, async stop() {} } });
+    listener: { client: null, async start() {}, async stop() {} }, agentRunner: async () => ({ output: '已收到附件' }) });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true, executablePath: executable });
   t.after(async () => {
@@ -63,6 +63,19 @@ test('assistant uploads picker, dropped and pasted files with their original byt
   assert.equal(attachments.length, 5);
   for (const attachment of attachments) assert.deepEqual(fs.readFileSync(attachment.path), contents.get(attachment.filename));
 
+  const previewDialog = page.locator('#assistant-file-preview-dialog');
+  await page.locator('.assistant-pending-attachment').filter({ hasText: '拖拽文档.md' }).locator('a').click();
+  await page.locator('.assistant-markdown-preview h1').waitFor();
+  assert.equal(await page.locator('.assistant-markdown-preview h1').textContent(), '拖拽文档');
+  await page.locator('#assistant-file-preview-close').click();
+  await page.locator('.assistant-pending-attachment').filter({ hasText: '按钮文件.txt' }).locator('a').click();
+  await page.locator('.assistant-attachment-text').waitFor();
+  assert.equal(await page.locator('.assistant-attachment-text').textContent(), contents.get('按钮文件.txt').toString());
+  await page.locator('#assistant-file-preview-close').click();
+  await page.locator('.assistant-pending-attachment').filter({ hasText: 'clipboard.png' }).locator('a').click();
+  await page.waitForFunction(() => document.querySelector('#assistant-file-preview-body img')?.naturalWidth === 1);
+  await page.locator('#assistant-file-preview-close').click();
+
   // File-only clipboard data is supported even when items is missing.
   await page.locator('.assistant-pending-attachment button').last().click(); await count(4);
   await page.evaluate(() => {
@@ -73,7 +86,38 @@ test('assistant uploads picker, dropped and pasted files with their original byt
   await count(5);
   assert.ok([...app.assistantAttachments.items.values()].some(item => item.filename === 'files-only.txt'));
 
+  await page.locator('.assistant-pending-attachment').filter({ hasText: 'files-only.txt' }).locator('button').click(); await count(4);
+  const videoBytes = Buffer.from('0000ftypmp420000video-data');
+  const videoPath = path.join(directory, 'clip.mp4'); fs.writeFileSync(videoPath, videoBytes);
+  await page.locator('#assistant-file-input').setInputFiles(videoPath); await count(5);
+  const popupPromise = page.waitForEvent('popup');
+  await page.locator('.assistant-pending-attachment').filter({ hasText: 'clip.mp4' }).locator('a').click();
+  const popup = await popupPromise; await popup.waitForURL(/\/api\/assistant\/attachments\/.*preview=1/);
+  assert.equal(await previewDialog.evaluate(dialog => dialog.open), false); await popup.close();
+  const video = [...app.assistantAttachments.items.values()].find(item => item.filename === 'clip.mp4');
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const videoUrl = `${base}/api/assistant/attachments/${video.id}?preview=1&chatId=${video.chatId}`;
+  const range = await fetch(videoUrl, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(range.status, 206); assert.match(range.headers.get('content-type'), /video\/mp4/);
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), videoBytes.subarray(0, 4));
+  assert.equal((await fetch(videoUrl.replace(video.chatId, 'another-chat-123456'))).status, 404);
+  await page.locator('#assistant-send').click();
+  await page.locator('.assistant-message.pending').waitFor({ state: 'hidden' });
+  await page.locator('.assistant-message-attachment').filter({ hasText: '拖拽文档.md' }).click();
+  await page.locator('.assistant-markdown-preview h1').waitFor();
+  await page.locator('#assistant-file-preview-close').click();
+
   const chatId = attachments[0].chatId;
+  const zipPath = path.join(directory, 'archive.zip'); fs.writeFileSync(zipPath, Buffer.alloc(1024 * 1024, 0x80));
+  await page.locator('#assistant-file-input').setInputFiles(zipPath); await count(1);
+  const archive = [...app.assistantAttachments.items.values()].find(item => item.filename === 'archive.zip');
+  const archiveResponse = await fetch(`${base}/api/assistant/attachments/${archive.id}?preview=1&chatId=${chatId}`);
+  assert.equal(archiveResponse.status, 415);
+  assert.match((await archiveResponse.json()).error, /不支持预览/);
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('.assistant-pending-attachment').filter({ hasText: 'archive.zip' }).locator('a').click();
+  const download = await downloadPromise; assert.equal(download.suggestedFilename(), 'archive.zip'); await download.cancel();
+  assert.equal(await previewDialog.evaluate(dialog => dialog.open), false);
   const file = app.assistantGeneratedFiles.register(chatId, { path: path.join(directory, '拖拽文档.md'), mimeType: 'text/markdown' });
   await page.evaluate(({ file, chatId }) => openAssistantGeneratedPreview(file, chatId), { file, chatId });
   await page.locator('.assistant-markdown-preview h1').waitFor();

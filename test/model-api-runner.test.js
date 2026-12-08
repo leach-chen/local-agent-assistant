@@ -174,3 +174,46 @@ test('model API configuration validation rejects missing secrets and unsafe cred
   assert.throws(() => validateModelApiConfig({ protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: '', model: 'm' }), /API Key/);
   assert.throws(() => validateModelApiConfig({ protocol: 'openai', baseUrl: 'https://user:pass@example.com/v1', apiKey: 'k', model: 'm' }), /账号密码/);
 });
+
+for (const protocol of ['openai', 'anthropic']) {
+  test(`${protocol} streaming activity permits a response beyond the idle timeout window`, async (t) => {
+    const { server, baseUrl } = await startServer(async (request, response) => {
+      for await (const _ of request) { /* consume the request body */ }
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      let count = 0;
+      const timer = setInterval(() => {
+        const data = protocol === 'openai'
+          ? { choices: [{ delta: { content: '好' } }] }
+          : { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '好' } };
+        response.write(`data: ${JSON.stringify(data)}\n\n`);
+        if (++count === 12) { clearInterval(timer); response.end(); }
+      }, 80);
+      response.on('close', () => clearInterval(timer));
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    let activity = 0;
+    const result = await runModelApi({
+      protocol, baseUrl, apiKey: 'test', model: 'test', prompt: 'test', timeoutMs: 400,
+      onActivity: () => activity++,
+    });
+    assert.equal(result.output, '好'.repeat(12));
+    assert.ok(activity >= 12);
+  });
+
+  test(`${protocol} silent requests expire and manual cancellation still works`, async (t) => {
+    const { server, baseUrl } = await startServer(async (request, response) => {
+      for await (const _ of request) { /* consume the request body */ }
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.flushHeaders();
+    });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const options = { protocol, baseUrl, apiKey: 'test', model: 'test', prompt: 'test' };
+    await assert.rejects(runModelApi({ ...options, timeoutMs: 150 }), error =>
+      error.code === 'AGENT_TIMEOUT' && /没有活动/.test(error.message));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 80);
+    try {
+      await assert.rejects(runModelApi({ ...options, timeoutMs: 1000, signal: controller.signal }), /任务已取消/);
+    } finally { clearTimeout(timer); }
+  });
+}

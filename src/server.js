@@ -70,13 +70,16 @@ const {
   AssistantAttachmentStore,
   MAX_ATTACHMENT_BYTES,
   PREVIEWABLE_IMAGES,
+  attachmentPreviewType,
 } = require('./assistant-attachments');
 const { AssistantGeneratedFileStore } = require('./assistant-generated-files');
+const { AssistantBackgroundTasks } = require('./assistant-background-tasks');
 const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = require('./output-files');
 const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
 const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown-ai');
 const { knowledgeChoices, selectedKnowledge, createAnalysisTools, experienceRequested, isGreeting } = require('./text-analysis-tools');
 const { publicStep, label: progressLabel } = require('./execution-progress');
+const { readAssistantFilePreview } = require('./assistant-file-preview');
 const { agentResources, resolveAssistantTarget, publicAssistantTarget } = require('./assistant-agents');
 const { ensureAppDirectories } = require('./app-paths');
 const packageInfo = require('../package.json');
@@ -340,6 +343,7 @@ function createApp({
   const aiCardTasks = new AiCardTaskRegistry();
   const executionEngine = new ExecutionEngine({ store: automation, responder, sessionProfile, agentRunner });
   const assistantTasks = new Map();
+  const assistantBackgroundTasks = new AssistantBackgroundTasks(configStore.directory, sessionProfile);
   let workerBroker;
   const processMessage = createMessageProcessor({
     hub: messageHub,
@@ -1650,6 +1654,18 @@ function createApp({
         : sendJson(response, 404, { error: '项目不存在' });
     }
 
+    if (request.method === 'POST' && url.pathname === '/api/assistant/file-preview') {
+      const body = await readJson(request);
+      const project = body.projectId ? automation.getAssistantProject(body.projectId) : null;
+      if (body.projectId && !project) return sendJson(response, 404, { error: '当前项目不存在' });
+      const roots = project ? [project.directory, ...(project.repositories || []).map(repository => repository.path)] : [process.cwd()];
+      roots.push(configStore.paths.tmp);
+      const knowledge = knowledgeChoices(automation.getSettings());
+      roots.push(...knowledge.filter(item => !project || project.knowledgeBaseIds?.includes(item.id)).map(item => item.path));
+      try { return sendJson(response, 200, await readAssistantFilePreview(body.path, roots)); }
+      catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
+
     const assistantAttachment = url.pathname.match(/^\/api\/assistant\/attachments\/([0-9a-f-]{36})$/i);
     const assistantGeneratedFile = url.pathname.match(/^\/api\/assistant\/generated-files\/([0-9a-f-]{36})$/i);
     const assistantGeneratedFileAttach = request.method === 'POST' && url.pathname.match(/^\/api\/assistant\/generated-files\/([0-9a-f-]{36})\/attach$/i);
@@ -1686,7 +1702,9 @@ function createApp({
         'content-length': virtualContent?.length ?? generatedFile.size,
         'content-disposition': `${previewable && !forceDownload ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(generatedFile.filename)}`,
         'cache-control': 'private, max-age=300',
-        'content-security-policy': "default-src 'none'; sandbox",
+        'content-security-policy': generatedFile.mimeType === 'text/html' && !forceDownload
+          ? "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; sandbox"
+          : "default-src 'none'; sandbox",
         'x-content-type-options': 'nosniff',
       });
       if (virtualContent) return response.end(virtualContent);
@@ -1695,17 +1713,40 @@ function createApp({
     if (request.method === 'GET' && assistantAttachment) {
       const attachment = assistantAttachments.read(assistantAttachment[1]);
       if (!attachment) return sendJson(response, 404, { error: '附件不存在或已过期' });
-      const previewable = PREVIEWABLE_IMAGES.has(attachment.mimeType);
+      const preview = url.searchParams.get('preview') === '1';
+      if (preview && attachment.chatId !== url.searchParams.get('chatId')) return sendJson(response, 404, { error: '附件不属于当前对话' });
+      const mimeType = preview ? attachmentPreviewType(attachment) : attachment.mimeType;
+      if (preview && !mimeType) return sendJson(response, 415, { error: '此文件类型仅支持下载，不支持预览' });
+      if (preview && mimeType.startsWith('text/')) {
+        const sampleHandle = await fs.promises.open(attachment.path, 'r');
+        try {
+          const sample = Buffer.alloc(Math.min(4096, attachment.size));
+          const { bytesRead } = await sampleHandle.read(sample, 0, sample.length, 0);
+          if (sample.subarray(0, bytesRead).includes(0)) return sendJson(response, 415, { error: '二进制文件不支持文本预览，请下载查看' });
+        } finally { await sampleHandle.close(); }
+      }
+      const previewable = preview || PREVIEWABLE_IMAGES.has(attachment.mimeType);
       const disposition = previewable ? 'inline' : 'attachment';
-      response.writeHead(200, {
-        'content-type': previewable ? attachment.mimeType : 'application/octet-stream',
-        'content-length': attachment.size,
+      let start = 0; let end = preview && mimeType.startsWith('text/') ? Math.min(attachment.size, 2 * 1024 * 1024) - 1 : attachment.size - 1; let status = 200;
+      if (preview && mimeType.startsWith('video/') && request.headers.range) {
+        const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range);
+        if (!range || (!range[1] && !range[2])) { response.writeHead(416, { 'content-range': `bytes */${attachment.size}` }); return response.end(); }
+        start = range[1] ? Number(range[1]) : Math.max(0, attachment.size - Number(range[2]));
+        end = range[1] && range[2] ? Math.min(attachment.size - 1, Number(range[2])) : attachment.size - 1;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= attachment.size) { response.writeHead(416, { 'content-range': `bytes */${attachment.size}` }); return response.end(); }
+        status = 206;
+      }
+      response.writeHead(status, {
+        'content-type': previewable ? `${mimeType}${mimeType.startsWith('text/') ? '; charset=utf-8' : ''}` : 'application/octet-stream',
+        'content-length': end - start + 1,
+        ...(preview && mimeType.startsWith('video/') ? { 'accept-ranges': 'bytes' } : {}),
+        ...(status === 206 ? { 'content-range': `bytes ${start}-${end}/${attachment.size}` } : {}),
         'content-disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`,
         'cache-control': 'private, max-age=3600',
-        'content-security-policy': "default-src 'none'; sandbox",
+        'content-security-policy': preview && mimeType.startsWith('video/') ? "default-src 'none'; media-src 'self' blob:; sandbox" : "default-src 'none'; sandbox",
         'x-content-type-options': 'nosniff',
       });
-      return fs.createReadStream(attachment.path).pipe(response);
+      return fs.createReadStream(attachment.path, { start, end }).pipe(response);
     }
 
     if (request.method === 'POST' && url.pathname === '/api/assistant/attachments') {
@@ -1754,6 +1795,14 @@ function createApp({
       if (!/^[A-Za-z0-9_-]{16,160}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
       const interactions = automation.listAssistantInteractions({ chatId, taskId, status: 'pending' });
       return sendJson(response, 200, { interactions });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/assistant/tasks') {
+      const chatId = url.searchParams.get('chatId') || '';
+      if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
+      response.setHeader('cache-control', 'no-store');
+      const item = assistantBackgroundTasks.get(chatId, { taskId: url.searchParams.get('taskId'), requestId: url.searchParams.get('requestId') });
+      return sendJson(response, 200, { task: assistantBackgroundTasks.snapshot(item) });
     }
 
     const assistantTaskStop = url.pathname.match(/^\/api\/assistant\/tasks\/([A-Za-z0-9_-]{16,220})\/stop$/);
@@ -1916,6 +1965,9 @@ function createApp({
       const chatId = typeof body.chatId === 'string' ? body.chatId : '';
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效，请新建对话后重试' });
+      const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+      if (requestId && !/^[A-Za-z0-9_-]{16,80}$/.test(requestId)) return sendJson(response, 400, { error: '任务请求标识无效' });
+      if (assistantBackgroundTasks.get(chatId)?.status === 'running' || (requestId && assistantBackgroundTasks.get(chatId, { requestId }))) return sendJson(response, 409, { error: '此会话已有任务，请恢复执行进度后重试' });
       if (text.length > 8000) return sendJson(response, 400, { error: '消息不能超过 8000 个字符' });
       let attachments;
       try {
@@ -1996,16 +2048,14 @@ function createApp({
       const taskId = `assistant-${chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const taskStartedAt = Date.now();
       const taskController = new AbortController();
+      if (assistantBackgroundTasks.get(chatId)?.status === 'running' || (requestId && assistantBackgroundTasks.get(chatId, { requestId }))) return sendJson(response, 409, { error: '此会话已有任务，请恢复执行进度后重试' });
       const activeTask = { chatId, controller: taskController, stopped: false };
       assistantTasks.set(taskId, activeTask);
-      const abortTask = () => {
-        if (!response.writableEnded) taskController.abort();
-      };
-      request.once('aborted', abortTask);
-      response.once('close', abortTask);
+      assistantBackgroundTasks.create({ id: taskId, chatId, requestId, projectId });
       const { agent, agentLabel, model } = targetMetadata;
       const streaming = String(request.headers.accept || '').includes('text/event-stream');
       const sendEvent = (event, data) => {
+        if (event !== 'heartbeat' && event !== 'interaction') assistantBackgroundTasks.event(chatId, event, data);
         if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
@@ -2016,6 +2066,7 @@ function createApp({
           connection: 'keep-alive',
           'x-accel-buffering': 'no',
           'x-assistant-task-id': taskId,
+          'x-assistant-background-task': 'true',
         });
         response.flushHeaders?.();
         messageHub.setExecutionStatus(taskId, 'running');
@@ -2055,6 +2106,7 @@ function createApp({
             taskId,
           });
           outputFilter.end();
+          if (taskController.signal.aborted) throw taskController.signal.reason || new Error('任务已终止');
           const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
           const responseText = proposal.text;
           const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
@@ -2080,7 +2132,7 @@ function createApp({
           });
         } catch (error) {
           outputFilter.end();
-          sendEvent('error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), executionTrace: executionTrace() });
+          sendEvent('error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), stopped: activeTask.stopped, executionTrace: executionTrace() });
         } finally {
           clearInterval(heartbeatTimer);
           clearInterval(interactionTimer);
@@ -2093,11 +2145,15 @@ function createApp({
       }
 
       messageHub.setExecutionStatus(taskId, 'running');
+      assistantBackgroundTasks.event(chatId, 'start', { taskId, ...targetMetadata, standingMemory, startedAt: taskStartedAt });
       try {
         const rawResponseText = await executionEngine.assistantChat(requestText, chatId, runtimeContext, {
           attachments, skillIds, signal: taskController.signal,
+          onOutput: text => assistantBackgroundTasks.event(chatId, 'delta', { text }),
+          onProgress: (text, detail) => assistantBackgroundTasks.event(chatId, 'progress', { step: publicStep(detail?.step) || { id: `stage-${Date.now()}`, kind: 'stage', title: progressLabel(text, 240), status: 'info' } }),
           taskId,
         });
+        if (taskController.signal.aborted) throw taskController.signal.reason || new Error('任务已终止');
         const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
         const responseText = proposal.text;
         const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
@@ -2113,14 +2169,18 @@ function createApp({
           if (generatedFiles.length >= 12) break;
           try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
         }
-        return sendJson(response, 200, {
+        const result = {
           ...targetMetadata,
           text: responseText,
           generatedFiles,
           knowledgeCandidate, standingMemory,
           project: project ? await assistantProjectStatus(project) : null,
-        });
+          executionTrace: assistantBackgroundTasks.snapshot(assistantBackgroundTasks.get(chatId)).executionTrace,
+        };
+        assistantBackgroundTasks.event(chatId, 'done', result);
+        return sendJson(response, 200, result);
       } catch (error) {
+        assistantBackgroundTasks.event(chatId, 'error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), stopped: activeTask.stopped });
         return sendJson(response, activeTask.stopped ? 409 : 502, { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败') });
       } finally {
         automation.cancelAssistantInteractions({ taskId });
@@ -2133,7 +2193,9 @@ function createApp({
       const body = await readJson(request);
       const chatId = typeof body.chatId === 'string' ? body.chatId : '';
       if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
+      if ([...assistantTasks.values()].some(task => task.chatId === chatId)) return sendJson(response, 409, { error: '请先终止正在执行的任务再删除会话' });
       executionEngine.resetAssistantChat(chatId);
+      assistantBackgroundTasks.remove(chatId);
       automation.cancelAssistantInteractions({ chatId });
       assistantAttachments.removeChat(chatId);
       assistantGeneratedFiles.removeChat(chatId);
@@ -2384,7 +2446,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {
@@ -2408,6 +2470,7 @@ function createApp({
     });
   });
   const terminal = attachTerminal(server, { passthroughPaths: mode === 'central' ? ['/worker'] : [] });
+  server.once('close', () => assistantBackgroundTasks.close());
   if (mode === 'central') workerBroker = new WorkerBroker({
     server,
     store: automation,
@@ -2419,7 +2482,7 @@ function createApp({
 
   return {
     server, store: configStore, stream, workerBroker, hub: messageHub, sessions, terminal, automation, mediaStore,
-    assistantAttachments, assistantGeneratedFiles, assistantTasks, mode, handleMessage: processMessage,
+    assistantAttachments, assistantGeneratedFiles, assistantTasks, assistantBackgroundTasks, mode, handleMessage: processMessage,
     get workerClient() { return workerClient; },
     get workerConfig() { return activeWorkerConfig; },
     get connectionMode() { return connectionMode; },

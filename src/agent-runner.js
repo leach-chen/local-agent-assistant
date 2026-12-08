@@ -519,7 +519,7 @@ function runAgent({
   providerMode = 'local', apiProtocol, apiBaseUrl, apiKey, agent, model = '', prompt, systemPrompt = '',
   cwd, sessionId = '', enabledMcps = [], mcpContext = {}, progressContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
   autoApprovePermissions = false, readOnly = false,
-  timeoutMs = 2 * 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
+  timeoutMs = 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
 }) {
   if (providerMode === 'api') {
     emitProgress(onProgress, '正在连接模型 API…');
@@ -536,6 +536,7 @@ function runAgent({
       mcpContext,
       onOutput,
       onProgress,
+      onActivity,
       progressContext,
       signal,
       timeoutMs,
@@ -617,9 +618,14 @@ function runAgent({
       stopFallbackTimer = setTimeout(() => finishError(error), 5_000);
       stopFallbackTimer.unref?.();
     };
-    const collectStdout = (chunk) => {
+    const recordActivity = () => {
+      if (settled || stopError) return;
       lastActivityAt = Date.now();
+      timer?.refresh();
       try { onActivity?.(); } catch {}
+    };
+    const collectStdout = (chunk) => {
+      recordActivity();
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxOutputBytes) {
         requestStop(new Error(`智能体标准输出超过 ${Math.ceil(maxOutputBytes / 1024)} KB，已停止本次执行`));
@@ -629,6 +635,7 @@ function runAgent({
       outputParser.write(chunk);
     };
     const collectStderr = (chunk) => {
+      recordActivity();
       const remaining = maxStderrBytes - Buffer.byteLength(stderr);
       if (remaining > 0) stderr += chunk.subarray(0, remaining).toString('utf8');
     };
@@ -670,7 +677,7 @@ function runAgent({
       });
     });
     timer = setTimeout(() => {
-      requestStop(Object.assign(new Error(`${config.label}执行超时（${Math.round(timeoutMs / 1000)} 秒）`), { code: 'AGENT_TIMEOUT' }));
+      requestStop(Object.assign(new Error(`${config.label}执行超时（连续 ${Math.round(timeoutMs / 1000)} 秒没有活动）`), { code: 'AGENT_TIMEOUT' }));
     }, timeoutMs);
     timer.unref?.();
     if (progressIntervalMs > 0) {

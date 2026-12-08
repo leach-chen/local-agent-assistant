@@ -36,6 +36,7 @@
     <script src="/smart-library.js" defer></script>
     <script src="/development-knowledge.js" defer></script>
     <script src="/assistant-agents-ui.js" defer></script>
+    <script src="/assistant-file-references.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -543,7 +544,7 @@
               <div class="assistant-messages" id="assistant-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
               <form class="assistant-composer" id="assistant-form">
                 <div class="assistant-project-context">
-                  <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">不在项目中工作</option></select></label>
+                  <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">未归属</option></select></label>
                   <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
                   <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
                 </div>
