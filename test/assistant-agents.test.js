@@ -106,7 +106,7 @@ test('assistant roles use selected engines, project resources and enforced read-
   const reviewer = (await created.json()).agent;
   assert.equal(Object.hasOwn(reviewer, 'knowledgeBaseIds'), false);
   const defaultProject = app.automation.saveAssistantProject({ name: '示例项目', directory: projectPath, knowledgeBaseIds: [byName.specifications] });
-  assert.equal(defaultProject.assistantTarget, '');
+  assert.equal(Object.hasOwn(defaultProject, 'assistantTarget'), false);
   const target = resolveAssistantTarget(app.automation, reviewer.id, app.automation.getSettings(), { ...defaultProject, knowledgeBaseIds: [byName.specifications] });
   assert.equal(target.steps[0].settings.assistantReadOnly, true);
   assert.ok(!target.steps[0].settings.assistantAgentInstructions.includes('只读复核代码和测试'));
@@ -122,7 +122,7 @@ test('assistant roles use selected engines, project resources and enforced read-
   assert.deepEqual(runs[0].progressContext.knowledgeBases.map(item => item.path), [firstKnowledge]);
   assert.ok(!runs[0].prompt.includes(secondKnowledge));
   const standaloneProject = app.automation.saveAssistantProject({ name: '独立资料项目', directory: path.join(projectPath, 'nested') });
-  assert.equal(standaloneProject.assistantTarget, '');
+  assert.equal(Object.hasOwn(standaloneProject, 'assistantTarget'), false);
 });
 
 test('assistant orchestrations run selected roles in order and pass completed results forward', async t => {

@@ -116,5 +116,5 @@ test('Markdown preview API creates, lists, updates, opens, and deletes local doc
   assert.equal((await fetch(`${base}/api/markdown-documents/${document.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await fetch(`${base}/api/markdown-documents/${document.id}`)).status, 404);
   assert.deepEqual((await (await fetch(`${base}/api/markdown-documents`)).json()).documents, []);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 28);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 1);
 });

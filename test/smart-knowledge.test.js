@@ -84,5 +84,5 @@ test('smart favorites and experiences API create, search, update, and delete rec
   assert.deepEqual(experienceSearch.experiences.map((item) => item.id), [experience.id]);
   assert.equal((await fetch(`${base}/api/smart-experiences/${experience.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await fetch(`${base}/api/smart-favorites/${favorite.id}`, { method: 'DELETE' })).status, 200);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 28);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 1);
 });

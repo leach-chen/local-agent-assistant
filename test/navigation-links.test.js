@@ -19,34 +19,17 @@ test('navigation links accept only safe HTTP URLs', () => {
   assert.throws(() => normalizeNavigationLink({ name: '带凭证', url: 'https://user:pass@example.test' }), /账号或密码/);
 });
 
-test('navigation category migration converts flat category names into stable category IDs', (t) => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-migration-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const oldStore = new ExecutionStore(directory);
-  const link = oldStore.saveNavigationLink({ name: '旧网址', url: 'https://example.test/old', description: '', category: '旧系统' });
-  const legacyDefault = oldStore.saveNavigationLink({ name: '旧默认网址', url: 'https://example.test/default', description: '', category: '' });
-  oldStore.db.prepare('UPDATE navigation_links SET value = ? WHERE id = ?').run(JSON.stringify({ name: link.name, url: link.url, description: '', category: '旧系统', id: link.id }), link.id);
-  oldStore.db.prepare('UPDATE navigation_links SET value = ? WHERE id = ?').run(JSON.stringify({ name: legacyDefault.name, url: legacyDefault.url, description: '', category: '', id: legacyDefault.id }), legacyDefault.id);
-  oldStore.db.exec(`
-    DROP TABLE navigation_categories;
-    CREATE TABLE navigation_categories (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-    INSERT INTO navigation_categories VALUES ('legacy-system', '旧系统', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
-    PRAGMA user_version = 24;
-  `);
-  oldStore.close();
-
-  const upgraded = new ExecutionStore(directory);
-  assert.deepEqual(upgraded.listNavigationCategories().map((category) => category.name), ['旧系统']);
-  assert.equal(upgraded.getNavigationLink(link.id).category, '旧系统');
-  assert.equal(upgraded.getNavigationLink(link.id).categoryId, 'legacy-system');
-  assert.equal(upgraded.getNavigationLink(legacyDefault.id).category, '');
-  assert.equal(upgraded.db.pragma('user_version', { simple: true }), 28);
-  upgraded.close();
+test('navigation category IDs and nested paths survive reopening', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-store-'));
+  const store = new ExecutionStore(directory);
+  const category = store.saveNavigationCategory({ name: '业务系统', parentId: '' });
+  const child = store.saveNavigationCategory({ name: '订单', parentId: category.id });
+  const link = store.saveNavigationLink({ name: '订单系统', url: 'https://example.test/orders', description: '', categoryId: child.id });
+  store.close();
+  const reopened = new ExecutionStore(directory);
+  t.after(() => { reopened.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  assert.equal(reopened.getNavigationLink(link.id).categoryId, child.id);
+  assert.equal(reopened.getNavigationLink(link.id).categoryPath, '业务系统 / 订单');
 });
 
 test('navigation page and API create, read, update, and delete saved links', async (t) => {
@@ -121,7 +104,7 @@ test('navigation page and API create, read, update, and delete saved links', asy
   assert.equal((await fetch(`${base}/api/navigation-categories/${businessCategory.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await post({ name: '坏分类', url: 'https://example.test', category: 'x'.repeat(81) })).status, 400);
   assert.equal((await (await fetch(`${base}/api/navigation-links`)).json()).links.length, 0);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 28);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 1);
 });
 
 test('navigation categories support exactly two levels and keep links attached by category ID', (t) => {

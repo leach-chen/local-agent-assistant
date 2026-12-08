@@ -32,7 +32,7 @@ test('saved choices survive restarts even if connection settings are incomplete'
   assert.equal(store.read().connectionMode, 'direct');
 });
 
-test('legacy central settings without an explicit mode continue to use central', (t) => {
+test('connection mode is explicit and central staff IDs do not configure direct access', (t) => {
   const store = fixture(t);
   for (const saved of [
     { centralUrl: 'http://127.0.0.1:3218', staffId: 'staff-001' },
@@ -40,7 +40,8 @@ test('legacy central settings without an explicit mode continue to use central',
     { staffId: 'staff-001' },
   ]) {
     fs.writeFileSync(store.file, JSON.stringify(saved));
-    assert.equal(store.read().connectionMode, 'central');
-    assert.equal(store.write(saved).connectionMode, 'central');
+    assert.equal(store.read().connectionMode, 'direct');
+    assert.equal(store.write(saved).connectionMode, 'direct');
+    assert.equal(store.read().directStaffId, '');
   }
 });

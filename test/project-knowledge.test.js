@@ -79,16 +79,15 @@ test('project APIs list configured knowledge and persist selections through crea
   assert.equal(calls.at(-1).progressContext.knowledgeBases.length, 2);
 });
 
-test('knowledge selection migration preserves projects and supports backups from before and after the change', t => {
+test('knowledge selections survive reopening and backup restore', t => {
   const { directory, code, knowledgeBases, cleanups } = fixture(t);
   const before = new ExecutionStore(directory);
   before.saveSettings({ knowledgeBases });
   const project = before.saveAssistantProject({ name: '原项目', directory: code });
-  before.db.exec('ALTER TABLE assistant_projects DROP COLUMN knowledge_base_ids_json; PRAGMA user_version = 30;');
-  const legacyBackup = createDataBackup({ store: before, directory }); before.close();
+  const initialBackup = createDataBackup({ store: before, directory }); before.close();
   const after = new ExecutionStore(directory); cleanups.push(() => after.close());
   assert.equal(after.getAssistantProject(project.id).knowledgeBaseIds, null);
-  const parsed = parseDataBackup(legacyBackup, after);
+  const parsed = parseDataBackup(initialBackup, after);
   restoreDataBackup({ store: after, directory, backup: parsed, safetyBackup: parsed });
   const ids = [knowledgeChoices(after.getSettings())[0].id];
   after.saveAssistantProject({ ...after.getAssistantProject(project.id), knowledgeBaseIds: ids });

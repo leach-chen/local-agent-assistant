@@ -13,13 +13,11 @@ class ConfigStore {
     this.directory = this.paths.root;
     this.profile = profile;
     this.file = path.join(this.paths.config, profile === 'default' ? 'config.json' : `config.${profile}.json`);
-    this.legacyFile = profile === 'default' ? '' : path.join(this.paths.config, 'config.json');
   }
 
   read() {
     try {
-      const source = fs.existsSync(this.file) ? this.file : this.legacyFile || this.file;
-      const parsed = JSON.parse(fs.readFileSync(source, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       return {
         clientId: typeof parsed.clientId === 'string' ? parsed.clientId : '',
         clientSecret: typeof parsed.clientSecret === 'string' ? parsed.clientSecret : '',

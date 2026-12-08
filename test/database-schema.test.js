@@ -1,0 +1,93 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Database = require('better-sqlite3');
+const { createHash } = require('node:crypto');
+const { ExecutionStore } = require('../src/execution-store');
+const { SCHEMA_VERSION, APPLICATION_ID } = require('../src/database-schema');
+const { createDataBackup, parseDataBackup } = require('../src/data-backup');
+
+function directory(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-public-schema-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('a fresh database creates the complete first public schema and reopens without rewriting data', t => {
+  const root = directory(t);
+  const first = new ExecutionStore(root);
+  assert.equal(first.db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
+  assert.equal(first.db.pragma('application_id', { simple: true }), APPLICATION_ID);
+  const tables = first.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
+  assert.equal(tables.length, 22);
+  assert.ok(tables.includes('assistant_agent_groups'));
+  assert.ok(tables.includes('scoped_agent_sessions'));
+  assert.ok(!tables.includes('agent_sessions'));
+  assert.ok(!first.db.pragma('table_info(assistant_projects)').some(column => column.name === 'assistant_target'));
+  first.saveSettings({ ...first.getSettings(), model: 'my-model', enabledMcps: [] });
+  first.close();
+  const reopened = new ExecutionStore(root);
+  try {
+    assert.equal(reopened.getSettings().model, 'my-model');
+    assert.deepEqual(reopened.getSettings().enabledMcps, []);
+    assert.deepEqual(reopened.db.pragma('integrity_check'), [{ integrity_check: 'ok' }]);
+  } finally { reopened.close(); }
+});
+
+for (const version of [0, 1, 30, 33]) {
+  test(`old test database ${version} is rejected without modifying its tables or data`, t => {
+    const root = directory(t);
+    fs.mkdirSync(path.join(root, 'data'));
+    const file = path.join(root, 'data', 'execution.sqlite');
+    const old = new Database(file);
+    old.exec('CREATE TABLE test_records (value TEXT); INSERT INTO test_records VALUES (\'keep-me\');');
+    old.pragma(`user_version = ${version}`);
+    old.close();
+    assert.throws(() => new ExecutionStore(root), error =>
+      error.code === 'DATABASE_SCHEMA_UNSUPPORTED' && /--data-dir/.test(error.message));
+    const unchanged = new Database(file);
+    try {
+      assert.equal(unchanged.pragma('user_version', { simple: true }), version);
+      assert.deepEqual(unchanged.prepare('SELECT * FROM test_records').all(), [{ value: 'keep-me' }]);
+      assert.equal(unchanged.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table'").get().count, 1);
+    } finally { unchanged.close(); }
+  });
+}
+
+test('backup import accepts the public schema and rejects old schema and format versions', t => {
+  const root = directory(t);
+  const store = new ExecutionStore(root);
+  try {
+    const current = JSON.parse(createDataBackup({ store, directory: root }));
+    assert.equal(current.version, 1);
+    assert.equal(current.database.schemaVersion, 1);
+    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 22);
+    for (const schemaVersion of [30, 31, 32, 33]) {
+      const backup = structuredClone(current);
+      backup.database.schemaVersion = schemaVersion;
+      const { checksum, ...payload } = backup;
+      backup.checksum = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+      assert.throws(() => parseDataBackup(Buffer.from(JSON.stringify(backup)), store), /数据库版本不兼容/);
+    }
+    const oldFormat = { ...current, version: 2 };
+    assert.throws(() => parseDataBackup(Buffer.from(JSON.stringify(oldFormat)), store), /格式或版本不受支持/);
+  } finally { store.close(); }
+});
+
+test('settings store accepts current keys without persisting unknown or retired configuration', t => {
+  const store = new ExecutionStore(directory(t));
+  try {
+    store.saveSettings({ model: 'selected-model', unusedTestOption: true, playwrightMcpEnabled: true });
+    const settings = store.getSettings();
+    assert.equal(settings.model, 'selected-model');
+    assert.deepEqual(settings.enabledMcps, ['playwright', 'local-agent']);
+    assert.equal(Object.hasOwn(settings, 'unusedTestOption'), false);
+    assert.equal(Object.hasOwn(settings, 'playwrightMcpEnabled'), false);
+    const saved = JSON.parse(store.db.prepare('SELECT value FROM settings WHERE id = 1').get().value);
+    assert.equal(Object.hasOwn(saved, 'unusedTestOption'), false);
+  } finally { store.close(); }
+});

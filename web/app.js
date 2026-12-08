@@ -12,7 +12,6 @@ let directAccessDirty = false;
 let credentialsDirty = false;
 let assistantFilePreviewSequence = 0;
 const ASSISTANT_STORAGE_KEY = 'local-agent-assistant-chats-v2';
-const ASSISTANT_LEGACY_STORAGE_KEY = 'local-agent-assistant-chat-v1';
 const ASSISTANT_PANEL_COLLAPSED_KEY = 'local-agent-assistant-conversations-collapsed-v1';
 const ASSISTANT_PROJECTS_COLLAPSED_KEY = 'local-agent-assistant-projects-collapsed-v1';
 const UNASSIGNED_ASSISTANT_PROJECT_ID = '__unassigned__';
@@ -125,20 +124,6 @@ function loadAssistantState() {
     if (chats.length) {
       const activeChatId = chats.some((chat) => chat.id === saved.activeChatId) ? saved.activeChatId : chats[0].id;
       return { activeChatId, chats };
-    }
-  } catch {}
-  try {
-    const legacy = JSON.parse(localStorage.getItem(ASSISTANT_LEGACY_STORAGE_KEY) || '{}');
-    if (/^[A-Za-z0-9_-]{16,80}$/.test(legacy.chatId) && Array.isArray(legacy.messages)) {
-      const now = new Date().toISOString();
-      const chat = normalizeAssistantChat({
-        id: legacy.chatId,
-        title: '历史对话',
-        messages: legacy.messages,
-        createdAt: now,
-        updatedAt: now,
-      });
-      if (chat) return { activeChatId: chat.id, chats: [chat] };
     }
   } catch {}
   const chat = newAssistantChat();
@@ -483,7 +468,6 @@ function persistAssistantState() {
   }
   try {
     localStorage.setItem(ASSISTANT_STORAGE_KEY, JSON.stringify(assistantState));
-    localStorage.removeItem(ASSISTANT_LEGACY_STORAGE_KEY);
   } catch {
     byId('assistant-status').textContent = '会话保存失败：浏览器存储空间不足，请导出备份后清理空间。';
   }
@@ -3841,7 +3825,6 @@ function restoreBrowserBackupStorage(storage) {
     if (typeof storage[key] === 'string') localStorage.setItem(key, storage[key]);
     else localStorage.removeItem(key);
   }
-  localStorage.removeItem(ASSISTANT_LEGACY_STORAGE_KEY);
 }
 
 async function checksumBackupPayload(payload) {

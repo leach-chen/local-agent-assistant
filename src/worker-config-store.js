@@ -7,8 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { appPaths } = require('./app-paths');
 
 function connectionModeFor(config) {
-  if (config.connectionMode === 'direct' || config.connectionMode === 'central') return config.connectionMode;
-  return config.centralUrl || config.staffId ? 'central' : 'direct';
+  return config.connectionMode === 'central' ? 'central' : 'direct';
 }
 
 class WorkerConfigStore {
@@ -26,7 +25,7 @@ class WorkerConfigStore {
         deviceId: typeof saved.deviceId === 'string' && saved.deviceId ? saved.deviceId : randomUUID(),
         centralUrl: typeof saved.centralUrl === 'string' ? saved.centralUrl : '',
         staffId: typeof saved.staffId === 'string' ? saved.staffId : '',
-        directStaffId: typeof saved.directStaffId === 'string' ? saved.directStaffId : (typeof saved.staffId === 'string' ? saved.staffId : ''),
+        directStaffId: typeof saved.directStaffId === 'string' ? saved.directStaffId : '',
         directAccessMode: saved.directAccessMode === 'all' ? 'all' : 'staff',
         name: typeof saved.name === 'string' && saved.name ? saved.name : os.hostname(),
         connectionMode: connectionModeFor(saved),
@@ -43,7 +42,7 @@ class WorkerConfigStore {
       deviceId: config.deviceId || randomUUID(),
       centralUrl: config.centralUrl || '',
       staffId: config.staffId || '',
-      directStaffId: Object.hasOwn(config, 'directStaffId') ? (config.directStaffId || '') : (config.staffId || ''),
+      directStaffId: config.directStaffId || '',
       directAccessMode: config.directAccessMode === 'all' ? 'all' : 'staff',
       name: config.name || os.hostname(),
       connectionMode: connectionModeFor(config),

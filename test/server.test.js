@@ -79,7 +79,7 @@ test('received files download safely while audio and video support playback byte
   assert.equal((await fetch(`${base}/api/message-media/${file.id}`)).status, 404);
 });
 
-test('central and client credential profiles read legacy settings once but save independently', (t) => {
+test('central and client credential profiles stay independent of the default profile', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-credential-profiles-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const legacy = new ConfigStore(directory);
@@ -87,11 +87,11 @@ test('central and client credential profiles read legacy settings once but save 
   const central = new ConfigStore(directory, { profile: 'central' });
   const client = new ConfigStore(directory, { profile: 'client' });
 
-  assert.deepEqual(central.read(), { clientId: 'legacy-id', clientSecret: 'legacy-secret' });
-  assert.deepEqual(client.read(), { clientId: 'legacy-id', clientSecret: 'legacy-secret' });
+  assert.deepEqual(central.read(), { clientId: '', clientSecret: '' });
+  assert.deepEqual(client.read(), { clientId: '', clientSecret: '' });
   central.write({ clientId: 'central-id', clientSecret: 'central-secret' });
   assert.deepEqual(central.read(), { clientId: 'central-id', clientSecret: 'central-secret' });
-  assert.deepEqual(client.read(), { clientId: 'legacy-id', clientSecret: 'legacy-secret' });
+  assert.deepEqual(client.read(), { clientId: '', clientSecret: '' });
   client.write({ clientId: 'client-id', clientSecret: 'client-secret' });
   assert.deepEqual(central.read(), { clientId: 'central-id', clientSecret: 'central-secret' });
   assert.deepEqual(client.read(), { clientId: 'client-id', clientSecret: 'client-secret' });

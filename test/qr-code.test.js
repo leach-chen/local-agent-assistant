@@ -73,7 +73,7 @@ test('QR code item API creates, updates, lists, deletes, and persists local data
   app.automation.close();
   appClosed = true;
   reopened = new ExecutionStore(directory);
-  assert.equal(reopened.db.pragma('user_version', { simple: true }), 28);
+  assert.equal(reopened.db.pragma('user_version', { simple: true }), 1);
   assert.equal(reopened.listQrCodes()[0].title, '访客网络');
   assert.equal(reopened.deleteQrCode(created.id), true);
   assert.deepEqual(reopened.listQrCodes(), []);

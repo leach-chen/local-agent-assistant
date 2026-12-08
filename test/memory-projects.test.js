@@ -18,20 +18,19 @@ function directory(t) {
   return { root, cleanups };
 }
 
-test('existing project memories become independent once and survive deletion of their former code project', (t) => {
+test('independent memories survive reopening and deletion of their linked code project', (t) => {
   const { root, cleanups } = directory(t);
   const before = new ExecutionStore(root);
-  const project = before.saveAssistantProject({ name: '原有项目', directory: root });
-  const note = before.saveAssistantDevelopmentKnowledge({ scope: 'project', projectId: project.id, kind: 'convention', title: '原有记忆', content: '保留已积累的项目经验', status: 'active' });
-  before.db.exec('DROP INDEX assistant_projects_memory; ALTER TABLE assistant_projects DROP COLUMN memory_project_id; DROP TABLE assistant_memory_projects; PRAGMA user_version = 28;');
+  const memory = before.saveAssistantMemoryProject({ name: '项目记忆' });
+  const project = before.saveAssistantProject({ name: '代码项目', directory: root, memoryProjectId: memory.id });
+  const note = before.saveAssistantDevelopmentKnowledge({ scope: 'project', projectId: memory.id, kind: 'convention', title: '已有记忆', content: '保留已积累的项目经验', status: 'active' });
   before.close();
   const after = new ExecutionStore(root);
   cleanups.push(() => after.close());
-  assert.equal(after.getAssistantProject(project.id).memoryProjectId, project.id);
-  assert.equal(after.getAssistantMemoryProject(project.id).name, project.name);
+  assert.equal(after.getAssistantProject(project.id).memoryProjectId, memory.id);
   after.deleteAssistantProject(project.id);
   assert.equal(after.getAssistantDevelopmentKnowledge(note.id).content, note.content);
-  assert.equal(after.getAssistantMemoryProject(project.id).linkedProjects.length, 0);
+  assert.equal(after.getAssistantMemoryProject(memory.id).linkedProjects.length, 0);
 });
 
 test('several code projects share independent memory, which survives removal and backup restore', (t) => {

@@ -77,12 +77,11 @@ test('overflow retains whole rules, reports every omission and reserves rules ah
   assert.ok(standingOnly.chars <= standingOnly.budget);
 });
 
-test('usage migration, atomic batch updates, candidate defaults and backup preserve usage', (t) => {
+test('usage preferences survive reopening, atomic batch updates and backup restore', (t) => {
   const root = directory();
   let store = new ExecutionStore(root);
-  const first = store.saveAssistantDevelopmentKnowledge(note('first-note-123'));
+  const first = store.saveAssistantDevelopmentKnowledge(note('first-note-123', { usageMode: 'retrieval' }));
   const pending = store.saveAssistantDevelopmentKnowledge(note('pending-note-123', { status: 'pending' }));
-  store.db.exec('ALTER TABLE assistant_development_knowledge DROP COLUMN usage_mode; PRAGMA user_version = 29;');
   store.close();
   store = new ExecutionStore(root);
   t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });

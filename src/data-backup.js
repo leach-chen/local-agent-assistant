@@ -6,7 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { appPaths, ensureAppDirectories } = require('./app-paths');
 
 const BACKUP_FORMAT = 'local-agent-assistant-data-backup';
-const BACKUP_VERSION = 2;
+const BACKUP_VERSION = 1;
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 const MANAGED_FILES = new Set(['config/config.json', 'config/config.central.json', 'config/config.client.json', 'config/worker.json', 'config/local-directories.json']);
 const MANAGED_DIRECTORIES = new Set(['data/assistant-attachments', 'data/message-media', 'data/assistant-generated-files']);
@@ -149,23 +149,10 @@ function parseDataBackup(buffer, store) {
   if (typeof checksum !== 'string' || checksum !== sha256(JSON.stringify(payload))) throw new Error('备份文件校验失败，文件可能已损坏或被修改');
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
-  const compatibleSchema = backup.database?.schemaVersion === currentSchemaVersion
-    || (currentSchemaVersion === 31 && backup.database?.schemaVersion === 30)
-    || (currentSchemaVersion === 32 && [30, 31].includes(backup.database?.schemaVersion))
-    || (currentSchemaVersion === 33 && [30, 31, 32].includes(backup.database?.schemaVersion));
-  if (!backup.database || !compatibleSchema || !Array.isArray(backup.database.tables)) {
+  if (!backup.database || backup.database.schemaVersion !== currentSchemaVersion || !Array.isArray(backup.database.tables)) {
     throw new Error(`备份数据库版本不兼容，当前需要版本 ${currentSchemaVersion}`);
   }
   const currentTables = new Set(databaseTables(store));
-  if (currentSchemaVersion >= 32 && backup.database.schemaVersion < 32) {
-    if (!backup.database.tables.some(table => table.name === 'assistant_agents')) backup.database.tables.push({ name: 'assistant_agents', rows: [] });
-    const projects = backup.database.tables.find(table => table.name === 'assistant_projects');
-    if (projects) for (const row of projects.rows) if (!Object.hasOwn(row, 'assistant_target')) row.assistant_target = '';
-  }
-  if (currentSchemaVersion >= 33 && backup.database.schemaVersion < 33
-    && !backup.database.tables.some(table => table.name === 'assistant_agent_groups')) {
-    backup.database.tables.push({ name: 'assistant_agent_groups', rows: [] });
-  }
   const currentColumns = new Map([...currentTables].map((table) => [
     table,
     new Set(store.db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all().map((column) => column.name)),
