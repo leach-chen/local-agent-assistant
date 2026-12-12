@@ -106,6 +106,102 @@ function sendJson(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
+/**
+ * 获取指定智能体的使用统计数据
+ * @param {string} agentId - 智能体 ID
+ * @returns {object} 统计信息对象
+ */
+function getAgentUsageStats(agentId) {
+  try {
+    // 获取该智能体相关的所有消息
+    const allMessages = executionStore.listMessages('assistant');
+
+    // 筛选出与该智能体相关的消息
+    const agentMessages = allMessages.filter(msg => {
+      // 检查消息中是否包含该智能体 ID
+      // 消息可能通过 assistantTarget 或 workflow 步骤引用智能体
+      return msg.assistantTarget === agentId ||
+             (msg.workflowSteps && msg.workflowSteps.some(step => step.assistantTarget === agentId));
+    });
+
+    // 计算统计数据
+    const totalExecutions = agentMessages.length;
+
+    // 按会话分组统计
+    const sessionMap = new Map();
+    for (const msg of agentMessages) {
+      const conversationKey = `${msg.conversationType}:${msg.conversation}`;
+      if (!sessionMap.has(conversationKey)) {
+        sessionMap.set(conversationKey, {
+          count: 0,
+          lastActive: msg.receivedAt || msg.createdAt || new Date().toISOString(),
+        });
+      }
+      sessionMap.get(conversationKey).count += 1;
+    }
+
+    const activeConversations = sessionMap.size;
+
+    // 最近活跃时间
+    let lastActiveDate = null;
+    let recentActivityCount = 0;
+    const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+    for (const msg of agentMessages) {
+      const msgDate = new Date(msg.receivedAt || msg.createdAt || 0);
+      if (msgDate > oneWeekAgo) {
+        recentActivityCount += 1;
+      }
+      if (!lastActiveDate || msgDate > new Date(lastActiveDate)) {
+        lastActiveDate = msg.receivedAt || msg.createdAt || new Date().toISOString();
+      }
+    }
+
+    // 成功率估算（基于消息结果字段）
+    let successfulExecutions = 0;
+    let failedExecutions = 0;
+
+    for (const msg of agentMessages) {
+      const result = msg.result || '';
+      if (result && typeof result === 'string') {
+        // 简单判断：如果结果包含"错误"、"失败"、"异常"等关键词，视为失败
+        if (/错误 | 失败 | 异常|error|fail|exception/i.test(result)) {
+          failedExecutions += 1;
+        } else {
+          successfulExecutions += 1;
+        }
+      }
+    }
+
+    const successRate = totalExecutions > 0
+      ? Math.round((successfulExecutions / totalExecutions) * 100)
+      : null;
+
+    return {
+      agentId,
+      totalExecutions,
+      activeConversations,
+      recentActivityCount,
+      lastActiveDate,
+      successfulExecutions,
+      failedExecutions,
+      successRate,
+    };
+  } catch (error) {
+    console.error('获取智能体统计数据失败:', error);
+    return {
+      agentId,
+      totalExecutions: 0,
+      activeConversations: 0,
+      recentActivityCount: 0,
+      lastActiveDate: null,
+      successfulExecutions: 0,
+      failedExecutions: 0,
+      successRate: null,
+    };
+  }
+}
+
 function readJson(request) {
   return new Promise((resolve, reject) => {
     let body = '';
@@ -294,6 +390,24 @@ function publicAutomationSettings(settings) {
   const apiKeyConfigured = Boolean(String(settings.apiKey || '').trim());
   const { apiKey: _apiKey, ...publicSettings } = settings;
   return { ...publicSettings, customMcps: publicCustomMcps(settings.customMcps), apiKeyConfigured };
+}
+
+function panelExecutionProgress(emit) {
+  const startedAt = Date.now(); const steps = []; let sequence = 0;
+  return {
+    startedAt,
+    publish(text, detail) {
+      if (/仍在运行，已等待/.test(String(text || ''))) return;
+      const title = progressLabel(text, 240); if (!title && !detail?.step) return;
+      const step = publicStep(detail?.step) || { id: `panel-stage-${++sequence}`, title, kind: 'stage', status: 'info', startedAt: Date.now() };
+      const index = steps.findIndex(item => item.id === step.id);
+      if (index >= 0) steps[index] = step;
+      else if (steps.at(-1)?.title !== step.title || steps.at(-1)?.status !== step.status) steps.push(step);
+      if (steps.length > 100) steps.shift();
+      emit('progress', { text: step.title, step });
+    },
+    snapshot() { return { steps: [...steps], elapsedMs: Date.now() - startedAt }; },
+  };
 }
 
 function configuredAgentMetadata(settings, target = null) {
@@ -1477,6 +1591,12 @@ function createApp({
       resources.engines = listAgents().filter(agent => agent.available).map(agent => agent.id);
       return sendJson(response, 200, { agents: automation.listAssistantAgents(), groups: automation.listAssistantAgentGroups(), resources });
     }
+    if (request.method === 'GET' && url.pathname === '/api/assistant/agent-stats') {
+      const agentId = url.searchParams.get('agentId');
+      if (!agentId) return sendJson(response, 400, { error: '缺少 agentId 参数' });
+      const stats = getAgentUsageStats(agentId);
+      return sendJson(response, 200, { agentId, stats });
+    }
     if (request.method === 'GET' && url.pathname === '/api/assistant/targets') {
       const targets = automation.listAssistantAgents().filter(agent => agent.enabled)
         .map(({ id, name, kind }) => ({ id, name, kind }));
@@ -1782,6 +1902,11 @@ function createApp({
       }
     }
 
+    if (request.method === 'DELETE' && url.pathname === '/api/assistant/attachments') {
+      try { return sendJson(response, 200, { removed: assistantAttachments.removeChat(url.searchParams.get('chatId') || '') }); }
+      catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/assistant/extensions') {
       const settings = automation.getSettings();
       return sendJson(response, 200, {
@@ -1803,6 +1928,41 @@ function createApp({
       response.setHeader('cache-control', 'no-store');
       const item = assistantBackgroundTasks.get(chatId, { taskId: url.searchParams.get('taskId'), requestId: url.searchParams.get('requestId') });
       return sendJson(response, 200, { task: assistantBackgroundTasks.snapshot(item) });
+    }
+
+    const assistantTaskFollowup = url.pathname.match(/^\/api\/assistant\/tasks\/([A-Za-z0-9_-]{16,220})\/followups$/);
+    if (request.method === 'POST' && assistantTaskFollowup) {
+      const body = await readJson(request);
+      const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+      const taskId = assistantTaskFollowup[1];
+      const task = assistantTasks.get(taskId);
+      const snapshot = assistantBackgroundTasks.get(chatId, { taskId });
+      if (!snapshot) return sendJson(response, 404, { error: '任务不存在或不属于当前对话' });
+      const id = typeof body.requestId === 'string' ? body.requestId : '';
+      if (!/^[A-Za-z0-9_-]{16,80}$/.test(id)) return sendJson(response, 400, { error: '补充消息标识无效' });
+      const existing = snapshot.followups?.find(item => item.id === id);
+      if (existing) return sendJson(response, 200, { followup: existing, task: assistantBackgroundTasks.snapshot(snapshot) });
+      if (!task?.enqueue || task.stopped || snapshot.status !== 'running') return sendJson(response, 409, { error: '当前任务已结束，请重新发送补充内容' });
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (text.length > 8000) return sendJson(response, 400, { error: '消息不能超过 8000 个字符' });
+      let attachments;
+      try { attachments = assistantAttachments.resolveMany(body.attachmentIds || [], chatId); }
+      catch (error) { return sendJson(response, 400, { error: error.message }); }
+      if (!text && !attachments.length) return sendJson(response, 400, { error: '请输入补充内容或添加附件' });
+      if (snapshot.followups.length >= 10) return sendJson(response, 400, { error: '本次任务最多追加 10 条补充，请等待完成后再发送' });
+      const followup = { id, text, attachments: attachments.map(item => assistantAttachments.publicItem(item)), status: 'queued', createdAt: new Date().toISOString() };
+      await task.enqueue({ followup, attachments });
+      return sendJson(response, 202, { followup, task: assistantBackgroundTasks.snapshot(snapshot) });
+    }
+
+    const assistantFollowupCancel = url.pathname.match(/^\/api\/assistant\/tasks\/([A-Za-z0-9_-]{16,220})\/followups\/([A-Za-z0-9_-]{16,80})\/cancel$/);
+    if (request.method === 'POST' && assistantFollowupCancel) {
+      const body = await readJson(request); const [, taskId, followupId] = assistantFollowupCancel;
+      const snapshot = assistantBackgroundTasks.get(body.chatId, { taskId });
+      const followup = snapshot?.followups.find(item => item.id === followupId);
+      if (!followup) return sendJson(response, 404, { error: '补充消息不存在或不属于当前对话' });
+      if (followup.status !== 'cancelled' && !assistantTasks.get(taskId)?.cancelFollowup?.(followupId)) return sendJson(response, 409, { error: '这条补充已开始执行或已交给智能体，无法取消' });
+      return sendJson(response, 200, { task: assistantBackgroundTasks.snapshot(snapshot) });
     }
 
     const assistantTaskStop = url.pathname.match(/^\/api\/assistant\/tasks\/([A-Za-z0-9_-]{16,220})\/stop$/);
@@ -1863,7 +2023,10 @@ function createApp({
     if (request.method === 'POST' && url.pathname === '/api/markdown-ai/chat') {
       const body = await readJson(request);
       const document = typeof body.documentId === 'string' ? automation.getMarkdownDocument(body.documentId) : null;
-      const writing = validateMarkdownChat(body, document);
+      let attachments;
+      try { attachments = assistantAttachments.resolveMany(body.attachmentIds || [], body.chatId); }
+      catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+      const writing = validateMarkdownChat({ ...body, question: body.question || (attachments.length ? '请结合本次附加内容进行创作。' : '') }, document);
       if (process.platform === 'win32' && automation.getSettings().agentMode !== 'api' && JSON.stringify(writing.prompt).length > 24000) return sendJson(response, 400, { error: '本次内容过长，请缩小选中段落或清空对话后重试' });
       if ([...assistantTasks.values()].some(task => task.chatId === writing.chatId || task.writingDocumentId === document.id)) return sendJson(response, 409, { error: '当前文档仍在创作，请先停止或等待完成' });
       const taskId = `writing-${crypto.randomBytes(16).toString('hex')}`; const controller = new AbortController();
@@ -1871,11 +2034,12 @@ function createApp({
       assistantTasks.set(taskId, task); const metadata = configuredAgentMetadata(automation.getSettings());
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', 'x-assistant-task-id': taskId }); response.flushHeaders?.();
       const emit = (event, data) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+      const progress = panelExecutionProgress(emit);
       const abort = () => { if (!response.writableEnded) controller.abort(new Error('文档创作连接已关闭')); };
-      request.once('aborted', abort); response.once('close', abort); messageHub.setExecutionStatus(taskId, 'running'); emit('start', { taskId, ...metadata });
+      request.once('aborted', abort); response.once('close', abort); messageHub.setExecutionStatus(taskId, 'running'); emit('start', { taskId, ...metadata, startedAt: progress.startedAt });
       let tools;
       try {
-        tools = await createMarkdownWritingTools({ store: automation, documentId: document.id, signal: controller.signal, onProgress: text => emit('progress', { text }),
+        tools = await createMarkdownWritingTools({ store: automation, documentId: document.id, attachments, signal: controller.signal, onProgress: progress.publish,
           requestWrite: proposal => new Promise((resolve, reject) => {
             if (controller.signal.aborted) { reject(new Error('文档创作已停止')); return; }
             const requestId = crypto.randomBytes(12).toString('hex');
@@ -1887,11 +2051,11 @@ function createApp({
             emit('write-request', { requestId, documentId: document.id, before: { title: proposal.before.title, content: proposal.before.content }, after: proposal.after });
           }),
         });
-        const text = await executionEngine.markdownWriting(writing.prompt, { markdownWriting: tools.config, signal: controller.signal, onOutput: text => emit('delta', { text }), onProgress: text => emit('progress', { text }) });
+        const text = await executionEngine.markdownWriting(writing.prompt, { markdownWriting: tools.config, assistantInteraction: { taskId, chatId: writing.chatId }, attachments, signal: controller.signal, onOutput: text => emit('delta', { text }), onProgress: progress.publish });
         if (controller.signal.aborted) throw controller.signal.reason;
-        emit('done', { text });
+        emit('done', { text, executionTrace: progress.snapshot(), finishedAt: Date.now() });
       } catch (error) { emit('error', { error: task.stopped ? '创作已停止' : error.message || '文档创作失败' }); }
-      finally { for (const pending of task.writingRequests.values()) pending.reject(new Error('本次创作已结束')); tools?.close(); assistantTasks.delete(taskId); messageHub.setExecutionStatus(taskId, 'completed'); response.end(); }
+      finally { automation.cancelAssistantInteractions({ taskId }); for (const pending of task.writingRequests.values()) pending.reject(new Error('本次创作已结束')); tools?.close(); assistantTasks.delete(taskId); messageHub.setExecutionStatus(taskId, 'completed'); response.end(); }
       return;
     }
 
@@ -1915,6 +2079,10 @@ function createApp({
 
     if (request.method === 'POST' && url.pathname === '/api/text-analysis/chat') {
       const body = await readJson(request);
+      let attachments;
+      try { attachments = assistantAttachments.resolveMany(body.attachmentIds || [], body.chatId); }
+      catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+      if (!body.question && attachments.length) body.question = '请结合本次附加内容分析。';
       const roots = selectedKnowledge(automation.getSettings(), body.knowledgeBases);
       const analysis = validateTextAnalysis(body, roots);
       if (process.platform === 'win32' && automation.getSettings().agentMode !== 'api' && JSON.stringify(`${analysis.prompt}\n${' '.repeat(1000)}`).length > 27000) {
@@ -1929,17 +2097,18 @@ function createApp({
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', 'x-assistant-task-id': taskId });
       response.flushHeaders?.();
       const emit = (event, data) => { if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+      const progress = panelExecutionProgress(emit);
       const abort = () => { if (!response.writableEnded) controller.abort(new Error('分析连接已关闭')); };
       request.once('aborted', abort); response.once('close', abort);
       messageHub.setExecutionStatus(taskId, 'running');
-      emit('start', { taskId, ...metadata });
+      emit('start', { taskId, ...metadata, startedAt: progress.startedAt });
       let tools;
       try {
-        tools = await createAnalysisTools({ roots, document: analysis.document, signal: controller.signal, retrievalAllowed: !isGreeting(body.question),
+        tools = await createAnalysisTools({ roots, document: analysis.document, attachments, signal: controller.signal, retrievalAllowed: !isGreeting(body.question),
           saveExperience: experienceRequested(body.question) ? input => automation.saveSmartExperience(normalizeSmartExperience(input)) : null,
           searchExperiences: query => searchItems(automation.listSmartExperiences(), query, ['title', 'problem', 'cause', 'solution', 'tags'], 5),
           readExperience: id => automation.getSmartExperience(id),
-          onProgress: text => emit('progress', { text }), onEvidence: evidence => emit('evidence', evidence),
+          onProgress: progress.publish, onEvidence: evidence => emit('evidence', evidence),
           requestLog: (name, args) => new Promise((resolve, reject) => {
             if (controller.signal.aborted) { reject(new Error('分析已停止')); return; }
             const requestId = crypto.randomBytes(12).toString('hex');
@@ -1952,11 +2121,11 @@ function createApp({
             emit('tool-request', { requestId, name, arguments: args, document: analysis.document });
           }),
         });
-        const text = await executionEngine.textAnalysis(analysis.prompt, { textAnalysis: tools.config, signal: controller.signal, onOutput: text => emit('delta', { text }), onProgress: text => emit('progress', { text }) });
+        const text = await executionEngine.textAnalysis(analysis.prompt, { textAnalysis: tools.config, assistantInteraction: { taskId, chatId: analysis.chatId }, attachments, signal: controller.signal, onOutput: text => emit('delta', { text }), onProgress: progress.publish });
         if (controller.signal.aborted) throw controller.signal.reason;
-        emit('done', { text, ...metadata });
+        emit('done', { text, ...metadata, executionTrace: progress.snapshot(), finishedAt: Date.now() });
       } catch (error) { emit('error', { error: task.stopped ? '分析已停止' : error.message || '分析失败' }); }
-      finally { for (const pending of task.logRequests.values()) pending.reject(new Error('本次分析已结束')); tools?.close(); assistantTasks.delete(taskId); messageHub.setExecutionStatus(taskId, 'completed'); response.end(); }
+      finally { automation.cancelAssistantInteractions({ taskId }); for (const pending of task.logRequests.values()) pending.reject(new Error('本次分析已结束')); tools?.close(); assistantTasks.delete(taskId); messageHub.setExecutionStatus(taskId, 'completed'); response.end(); }
       return;
     }
 
@@ -2052,13 +2221,44 @@ function createApp({
       const activeTask = { chatId, controller: taskController, stopped: false };
       assistantTasks.set(taskId, activeTask);
       assistantBackgroundTasks.create({ id: taskId, chatId, requestId, projectId });
-      const { agent, agentLabel, model } = targetMetadata;
       const streaming = String(request.headers.accept || '').includes('text/event-stream');
       const sendEvent = (event, data) => {
         if (event !== 'heartbeat' && event !== 'interaction') assistantBackgroundTasks.event(chatId, event, data);
-        if (!response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        if (streaming && !response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
-
+      const followups = [];
+      const steering = new Set();
+      const deliverFollowup = (next, control) => {
+        if (!control || next.cancelled || next.delivering || next.steered || next.deliveryFailed || activeTask.stopped) return Promise.resolve();
+        next.delivering = true;
+        const appliedTurnId = assistantBackgroundTasks.get(chatId).currentTurnId;
+        const delivery = (async () => {
+          try {
+            if (await control.steer({ id: next.id, text: next.text || '请查看并分析补充附件。', attachments: next.attachments })) {
+              next.steered = true;
+              sendEvent('followup-update', { id: next.id, status: 'steered', appliedTurnId });
+            }
+          } catch {
+            // An uncertain RPC outcome must not silently execute the same input twice.
+            next.deliveryFailed = true;
+            sendEvent('followup-update', { id: next.id, status: 'delivery-failed' });
+          }
+        })();
+        steering.add(delivery);
+        return delivery.finally(() => { steering.delete(delivery); next.delivering = false; });
+      };
+      activeTask.enqueue = async ({ followup, attachments }) => {
+        // Persist before acknowledging so refresh/closed pages cannot lose accepted input.
+        sendEvent('followup', followup);
+        const next = { id: followup.id, text: followup.text, attachments };
+        followups.push(next);
+        await deliverFollowup(next, activeTask.control);
+      };
+      activeTask.cancelFollowup = id => {
+        const next = followups.find(item => item.id === id);
+        if (!next || next.delivering || next.steered || next.deliveryFailed || next.cancelled) return false;
+        next.cancelled = true; sendEvent('followup-update', { id, status: 'cancelled' }); return true;
+      };
       if (streaming) {
         response.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -2069,124 +2269,102 @@ function createApp({
           'x-assistant-background-task': 'true',
         });
         response.flushHeaders?.();
-        messageHub.setExecutionStatus(taskId, 'running');
-        sendEvent('start', { taskId, ...targetMetadata, project, standingMemory, startedAt: taskStartedAt });
-        const trace = []; let progressSequence = 0; let lastActivityAt = Date.now();
-        const executionTrace = () => ({ steps: trace, elapsedMs: Date.now() - taskStartedAt });
-        const publishProgress = (text, detail) => {
-          if (/仍在运行，已等待/.test(String(text || ''))) return;
-          lastActivityAt = Date.now();
-          const title = progressLabel(text, 240); if (!title && !detail?.step) return;
-          const step = publicStep(detail?.step) || { id: `stage-${++progressSequence}`, kind: 'stage', title, status: 'info', startedAt: Date.now() };
-          const index = trace.findIndex(item => item.id === step.id);
-          if (index >= 0) trace[index] = step;
-          else if (trace.at(-1)?.title !== step.title || trace.at(-1)?.status !== step.status) { trace.push(step); if (trace.length > 100) trace.shift(); }
-          sendEvent('progress', { text: step.title, step, elapsedMs: Date.now() - taskStartedAt });
-        };
-        const heartbeatTimer = setInterval(() => sendEvent('heartbeat', { elapsedMs: Date.now() - taskStartedAt, quietMs: Date.now() - lastActivityAt }), 10000);
-        heartbeatTimer.unref?.();
-        const sentInteractions = new Set();
-        const outputFilter = createDevelopmentKnowledgeOutputFilter((value) => { lastActivityAt = Date.now(); sendEvent('delta', { text: value }); });
-        const publishInteractions = () => {
-          for (const interaction of automation.listAssistantInteractions({ taskId, status: 'pending' })) {
-            if (sentInteractions.has(interaction.id)) continue;
-            sentInteractions.add(interaction.id);
-            sendEvent('interaction', { interaction });
-          }
-        };
-        const interactionTimer = setInterval(publishInteractions, 250);
-        interactionTimer.unref?.();
-        try {
-          const rawResponseText = await executionEngine.assistantChat(requestText, chatId, runtimeContext, {
-            onOutput: (delta) => outputFilter.write(delta),
-            onProgress: publishProgress,
-            attachments,
-            skillIds,
-            signal: taskController.signal,
-            taskId,
+      }
+      messageHub.setExecutionStatus(taskId, 'running');
+      sendEvent('start', { taskId, turnId: requestId || taskId, ...targetMetadata, project, standingMemory, startedAt: taskStartedAt });
+      let turn = { id: requestId || taskId, text, attachments };
+      let turnStartedAt = taskStartedAt;
+      let trace = []; let progressSequence = 0; let lastActivityAt = Date.now();
+      const executionTrace = () => ({ steps: [...trace], elapsedMs: Date.now() - turnStartedAt });
+      const publishProgress = (text, detail) => {
+        if (/仍在运行，已等待/.test(String(text || ''))) return;
+        lastActivityAt = Date.now();
+        const title = progressLabel(text, 240); if (!title && !detail?.step) return;
+        const step = publicStep(detail?.step) || { id: `stage-${++progressSequence}`, kind: 'stage', title, status: 'info', startedAt: Date.now() };
+        const index = trace.findIndex(item => item.id === step.id);
+        if (index >= 0) trace[index] = step;
+        else if (trace.at(-1)?.title !== step.title || trace.at(-1)?.status !== step.status) { trace.push(step); if (trace.length > 100) trace.shift(); }
+        sendEvent('progress', { text: step.title, step, elapsedMs: Date.now() - turnStartedAt });
+      };
+      const heartbeatTimer = setInterval(() => sendEvent('heartbeat', { elapsedMs: Date.now() - turnStartedAt, quietMs: Date.now() - lastActivityAt }), 10000);
+      heartbeatTimer.unref?.();
+      const sentInteractions = new Set();
+      const interactionTimer = setInterval(() => {
+        for (const interaction of automation.listAssistantInteractions({ taskId, status: 'pending' })) {
+          if (sentInteractions.has(interaction.id)) continue;
+          sentInteractions.add(interaction.id); sendEvent('interaction', { interaction });
+        }
+      }, 250);
+      interactionTimer.unref?.();
+      let outputFilter;
+      let previousOutput = '';
+      try {
+        while (turn) {
+          taskController.signal.throwIfAborted();
+          const turnId = turn.id;
+          const turnText = turn.text || '请查看并分析本次附加的文件。';
+          const prompt = turnId !== (requestId || taskId) && executionTarget?.kind === 'orchestration'
+            ? `原任务：\n${requestText}\n\n前一轮交付（供核对）：\n${previousOutput.slice(-12000)}\n\n用户补充要求：\n${turnText}`
+            : turnText;
+          outputFilter = createDevelopmentKnowledgeOutputFilter(value => { lastActivityAt = Date.now(); sendEvent('delta', { text: value }); });
+          const rawResponseText = await executionEngine.assistantChat(prompt, chatId, runtimeContext, {
+            onOutput: delta => outputFilter.write(delta), onProgress: publishProgress,
+            onControl: control => {
+              activeTask.control = control; sendEvent('control', { mode: control ? 'steer' : 'queue' });
+              if (control) for (const next of followups) void deliverFollowup(next, control);
+            },
+            attachments: turn.attachments, skillIds, signal: taskController.signal, taskId,
           });
           outputFilter.end();
-          if (taskController.signal.aborted) throw taskController.signal.reason || new Error('任务已终止');
+          await Promise.allSettled([...steering]);
+          taskController.signal.throwIfAborted();
           const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
           const responseText = proposal.text;
-          const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
+          previousOutput = responseText;
+          const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, turn.text, project, proposal.candidate, taskId);
           const generatedFiles = collectGeneratedOutputFiles(responseText, {
             directory: configStore.directory,
-            roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
-            sinceMs: taskStartedAt,
-            excludedPaths: attachments.map((attachment) => attachment.path),
-          }).flatMap((file) => {
+            roots: project?.repositories?.map(repository => repository.path) || [project?.directory || process.cwd()],
+            sinceMs: turnStartedAt,
+            excludedPaths: [...turn.attachments, ...followups.filter(next => next.steered).flatMap(next => next.attachments)].map(attachment => attachment.path),
+          }).flatMap(file => {
             try { return [assistantGeneratedFiles.register(chatId, file)]; } catch { return []; }
           });
-          for (const document of collectGeneratedMarkdownDocuments(responseText, (id) => automation.getMarkdownDocument(id))) {
+          for (const document of collectGeneratedMarkdownDocuments(responseText, id => automation.getMarkdownDocument(id))) {
             if (generatedFiles.length >= 12) break;
             try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
           }
-          sendEvent('done', {
-            ...targetMetadata,
-            text: responseText,
-            generatedFiles,
-            knowledgeCandidate, standingMemory,
-            project: project ? await assistantProjectStatus(project) : null,
-            executionTrace: executionTrace(),
-          });
-        } catch (error) {
-          outputFilter.end();
-          sendEvent('error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), stopped: activeTask.stopped, executionTrace: executionTrace() });
-        } finally {
-          clearInterval(heartbeatTimer);
-          clearInterval(interactionTimer);
+          const result = {
+            ...targetMetadata, taskId, turnId, text: responseText, generatedFiles, knowledgeCandidate, standingMemory,
+            project: project ? await assistantProjectStatus(project) : null, executionTrace: executionTrace(),
+          };
+          taskController.signal.throwIfAborted();
           automation.cancelAssistantInteractions({ taskId });
-          messageHub.setExecutionStatus(taskId, 'completed');
-          assistantTasks.delete(taskId);
-          response.end();
+          sendEvent('turn-done', { turnId, result, createdAt: new Date().toISOString() });
+          do { turn = followups.shift(); } while (turn && (turn.cancelled || turn.steered || turn.deliveryFailed));
+          if (!turn) {
+            delete activeTask.enqueue;
+            sendEvent('done', result);
+            if (!streaming) return sendJson(response, 200, result);
+            break;
+          }
+          turnStartedAt = Date.now(); trace = []; progressSequence = 0; lastActivityAt = turnStartedAt;
+          sendEvent('turn-start', { turnId: turn.id, startedAt: turnStartedAt });
         }
-        return;
-      }
-
-      messageHub.setExecutionStatus(taskId, 'running');
-      assistantBackgroundTasks.event(chatId, 'start', { taskId, ...targetMetadata, standingMemory, startedAt: taskStartedAt });
-      try {
-        const rawResponseText = await executionEngine.assistantChat(requestText, chatId, runtimeContext, {
-          attachments, skillIds, signal: taskController.signal,
-          onOutput: text => assistantBackgroundTasks.event(chatId, 'delta', { text }),
-          onProgress: (text, detail) => assistantBackgroundTasks.event(chatId, 'progress', { step: publicStep(detail?.step) || { id: `stage-${Date.now()}`, kind: 'stage', title: progressLabel(text, 240), status: 'info' } }),
-          taskId,
-        });
-        if (taskController.signal.aborted) throw taskController.signal.reason || new Error('任务已终止');
-        const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
-        const responseText = proposal.text;
-        const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, text, project, proposal.candidate, taskId);
-        const generatedFiles = collectGeneratedOutputFiles(responseText, {
-          directory: configStore.directory,
-          roots: project?.repositories?.map((repository) => repository.path) || [project?.directory || process.cwd()],
-          sinceMs: taskStartedAt,
-          excludedPaths: attachments.map((attachment) => attachment.path),
-        }).flatMap((file) => {
-          try { return [assistantGeneratedFiles.register(chatId, file)]; } catch { return []; }
-        });
-        for (const document of collectGeneratedMarkdownDocuments(responseText, (id) => automation.getMarkdownDocument(id))) {
-          if (generatedFiles.length >= 12) break;
-          try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
-        }
-        const result = {
-          ...targetMetadata,
-          text: responseText,
-          generatedFiles,
-          knowledgeCandidate, standingMemory,
-          project: project ? await assistantProjectStatus(project) : null,
-          executionTrace: assistantBackgroundTasks.snapshot(assistantBackgroundTasks.get(chatId)).executionTrace,
-        };
-        assistantBackgroundTasks.event(chatId, 'done', result);
-        return sendJson(response, 200, result);
       } catch (error) {
-        assistantBackgroundTasks.event(chatId, 'error', { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), stopped: activeTask.stopped });
-        return sendJson(response, activeTask.stopped ? 409 : 502, { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败') });
+        delete activeTask.enqueue;
+        outputFilter?.end();
+        const failure = { error: activeTask.stopped ? '任务已终止' : (error.message || '智能体处理失败'), stopped: activeTask.stopped, executionTrace: executionTrace() };
+        sendEvent('error', failure);
+        if (!streaming) return sendJson(response, activeTask.stopped ? 409 : 502, failure);
       } finally {
+        clearInterval(heartbeatTimer); clearInterval(interactionTimer);
         automation.cancelAssistantInteractions({ taskId });
         messageHub.setExecutionStatus(taskId, 'completed');
         assistantTasks.delete(taskId);
+        if (streaming) response.end();
       }
+      return;
     }
 
     if (request.method === 'POST' && url.pathname === '/api/assistant/reset') {
@@ -2446,7 +2624,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'style.css', 'theme.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {
