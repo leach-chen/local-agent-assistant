@@ -57,6 +57,16 @@ test('greetings never retrieve, and experience writes require explicit current-m
   await tools.callTool('save_experience', { title: '重复请求' }); assert.equal(writes, 1);
 });
 
+test('log analysis attachment reader is task-scoped and keeps images as MCP image content', async t => {
+  const { directory } = fixture(t); const imagePath = path.join(directory, 'screen.png'); fs.writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const attachment = { id: 'image-attachment', path: imagePath, filename: 'screen.png', mimeType: 'image/png', size: 4 };
+  const tools = await createAnalysisTools({ attachments: [attachment] }); t.after(() => tools.close());
+  assert.ok(JSON.parse(tools.config.env.TEXT_ANALYSIS_TOOLS).some(tool => tool.name === 'read_attachment'));
+  const result = await tools.callTool('read_attachment', { attachmentId: attachment.id });
+  assert.deepEqual(result.content[0], { type: 'image', mimeType: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64') });
+  await assert.rejects(tools.callTool('read_attachment', { attachmentId: 'outside' }), /不属于本次任务/);
+});
+
 test('CLI MCP and model API share bounded on-demand log and knowledge tools', async t => {
   const { roots } = fixture(t); let logReads = 0;
   const document = { name: 'log.txt', revision: 3, totalLines: 10 };

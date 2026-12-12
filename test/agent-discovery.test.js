@@ -39,6 +39,37 @@ test('macOS GUI services find Homebrew and user-installed tools even when their 
   agents = listAgents(options); assert.equal(agents.find(agent => agent.id === 'codex').available, true, 'a rescan reflects newly installed files');
 });
 
+test('Windows Store Codex is discovered from registered installations when the service PATH is stale', () => {
+  const key = 'HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages';
+  const packages = ['OpenAI.Codex_26.9.1.0_x64__test', 'OpenAI.Codex_26.12.1.0_x64__test', 'OpenAI.CodexPrimaryRuntime.v26_test'];
+  const roots = packages.map(name => `C:\\Program Files\\WindowsApps\\${name}`);
+  const fsImpl = virtualFiles(roots.slice(0, 2).map(root => `${root}\\app\\resources\\codex.exe`), true);
+  const queries = [];
+  const options = { env: { PATH: 'C:\\Windows\\System32', SystemRoot: 'C:\\Windows' }, platform: 'win32', home: 'C:\\Users\\Dev', executable: 'C:\\Node\\node.exe', fsImpl,
+    execFileSyncImpl(command, args, settings) {
+      queries.push(args); assert.equal(command, 'C:\\Windows\\System32\\reg.exe'); assert.equal(settings.windowsHide, true);
+      if (args.includes('/k')) return packages.map(name => `${key}\\${name}`).join('\r\n');
+      const index = packages.findIndex(name => args[1].endsWith(name));
+      return `    PackageRootFolder    REG_SZ    ${roots[index]}\r\n`;
+    } };
+  assert.equal(findAgentCommand('codex', options), `${roots[1]}\\app\\resources\\codex.EXE`);
+  assert.equal(queries.length, 3, 'runtime packages are excluded');
+  const preferred = 'C:\\Windows\\System32\\codex.exe'; fsImpl.files.add(preferred.toLowerCase()); queries.length = 0;
+  assert.equal(findAgentCommand('codex', options), preferred.replace(/\.exe$/, '.EXE'));
+  assert.equal(queries.length, 0, 'a PATH installation takes precedence');
+  fsImpl.files.clear();
+  assert.equal(findAgentCommand('codex', options), '', 'a stale registration is not reported as an executable');
+  assert.equal(findAgentCommand('codex', { ...options, execFileSyncImpl() { throw new Error('registry unavailable'); } }), '');
+});
+
+test('macOS detects the CLI bundled with Codex desktop when no standalone CLI is installed', () => {
+  const fsImpl = virtualFiles(['/Applications/Codex.app/Contents/Resources/codex']);
+  const options = { env: { PATH: '/usr/bin:/bin' }, platform: 'darwin', home: '/Users/dev', executable: '/usr/local/bin/node', fsImpl };
+  assert.equal(findAgentCommand('codex', options), '/Applications/Codex.app/Contents/Resources/codex');
+  fsImpl.files.clear(); fsImpl.files.add('/Users/dev/Applications/Codex.app/Contents/Resources/codex');
+  assert.equal(findAgentCommand('codex', options), '/Users/dev/Applications/Codex.app/Contents/Resources/codex');
+});
+
 const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(file => fs.existsSync(file));
 test('agent picker lists detected tools, preserves draft settings on rescan and retains a missing configured choice', { skip: !executable, timeout: 60000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-detection-ui-'));

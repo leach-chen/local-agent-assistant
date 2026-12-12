@@ -196,30 +196,144 @@
     empty.append(message); root.append(empty);
   }
 
+  async function loadStats(agentId) {
+    try {
+      const data = await request(`/api/assistant/agent-stats?agentId=${encodeURIComponent(agentId)}`);
+      return data.stats || {};
+    } catch {
+      return {};
+    }
+  }
+
   function renderAgentDetail(root, agent) {
-    const effectiveEngine = agent.engine === 'inherit' ? resources.globalEngine || '默认' : agent.engine === 'api' ? '模型 API' : agent.engine;
-    const meta = document.createElement('div'); meta.className = 'assistant-agent-profile-meta';
-    for (const valueText of [effectiveEngine, agent.accessMode === 'read-only' ? '只读审查' : '开发权限']) {
-      const item = document.createElement('span'); item.className = 'assistant-agent-meta-item'; item.textContent = valueText; meta.append(item);
-    }
-    root.append(meta);
-    const profileLayout = document.createElement('div'); profileLayout.className = 'assistant-agent-profile-layout';
-    const instructions = document.createElement('div'); instructions.className = 'assistant-agent-instructions-preview assistant-agent-markdown';
-    renderMarkdown(instructions, agent.instructions || '尚未填写行为要求');
-    appendDetailSection(profileLayout, '职责说明', instructions, 'profile-instructions-section');
-    const resourcesList = document.createElement('div'); resourcesList.className = 'assistant-agent-resource-groups';
-    const toolIds = agent.toolIds === null ? resources.tools?.map(item => item.id) || [] : agent.toolIds;
-    const selectedTools = (resources.tools || []).filter(item => toolIds.includes(item.id)).map(item => item.name);
-    const selectedSkills = (resources.skills || []).filter(item => agent.skillIds?.includes(item.id)).map(item => item.name);
-    for (const [labelText, names] of [['可用工具', selectedTools], ['启用 Skill', selectedSkills]]) {
-      const group = document.createElement('div'); group.className = 'assistant-agent-resource-group';
-      const label = document.createElement('strong'); label.textContent = labelText;
-      const values = document.createElement('div'); values.className = 'assistant-agent-chip-list';
-      for (const name of names.length ? names : ['未配置']) { const chip = document.createElement('span'); chip.className = `assistant-agent-chip${name === '未配置' ? ' muted' : ''}`; chip.textContent = name; values.append(chip); }
-      group.append(label, values); resourcesList.append(group);
-    }
-    appendDetailSection(profileLayout, '执行资源', resourcesList, 'resources-section');
-    root.append(profileLayout);
+    (async () => {
+      const stats = await loadStats(agent.id);
+      const effectiveEngine = agent.engine === 'inherit' ? resources.globalEngine || '默认' : agent.engine === 'api' ? '模型 API' : agent.engine;
+      const meta = document.createElement('div'); meta.className = 'assistant-agent-profile-meta';
+      for (const valueText of [effectiveEngine, agent.accessMode === 'read-only' ? '只读审查' : '开发权限']) {
+        const item = document.createElement('span'); item.className = 'assistant-agent-meta-item'; item.textContent = valueText; meta.append(item);
+      }
+      root.append(meta);
+
+      // 添加统计卡片区域
+      const statsLayout = document.createElement('div');
+      statsLayout.className = 'assistant-agent-stats-layout';
+
+      const statsHeading = document.createElement('h3');
+      statsHeading.textContent = '使用统计';
+      statsLayout.append(statsHeading);
+
+      const statsGrid = document.createElement('div');
+      statsGrid.className = 'assistant-agent-stats-grid';
+
+      // 总执行次数
+      const totalExecutionsCard = createStatCard(
+        'totalExecutions',
+        stats.totalExecutions ?? 0,
+        '总执行次数',
+        '本智能体在所有会话中被调用的总次数'
+      );
+      statsGrid.append(totalExecutionsCard);
+
+      // 活跃会话数
+      const activeConversationsCard = createStatCard(
+        'activeConversations',
+        stats.activeConversations ?? 0,
+        '活跃会话',
+        '有交互的独立会话数量'
+      );
+      statsGrid.append(activeConversationsCard);
+
+      // 最近活跃
+      let lastActiveDisplay = '-';
+      if (stats.lastActiveDate) {
+        const date = new Date(stats.lastActiveDate);
+        lastActiveDisplay = `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+      }
+      const lastActiveCard = createStatCard(
+        'lastActiveDate',
+        lastActiveDisplay,
+        '最近活跃',
+        '最后一次被调用的时间'
+      );
+      statsGrid.append(lastActiveCard);
+
+      // 本周活动
+      const recentActivityCard = createStatCard(
+        'recentActivityCount',
+        stats.recentActivityCount ?? 0,
+        '本周活动',
+        '过去 7 天内执行次数'
+      );
+      statsGrid.append(recentActivityCard);
+
+      // 成功率
+      const successRateCard = createStatCard(
+        'successRate',
+        stats.successRate !== null ? `${stats.successRate}%` : '-',
+        '执行成功率',
+        `成功${stats.successfulExecutions ?? 0}次 · 失败${stats.failedExecutions ?? 0}次`
+      );
+      statsGrid.append(successRateCard);
+
+      statsLayout.append(statsGrid);
+      root.append(statsLayout);
+
+      const profileLayout = document.createElement('div');
+      profileLayout.className = 'assistant-agent-profile-layout';
+      const instructions = document.createElement('div');
+      instructions.className = 'assistant-agent-instructions-preview assistant-agent-markdown';
+      renderMarkdown(instructions, agent.instructions || '尚未填写行为要求');
+      appendDetailSection(profileLayout, '职责说明', instructions, 'profile-instructions-section');
+      const resourcesList = document.createElement('div');
+      resourcesList.className = 'assistant-agent-resource-groups';
+      const toolIds = agent.toolIds === null ? resources.tools?.map(item => item.id) || [] : agent.toolIds;
+      const selectedTools = (resources.tools || []).filter(item => toolIds.includes(item.id)).map(item => item.name);
+      const selectedSkills = (resources.skills || []).filter(item => agent.skillIds?.includes(item.id)).map(item => item.name);
+      for (const [labelText, names] of [['可用工具', selectedTools], ['启用 Skill', selectedSkills]]) {
+        const group = document.createElement('div');
+        group.className = 'assistant-agent-resource-group';
+        const label = document.createElement('strong');
+        label.textContent = labelText;
+        const values = document.createElement('div');
+        values.className = 'assistant-agent-chip-list';
+        for (const name of names.length ? names : ['未配置']) {
+          const chip = document.createElement('span');
+          chip.className = `assistant-agent-chip${name === '未配置' ? ' muted' : ''}`;
+          chip.textContent = name;
+          values.append(chip);
+        }
+        group.append(label, values);
+        resourcesList.append(group);
+      }
+      appendDetailSection(profileLayout, '执行资源', resourcesList, 'resources-section');
+      root.append(profileLayout);
+    })();
+  }
+
+  function createStatCard(dataAttr, value, title, description) {
+    const card = document.createElement('div');
+    card.className = 'assistant-agent-stat-card';
+    card.setAttribute('data-stat-type', dataAttr);
+
+    const cardContent = document.createElement('div');
+    cardContent.className = 'assistant-agent-stat-content';
+
+    const statValue = document.createElement('div');
+    statValue.className = 'assistant-agent-stat-value';
+    statValue.textContent = String(value);
+
+    const statTitle = document.createElement('div');
+    statTitle.className = 'assistant-agent-stat-label';
+    statTitle.textContent = title;
+
+    const statDescription = document.createElement('small');
+    statDescription.className = 'assistant-agent-stat-description';
+    statDescription.textContent = description;
+
+    cardContent.append(statValue, statTitle, statDescription);
+    card.append(cardContent);
+    return card;
   }
 
   function renderSequentialDetail(root, agent) {

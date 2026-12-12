@@ -13,6 +13,7 @@ const { normalizeMarkdownDocument } = require('./markdown-documents');
 const { openUrlInBrowser } = require('./browser-opener');
 const { saveDevelopmentMemoryCandidate, getTaskDevelopmentMemory } = require('./development-knowledge');
 const { LOCAL_ACTIONS, normalizeLocalAction } = require('./local-actions');
+const { readProductGuide } = require('./product-guide');
 const MASKED_NETWORK_VALUE = '••••••••';
 const HTTP_ACTION_PROPERTIES = {
   method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
@@ -40,6 +41,12 @@ function findMatches(text, rules) {
 }
 
 const TOOL_DEFINITIONS = [
+  {
+    name: 'local_agent_get_product_guide',
+    description: '只读本地智能助手随程序发布的产品说明，了解产品能力、安装启动和运行模式。不需要原生文件权限；不接受文件路径，不读取用户文件。',
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: { type: 'object', properties: { startLine: { type: 'integer', minimum: 1 }, count: { type: 'integer', minimum: 1, maximum: 120 } }, additionalProperties: false },
+  },
   {
     name: 'local_agent_get_capabilities',
     description: '读取当前本地智能助手运行端的模式、启用状态、可用执行动作、规则/工作流，以及用户收藏、问题沉淀和 Markdown文档数量。不会返回凭证、收藏正文或文档正文。',
@@ -649,6 +656,7 @@ function createProjectMcpRuntime({
       });
     }
     if (interactionOnly) throw new Error(`未知工具：${name}`);
+    if (name === 'local_agent_get_product_guide') return readProductGuide(args);
     if (name === 'local_agent_get_capabilities') {
       const settings = store.getSettings();
       const localKnowledgeBases = (Array.isArray(settings.knowledgeBases) ? settings.knowledgeBases : []).filter(item => typeof item?.path === 'string' && item.path.trim());
@@ -1010,6 +1018,8 @@ function runProjectMcpServer(options = {}) {
 module.exports = {
   TOOL_DEFINITIONS,
   ASSISTANT_INTERACTION_TOOL,
+  DEVELOPMENT_MEMORY_TOOL,
+  WORKFLOW_DISPATCH_TOOL,
   createProjectMcpRuntime,
   assistantInteractionMcpServerConfig,
   projectMcpStatus,

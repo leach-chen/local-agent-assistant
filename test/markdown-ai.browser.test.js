@@ -41,7 +41,7 @@ for (const mode of ['central', 'worker']) test(`${mode}: interactive Markdown cr
   await page.getByTitle('打开 创作一', { exact: true }).click(); await page.locator('#markdown-ai-toggle').click();
   await page.locator('#markdown-ai-panel').waitFor({ state: 'visible' });
   const question = page.locator('#markdown-ai-question'); const input = page.locator('#markdown-input');
-  const send = async text => { await question.fill(text); await question.press('Enter'); await page.waitForFunction(value => document.querySelector('#markdown-ai-question').value === '' && [...document.querySelectorAll('#markdown-ai-messages .user')].at(-1)?.textContent === value && !document.querySelector('#markdown-ai-send').disabled, text); };
+  const send = async text => { await question.fill(text); await question.press('Enter'); await page.waitForFunction(value => document.querySelector('#markdown-ai-question').value === '' && [...document.querySelectorAll('#markdown-ai-messages .user')].at(-1)?.textContent.endsWith(value) && !document.querySelector('#markdown-ai-send').disabled, text); };
   await send('你好'); assert.equal(await input.inputValue(), '原始正文');
   await send('生成并写入方案'); assert.match(await input.inputValue(), /第一版内容[\s\S]*第二次修改/);
   assert.match(app.automation.getMarkdownDocument(first.id).content, /第二次修改/);
@@ -68,4 +68,47 @@ for (const mode of ['central', 'worker']) test(`${mode}: interactive Markdown cr
   assert.match(await page.locator('#markdown-ai-messages').textContent(), /你好/);
   await page.locator('#markdown-ai-clear').click(); assert.equal(await page.locator('#markdown-ai-messages .markdown-ai-message').count(), 0);
   assert.equal(await input.inputValue(), '用户正在手动编辑的最新内容'); assert.deepEqual(errors, []);
+  // Deleting a document also removes its chat, even while an AI request ends.
+  waiting = null; await question.fill('等待后生成'); await question.press('Enter');
+  await new Promise(resolve => { const timer = setInterval(() => { if (waiting) { clearInterval(timer); resolve(); } }, 20); });
+  assert.ok(await page.evaluate(id => localStorage.getItem(`markdown-ai:${id}`), first.id));
+  await page.getByTitle('文档操作：创作一', { exact: true }).click();
+  await page.getByRole('menuitem', { name: /删除/ }).click();
+  await page.locator('#site-dialog').getByRole('button', { name: '删除', exact: true }).click();
+  await page.waitForFunction(id => localStorage.getItem(`markdown-ai:${id}`) === null, first.id);
+  await page.waitForFunction(() => document.querySelector('#markdown-ai-stop').hidden);
+  release?.();
+  assert.equal(app.automation.getMarkdownDocument(first.id), null);
+  assert.ok(app.automation.getMarkdownDocument(second.id));
+  await page.reload();
+  assert.equal(await page.evaluate(id => localStorage.getItem(`markdown-ai:${id}`), first.id), null);
+  assert.deepEqual(errors, []);
+});
+
+test('AI writing uploads and reads an attached screenshot as reference material', { skip: !executable, timeout: 60000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-ai-attachments-')); let received; let attachmentResult;
+  const app = createApp({ mode: 'worker', store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} }, agentRunner: async options => {
+    received = options.attachments;
+    const client = new StreamableHttpMcpClient('writing', options.mcpContext.markdownWriting, { signal: options.signal }); await client.start();
+    try { attachmentResult = await client.callTool('read_attachment', { attachmentId: options.attachments[0].id }); return { output: '已参考这张截图，可继续补充创作要求。' }; }
+    finally { client.close(); }
+  } });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const document = app.automation.saveMarkdownDocument({ title: '参考创作', content: '原文', categoryId: '' });
+  const { chromium } = require('playwright-core'); const browser = await chromium.launch({ headless: true, executablePath: executable });
+  t.after(async () => { await browser.close(); app.terminal.close(); await app.workerClient?.stop(); app.workerBroker?.close(); app.server.closeAllConnections(); await new Promise(resolve => app.server.close(resolve)); app.automation.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const page = await browser.newPage({ viewport: { width: 1450, height: 950 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  await page.goto(`${base}/#markdown`); await page.getByTitle('打开 参考创作', { exact: true }).click(); await page.locator('#markdown-ai-toggle').click();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ioAAAAASUVORK5CYII=', 'base64');
+  await page.locator('#markdown-ai-file-input').setInputFiles({ name: 'design.png', mimeType: 'image/png', buffer: png });
+  await page.locator('.ai-panel-attachment img').waitFor(); await page.locator('#markdown-ai-send').click();
+  await page.waitForFunction(() => !document.querySelector('#markdown-ai-send').disabled);
+  assert.equal(received[0].filename, 'design.png'); assert.deepEqual(fs.readFileSync(received[0].path), png);
+  assert.match(attachmentResult.content, /MCP 返回了 image\/png/);
+  assert.equal(await page.locator('#markdown-ai-messages .ai-panel-message-attachment img').count(), 1);
+  assert.deepEqual(errors, []); assert.equal(app.automation.getMarkdownDocument(document.id).content, '原文');
+  await page.locator('#markdown-ai-clear').click();
+  for (let attempt = 0; attempt < 30 && app.assistantAttachments.items.size; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(app.assistantAttachments.items.size, 0);
 });

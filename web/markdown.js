@@ -92,6 +92,7 @@
     }
     const html = marked.parse(source, { gfm: true, breaks: false });
     preview.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+    void window.MarkdownDiagrams?.render(preview, () => scrollSync.refresh());
     scrollSync.refresh();
   }
 
@@ -560,6 +561,7 @@
     setStatus('正在删除文档…');
     try {
       await requestJson(`/api/markdown-documents/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      window.MarkdownAI?.removeDocument(item.id);
       openDocumentMenuId = '';
       renamingDocumentId = '';
       movingDocumentId = '';

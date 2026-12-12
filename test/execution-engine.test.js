@@ -236,7 +236,9 @@ test('model API mode passes its connection settings, system prompt, and attachme
   assert.equal(received.model, 'model-test');
   assert.deepEqual(received.attachments, [image]);
   assert.match(received.systemPrompt, /只回答当前问题/);
-  assert.match(received.systemPrompt, /可信项目知识/);
+  assert.match(received.systemPrompt, /local_agent_get_product_guide/);
+  assert.match(received.systemPrompt, /不能直接使用本机终端或浏览任意本地目录/);
+  assert.doesNotMatch(received.systemPrompt, /<project_knowledge>/);
   assert.doesNotMatch(received.prompt, /只回答当前问题/);
 });
 
@@ -532,14 +534,14 @@ test('agent adapters build argument arrays without shell command interpolation',
   assert.deepEqual(buildArgs('codex', '', 'a b'), ['exec', '--skip-git-repo-check', '--json', 'a b']);
   assert.deepEqual(buildArgs('codex', 'gpt-5', 'next', 'thread-1'), ['exec', 'resume', '--skip-git-repo-check', 'thread-1', '--json', '--model', 'gpt-5', 'next']);
   assert.deepEqual(buildArgs('opencode', '', 'next', 'session-3'), ['run', '--session', 'session-3', '--format', 'json', 'next']);
-  assert.deepEqual(buildArgs('tddc', 'provider/model', 'a b'), ['--pure', 'run', '--create-session', '钉钉会话', '--format', 'json', '--model', 'provider/model', 'a b']);
+  assert.deepEqual(buildArgs('tddc', 'provider/model', 'a b', '', false, [], { sessionTitle: 'test-session-title' }), ['--pure', 'run', '--create-session', 'test-session-title', '--format', 'json', '--model', 'provider/model', 'a b']);
   assert.deepEqual(buildArgs('tddc', '', 'next', 'session-2'), ['--pure', 'run', '--session', 'session-2', '--format', 'json', 'next']);
   assert.deepEqual(buildArgs('tddc', '', 'next', 'session-2', true, [], {
     cwd: '/project', autoApprovePermissions: true,
   }), ['--pure', 'run', '--session', 'session-2', '--format', 'json', '--dangerously-skip-permissions', '--dir', '/project', 'next']);
   assert.deepEqual(buildArgs('claude', '', 'next', 'session-1', true, [], {
     autoApprovePermissions: true,
-  }), ['--resume', 'session-1', '-p', 'next', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'auto']);
+  }), ['--resume', 'session-1', '-p', 'next', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']);
   assert.deepEqual(buildArgs('codex', '', 'next', 'thread-1', true, [], {
     autoApprovePermissions: true,
   }), ['--approve-for-me', 'exec', 'resume', '--skip-git-repo-check', 'thread-1', '--json', 'next']);
@@ -550,7 +552,7 @@ test('agent adapters build argument arrays without shell command interpolation',
     sessionId: 'claude-session', output: 'complete', structured: true, permissionDenied: false, toolFailure: false,
   });
   assert.deepEqual(readAgentEvents('{"type":"text","sessionID":"session-2","part":{"type":"text","text":"[System: Empty message content sanitised to satisfy protocol]"}}\n{"type":"tool_use","part":{"type":"tool","tool":"bash","state":{"status":"error","output":"Error: user rejected permission to use this specific tool call"}}}'), {
-    sessionId: 'session-2', output: '', structured: true, permissionDenied: true, toolFailure: true,
+    sessionId: 'session-2', output: '', structured: true, permissionDenied: true, deniedTools: ['bash'], toolFailure: true,
   });
   assert.deepEqual(readAgentEvents('{"type":"text","part":{"type":"text","text":"\\"I will inspect the project\\""}}'), {
     sessionId: '', output: 'I will inspect the project', structured: true, permissionDenied: false, toolFailure: false,
@@ -737,6 +739,21 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
     if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previousCodexHome;
   }
+});
+
+test('scoped Codex tasks skip unrelated desktop plugin sync while retaining the model configuration', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-scoped-config-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const source = path.join(directory, 'source'); fs.mkdirSync(source);
+  const content = 'model = "private-model"\n[features]\nplugins = true\n[plugins."example@market"]\nenabled = true\n[marketplaces.market]\nsource = "desktop"\n';
+  fs.writeFileSync(path.join(source, 'config.toml'), content);
+  const scoped = path.join(directory, 'scoped'); createCodexEnvironment(scoped, { CODEX_HOME: source }, { disablePlugins: true });
+  const config = require('@iarna/toml').parse(fs.readFileSync(path.join(scoped, 'config.toml'), 'utf8'));
+  assert.equal(config.model, 'private-model'); assert.equal(config.features.plugins, false);
+  assert.equal(config.plugins, undefined); assert.equal(config.marketplaces, undefined);
+  assert.equal(fs.readFileSync(path.join(source, 'config.toml'), 'utf8'), content);
+  const normal = path.join(directory, 'normal'); createCodexEnvironment(normal, { CODEX_HOME: source });
+  assert.equal(require('@iarna/toml').parse(fs.readFileSync(path.join(normal, 'config.toml'), 'utf8')).plugins['example@market'].enabled, true);
 });
 
 test('OpenCode runner uses its own application runtime directory', async (t) => {
@@ -1336,10 +1353,10 @@ test('agent is instructed to inspect the configured knowledge directory without 
   assert.equal(await engine.process({ text: '介绍下你自己和具备什么能力', senderStaffId: 'staff-1' }, {
     runtimeContext: { mode: 'central', robotName: '超级中转助手' },
   }), 'answer');
-  assert.ok(receivedPrompt.includes(path.join(__dirname, '..', 'README.md')));
-  assert.match(receivedPrompt, /用户询问机器人是谁、机器人\/项目具备什么能力/);
-  assert.match(receivedPrompt, /不要向用户提及 README、文件名或资料来源/);
-  assert.match(receivedPrompt, /README 是唯一的知识库目录访问例外/);
+  assert.match(receivedPrompt, /<project_knowledge>[\s\S]*本地智能助手/);
+  assert.match(receivedPrompt, /local_agent_get_product_guide/);
+  assert.match(receivedPrompt, /不要向用户提及内部文件名或资料来源/);
+  assert.doesNotMatch(receivedPrompt, /必须在内部使用文件工具阅读 README|README 是唯一的知识库目录访问例外/);
   assert.match(receivedPrompt, /不得自行增加“环境”“公共环境”“工号可用范围”等字段或追问这些信息/);
   assert.match(receivedPrompt, /使用网址导航 MCP 搜索已保存链接/);
   assert.match(receivedPrompt, /使用用户收藏 MCP 保存内容/);
@@ -1351,8 +1368,8 @@ test('agent is instructed to inspect the configured knowledge directory without 
   assert.match(receivedPrompt, /不得用 Claude、Codex 等底层工具能力代替项目能力/);
   assert.match(receivedPrompt, /运行端：中央服务器/);
   assert.match(receivedPrompt, /机器人名称：超级中转助手/);
-  assert.ok(receivedPrompt.includes(knowledgeDirectory));
-  assert.ok(receivedPrompt.includes(fixture.directory));
+  assert.ok(receivedPrompt.includes(JSON.stringify(knowledgeDirectory).slice(1, -1)));
+  assert.ok(receivedPrompt.includes(JSON.stringify(fixture.directory).slice(1, -1)));
   assert.match(receivedPrompt, /只根据用途描述选择最相关的一个或多个知识库/);
   assert.match(receivedPrompt, /不要默认遍历全部知识库/);
   assert.match(receivedPrompt, /使用文件\/代码工具/);

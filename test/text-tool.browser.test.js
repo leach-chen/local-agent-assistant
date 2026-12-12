@@ -81,10 +81,11 @@ test('native text opening remembers paths for copy and reveal, including after r
 test('dropping a file associates its source without a file picker and remembers it after reload', { skip: !executable, timeout: 60000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dropped-text-ui-'));
   const file = path.join(directory, '拖入 & notes.txt'); fs.writeFileSync(file, 'dragged original\n中文');
+  const secondFile = path.join(directory, 'second.log'); fs.writeFileSync(secondFile, 'second log\n独立文件');
   const stat = fs.statSync(file);
   let discoveries = 0; let pickers = 0; let reveals = 0;
   const app = createApp({ store: new ConfigStore(path.join(directory, 'state')),
-    localTextDropCandidates: async names => { discoveries++; assert.deepEqual(names, [path.basename(file)]); return [file]; },
+    localTextDropCandidates: async names => { discoveries++; return [file, secondFile].filter(candidate => names.includes(path.basename(candidate))); },
     localTextFilePicker: async () => { pickers++; return []; },
     listener: { client: null, async start() {}, async stop() {} } });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
@@ -109,6 +110,19 @@ test('dropping a file associates its source without a file picker and remembers 
   }, { name: path.basename(file), text: fs.readFileSync(file, 'utf8'), lastModified: Math.floor(stat.mtimeMs) });
   const editor = page.locator('.log-editor-document:not([hidden]) .cm-content'); await editor.waitFor();
   assert.equal(await editor.innerText(), 'dragged original\n中文');
+  // A file dropped directly onto CodeMirror must open a tab without editing the previous file.
+  await editor.evaluate((element, { name, text }) => {
+    const transfer = new DataTransfer(); transfer.items.add(new File([text], name));
+    element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  }, { name: path.basename(secondFile), text: fs.readFileSync(secondFile, 'utf8') });
+  await page.waitForFunction(() => document.querySelectorAll('#log-tabs [role="tab"]').length === 2 && document.querySelector('.log-editor-document:not([hidden]) .cm-content')?.textContent.includes('second log'));
+  assert.equal(await page.locator('#log-tabs .dirty').count(), 0);
+  await page.locator('#log-tabs [role="tab"]').first().click();
+  assert.equal(await editor.innerText(), 'dragged original\n中文');
+  await page.waitForFunction(async () => {
+    const { documents } = await window.TextWorkspace.load();
+    return documents.length === 2 && documents.every(document => !document.dirty && document.revision === 0);
+  });
   await editor.click({ button: 'right' }); await page.locator('#log-ai-copy-path').click();
   await page.waitForFunction(() => document.querySelector('#log-notice').textContent.includes('已复制文件绝对路径'));
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), fs.realpathSync(file));
@@ -116,7 +130,7 @@ test('dropping a file associates its source without a file picker and remembers 
   await page.reload(); await editor.waitFor();
   await editor.click({ button: 'right' }); await page.locator('#log-ai-reveal-file').click();
   await page.waitForFunction(() => document.querySelector('#log-notice').textContent.includes('已在系统文件管理器中显示'));
-  assert.equal(reveals, 1); assert.equal(pickers, 0); assert.equal(discoveries, 1); assert.deepEqual(errors, []);
+  assert.equal(reveals, 1); assert.equal(pickers, 0); assert.equal(discoveries, 2); assert.deepEqual(errors, []);
 });
 
 test('text tool edits, replaces, restores drafts and saves through native file handles', { skip: !executable, timeout: 90000 }, async (t) => {

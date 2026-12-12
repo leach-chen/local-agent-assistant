@@ -6,7 +6,13 @@ const {
   assistantInteractionMcpServerConfig,
   projectMcpStatus,
   projectMcpServerConfig,
+  ASSISTANT_INTERACTION_TOOL,
+  DEVELOPMENT_MEMORY_TOOL,
+  WORKFLOW_DISPATCH_TOOL,
 } = require('./project-mcp');
+const { TOOLS: TEXT_ANALYSIS_TOOLS } = require('./text-analysis-tools');
+const { MARKDOWN_WRITING_TOOLS } = require('./markdown-ai');
+const { READ_ATTACHMENT_TOOL } = require('./attachment-reader');
 
 const ASSISTANT_INTERACTION_MCP_ID = '__assistant_interaction';
 const ASSISTANT_INTERACTION_TOOL_TIMEOUT_SECONDS = 2 * 60 * 60 + 60;
@@ -59,7 +65,10 @@ function listActiveMcpEntries(enabledIds = [], context = {}) {
   const builtin = BUILTIN_MCP_REGISTRY
     .filter((item) => enabled.has(item.id))
     .map((item) => ({ ...item, server: item.id === 'playwright' && context.playwrightServer
-      ? context.playwrightServer : item.getServer(context) }));
+      ? context.playwrightServer
+      // Workflow dispatch has its own restricted server. Never narrow the
+      // enabled project-management server to the dispatch-only tool list.
+      : item.getServer(item.id === 'local-agent' ? { ...context, workflowDispatch: null } : context) }));
   const custom = (Array.isArray(context.customMcps) ? context.customMcps : [])
     .filter((item) => item?.enabled === true)
     .map((item) => {
@@ -108,8 +117,22 @@ function createMcpInvocation(agent, enabledIds = [], context = {}) {
         ? { type: server.type, url: server.url, headers: server.headers || {} }
         : { command: server.command, args: server.args || [], env: server.env || {} },
     ]));
+    // Claude's server wildcard matcher does not handle our internal names
+    // containing "__" correctly. Exact tool names work in noninteractive mode.
+    const internalTools = {
+      __text_analysis: [...TEXT_ANALYSIS_TOOLS, READ_ATTACHMENT_TOOL],
+      __markdown_writing: [...MARKDOWN_WRITING_TOOLS, READ_ATTACHMENT_TOOL],
+      __assistant_interaction: [ASSISTANT_INTERACTION_TOOL, ...(context.developmentMemory ? [DEVELOPMENT_MEMORY_TOOL] : [])],
+      __workflow_dispatch: [WORKFLOW_DISPATCH_TOOL],
+    };
+    const allowedTools = Object.keys(servers).flatMap(id => Object.hasOwn(internalTools, id)
+      ? internalTools[id].map(tool => `mcp__${id}__${tool.name}`)
+      : [`mcp__${id}__*`]);
     return {
-      args: ['--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }), ...(servers.__text_analysis ? ['--allowedTools', 'mcp____text_analysis__*'] : [])],
+      args: ['--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }),
+        ...(allowedTools.length ? ['--allowedTools', allowedTools.join(',')] : []),
+        ...(context.toolScope ? ['--tools', ''] : []),
+        ...(context.allowedDirectories?.length ? ['--add-dir', ...context.allowedDirectories] : [])],
       env: hasAssistantInteraction ? { MCP_TOOL_TIMEOUT: String(ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS) } : {},
     };
   }
@@ -142,7 +165,7 @@ function createMcpInvocation(agent, enabledIds = [], context = {}) {
       args: [],
       env: {
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
-          ...(servers.__text_analysis ? { permission: { '__text_analysis_*': 'allow' } } : {}),
+          permission: Object.fromEntries(Object.keys(servers).map(id => [`${id}_*`, 'allow'])),
           mcp: Object.fromEntries(Object.entries(servers).map(([id, server]) => [id,
             server.type === 'http' || server.type === 'sse'
               ? { type: 'remote', url: server.url, headers: server.headers || {}, enabled: true }

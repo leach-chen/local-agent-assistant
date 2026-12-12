@@ -57,7 +57,7 @@ test('analysis streams through configured CLI/API without assistant rules or wor
     const first = await post('/api/text-analysis/chat', sample());
     assert.equal(first.status, 200); assert.match(await first.text(), /event: delta[\s\S]+event: done/);
     assert.equal(calls.length, 1); assert.equal(calls[0].model, 'configured-model');
-    assert.deepEqual(calls[0].enabledMcps, ['__text_analysis']); assert.equal(calls[0].autoApprovePermissions, false);
+    assert.deepEqual(calls[0].enabledMcps, ['__text_analysis', '__assistant_interaction']); assert.equal(calls[0].autoApprovePermissions, false);
     assert.match(calls[0].prompt, /不要运行命令/); assert.match(calls[0].prompt, /"line":42/); assert.equal(calls[0].sessionId, '');
     app.automation.saveSettings({ agentMode: 'api', apiModel: 'api-model' });
     const second = await post('/api/text-analysis/chat', { ...sample(), history: [{ role: 'assistant', text: '此前结论' }], question: '如何验证？' });
@@ -67,6 +67,14 @@ test('analysis streams through configured CLI/API without assistant rules or wor
     const questionOnly = await post('/api/text-analysis/chat', { ...sample(), context: null, question: '日志一般怎么分析？' });
     assert.equal(questionOnly.status, 200); assert.match(await questionOnly.text(), /event: done/);
     assert.match(calls[2].prompt, /"context":null/); assert.doesNotMatch(calls[2].prompt, /ERROR request timeout/);
+    const upload = await fetch(`${base}/api/assistant/attachments?chatId=${encodeURIComponent(sample().chatId)}`, { method: 'POST', headers: { 'content-type': 'text/plain', 'x-file-name': encodeURIComponent('reference.txt') }, body: Buffer.from('reference attachment') });
+    const attachment = (await upload.json()).attachment;
+    const attached = await post('/api/text-analysis/chat', { ...sample(), question: '', attachmentIds: [attachment.id] });
+    assert.equal(attached.status, 200); await attached.text();
+    assert.equal(calls[3].attachments[0].id, attachment.id); assert.equal(fs.readFileSync(calls[3].attachments[0].path, 'utf8'), 'reference attachment');
+    assert.match(calls[3].prompt, /read_attachment/);
+    const foreign = await post('/api/text-analysis/chat', { ...sample(), chatId: 'text-ai-foreign-12345678', attachmentIds: [attachment.id] });
+    assert.equal(foreign.status, 400);
     assert.equal(app.assistantTasks.size, 0);
     assert.equal((await post('/api/text-analysis/chat', { ...sample(), question: '' })).status, 400);
   }
@@ -154,15 +162,22 @@ test('analysis retrieves logs on demand, keeps progress below the question and s
   await page.locator('#log-ai-question').fill('分析日志'); await page.locator('#log-ai-question').press('Shift+Enter');
   assert.equal(requests.length, 1); assert.equal(await page.locator('#log-ai-question').inputValue(), '分析日志\n');
   await page.locator('#log-ai-question').press('Enter');
-  await page.waitForFunction(() => document.querySelector('#log-ai-progress-stage').textContent.includes('核对日志'));
-  assert.ok(await page.locator('#log-ai-progress').evaluate(element => element.parentElement.id === 'log-ai-messages' && element.previousElementSibling.classList.contains('user') && element.previousElementSibling.textContent === '分析日志'));
-  await page.waitForFunction(() => Number(document.querySelector('#log-ai-progress-elapsed').textContent.match(/\d+/)?.[0]) >= 1);
+  const progress = page.locator('#log-ai-messages .assistant').last().locator('.ai-message-execution');
+  await page.waitForFunction(() => [...document.querySelectorAll('#log-ai-messages .ai-message-execution')].at(-1)?.textContent.includes('核对日志'));
+  assert.equal(await page.locator('#log-ai-messages .ai-message-execution[data-running="true"]').count(), 1);
+  assert.ok(await progress.evaluate(element => element.closest('.text-ai-message').previousElementSibling.classList.contains('user') && element.closest('.text-ai-message').previousElementSibling.textContent.endsWith('分析日志')));
+  assert.match(await progress.locator('.ai-message-elapsed').textContent(), /用时 \d+.*秒/);
   assert.ok(retrieved[0].lines.some(row => row.text === 'ERROR database timeout'));
   assert.equal(requests[1].context, null); release();
   await page.waitForFunction(() => document.querySelector('#log-ai-status').textContent.includes('分析完成'));
-  assert.equal(await page.locator('#log-ai-progress').isHidden(), true);
+  assert.equal(await page.locator('#log-ai-messages .ai-message-execution[data-running="true"]').count(), 0);
+  assert.equal(await progress.evaluate(element => element.open), false);
+  assert.match(await progress.textContent(), /正在准备问题[\s\S]*核对日志/);
   await page.locator('#log-ai-messages a[href="#text-ai-line-2"]').click(); assert.equal(await page.locator('#log-selection').textContent(), '当前行 2');
   await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.insertText('\nLATEST_LOG_LINE');
+  await page.locator('#log-ai-messages a[href="#text-ai-line-2"]').click();
+  assert.equal(await page.locator('#log-selection').textContent(), '当前行 2');
+  assert.match(await page.locator('#log-ai-status').textContent(), /已按当前文件行号定位/);
   await page.locator('#log-ai-question').fill('分析最新日志'); await page.locator('#log-ai-send').click();
   await page.waitForFunction(() => document.querySelector('#log-ai-status').textContent.includes('分析完成'));
   assert.ok(retrieved[1].lines.some(row => row.text === 'LATEST_LOG_LINE'));
@@ -199,6 +214,29 @@ test('analysis panel previews snapshots, answers, links, follow-ups and cancella
   assert.equal(await page.locator('#log-ai-toggle').getAttribute('aria-expanded'), 'true');
   assert.equal(await page.locator('#log-ai-send').isDisabled(), false);
   assert.match(await page.locator('#log-ai-messages').textContent(), /选中文字后右键/);
+  const expandedMessages = await page.locator('#log-ai-messages').boundingBox();
+  await page.locator('#log-ai-toggle-source').click();
+  assert.equal(await page.locator('#log-ai-toggle-source').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('.text-ai-source').evaluate(element => getComputedStyle(element).display), 'none');
+  const collapsedMessages = await page.locator('#log-ai-messages').boundingBox();
+  assert.ok(collapsedMessages.height > expandedMessages.height);
+  await page.locator('#log-ai-question').fill('折叠时保留的问题');
+  await page.locator('#log-ai-toggle-composer').click();
+  assert.equal(await page.locator('#log-ai-toggle-composer').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#log-ai-question').evaluate(element => getComputedStyle(element).display), 'none');
+  assert.equal(await page.locator('#log-ai-stop').isHidden(), true);
+  await page.waitForFunction(async () => {
+    const { documents, session } = await window.TextWorkspace.load();
+    const current = documents.find(record => record.id === session.active);
+    return current?.ai?.sourceCollapsed && current.ai.composerCollapsed && current.ai.question === '折叠时保留的问题';
+  });
+  await page.reload(); await editor.waitFor();
+  assert.equal(await page.locator('#log-ai-toggle-source').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#log-ai-toggle-composer').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#log-ai-question').inputValue(), '折叠时保留的问题');
+  await page.locator('#log-ai-toggle-source').click(); await page.locator('#log-ai-toggle-composer').click();
+  assert.equal(await page.locator('#log-ai-question').evaluate(element => getComputedStyle(element).display), 'block');
+  await page.locator('#log-ai-question').fill('');
   await page.locator('#log-ai-toggle').click();
   assert.equal(await page.locator('#log-ai-panel').isHidden(), true);
   await editor.click(); await page.keyboard.insertText('INFO start\nERROR request timeout\nINFO retry\nWARN failed');
@@ -282,16 +320,20 @@ test('analysis panel previews snapshots, answers, links, follow-ups and cancella
   await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.insertText('\nINFO changed');
   await page.waitForFunction(() => document.querySelector('#log-ai-warning').textContent.includes('文件已修改'));
   await page.locator('#log-ai-messages a[href="#text-ai-line-2"]').first().click();
-  assert.match(await page.locator('#log-ai-status').textContent(), /重新提问/);
+  assert.equal(await page.locator('#log-selection').textContent(), '当前行 2');
+  assert.match(await page.locator('#log-ai-status').textContent(), /已按当前文件行号定位/);
   await page.locator('#log-search').fill('ERROR'); await page.locator('#log-results-rows [data-line="2"]').waitFor();
   await page.locator('#log-ai-results-inline').click();
   await page.waitForFunction(() => document.querySelector('#log-ai-scope').textContent.includes('搜索结果'));
   assert.equal(await page.locator('.text-ai-preview').evaluate(element => element.open), true);
   await page.locator('#log-ai-question').fill('请等待'); await page.locator('#log-ai-send').click();
   await page.waitForFunction(() => !document.querySelector('#log-ai-stop').hidden);
+  await page.locator('#log-ai-toggle-composer').click();
+  assert.equal(await page.locator('#log-ai-stop').isVisible(), true);
   await page.waitForTimeout(100); await page.locator('#log-ai-stop').click();
   await page.waitForFunction(() => document.querySelector('#log-ai-status').textContent.includes('分析已停止'));
-  assert.equal(await page.locator('#log-ai-progress').isHidden(), true);
+  assert.equal(await page.locator('#log-ai-messages .ai-message-execution[data-running="true"]').count(), 0);
+  await page.locator('#log-ai-toggle-composer').click();
   await page.locator('#log-ai-question').fill('模拟失败'); await page.locator('#log-ai-send').click();
   await page.waitForFunction(() => document.querySelector('#log-ai-status').textContent.includes('测试智能体暂不可用'));
   assert.equal(app.assistantTasks.size, 0);
@@ -364,6 +406,43 @@ test('analysis combines scoped code and past experiences and opens actual code e
   await page.waitForTimeout(700); await page.reload();
   await page.waitForFunction(() => document.querySelector('#log-ai-knowledge-mode').textContent.includes('已选 1 个'));
   assert.equal(await page.locator('#log-ai-messages a[href="#text-ai-code-source-1"]').count(), 1);
+});
+
+test('AI log analysis uploads and reads only images attached to its own message', { skip: !browserExecutable, timeout: 60000 }, async t => {
+  let received; let attachmentResult; let textAttachmentResult;
+  const { base, app } = await fixture(t, async options => {
+    received = options.attachments;
+    const runtime = await createMcpToolRuntime(options.enabledMcps, options.mcpContext, { signal: options.signal });
+    try {
+      attachmentResult = await runtime.callTool('read_attachment', { attachmentId: options.attachments[0].id });
+      textAttachmentResult = await runtime.callTool('read_attachment', { attachmentId: options.attachments[1].id });
+      return { output: '已查看本次截图和参考内容。' };
+    }
+    finally { runtime.close(); }
+  });
+  const { chromium } = require('playwright-core');
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable }); t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1450, height: 950 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base + '/#logs'); await page.locator('#log-file-menu > summary').click(); await page.locator('#log-new').click(); await page.locator('#log-ai-toggle').click();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ioAAAAASUVORK5CYII=', 'base64');
+  await page.locator('#log-ai-file-input').setInputFiles({ name: 'error.png', mimeType: 'image/png', buffer: png });
+  await page.locator('.ai-panel-attachment img').waitFor();
+  const pasted = await page.evaluate(() => {
+    const transfer = new DataTransfer(); transfer.items.add(new File(['reference text'], 'reference.md', { type: 'text/markdown' }));
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer });
+    document.querySelector('#log-ai-question').dispatchEvent(event); return event.defaultPrevented;
+  });
+  assert.equal(pasted, true); await page.waitForFunction(() => document.querySelectorAll('#log-ai-attachments .ai-panel-attachment').length === 2);
+  await page.locator('#log-ai-question').fill('请分析截图'); await page.locator('#log-ai-send').click();
+  await page.waitForFunction(() => document.querySelector('#log-ai-status').textContent.includes('分析完成'));
+  assert.equal(received[0].filename, 'error.png'); assert.deepEqual(fs.readFileSync(received[0].path), png);
+  assert.equal(received[1].filename, 'reference.md'); assert.equal(fs.readFileSync(received[1].path, 'utf8'), 'reference text');
+  assert.match(attachmentResult.content, /MCP 返回了 image\/png/); assert.equal(attachmentResult.isError, false);
+  assert.match(textAttachmentResult.content, /reference text/); assert.equal(await page.locator('#log-ai-messages .user .ai-panel-message-attachment img').count(), 1);
+  await page.locator('#log-ai-clear').click(); await page.waitForFunction(() => document.querySelectorAll('#log-ai-messages .text-ai-message').length === 0);
+  for (let attempt = 0; attempt < 30 && app.assistantAttachments.items.size; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(errors, []);
+  assert.equal(app.assistantAttachments.items.size, 0);
 });
 
 test('file context menus associate a native location once, verify identity, copy its path and reveal it', { skip: !browserExecutable, timeout: 60000 }, async t => {

@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 'use strict';
 
+const args = process.argv.slice(2);
+if (args.includes('--version') || args.includes('-v')) {
+  console.info(require('../package.json').version);
+  return;
+}
+
 const { start } = require('../src');
 const { ConfigStore } = require('../src/config-store');
 const { WorkerConfigStore } = require('../src/worker-config-store');
 const { installBrowser } = require('../src/playwright-mcp');
 const { runProjectMcpServer } = require('../src/project-mcp');
 
-const args = process.argv.slice(2);
 const commands = new Map([['start', 'worker'], ['server', 'central']]);
 if (args[0] === 'mcp') {
   const option = (name, fallback = '') => {

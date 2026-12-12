@@ -10,6 +10,7 @@ const { parse: parseJsonc, printParseErrorCode } = require('jsonc-parser');
 const TOML = require('@iarna/toml');
 const { createMcpInvocation } = require('./builtin-mcp-registry');
 const { runModelApi } = require('./model-api-runner');
+const { runCodexAppServer } = require('./codex-app-server');
 const { createExecutionTraceParser } = require('./execution-progress');
 const { StringDecoder } = require('node:string_decoder');
 const { ensureAppDirectories, temporaryEnvironment } = require('./app-paths');
@@ -206,7 +207,7 @@ function copyCodexRuntimeFile(sourceHome, runtimeHome, filename, targetFilename 
   try { fs.chmodSync(target, 0o600); } catch {}
 }
 
-function writeFilteredCodexConfig(sourceHome, runtimeHome) {
+function writeFilteredCodexConfig(sourceHome, runtimeHome, { disablePlugins = false } = {}) {
   const source = path.join(sourceHome, 'config.toml');
   if (!fs.existsSync(source)) return;
   let parsed;
@@ -216,6 +217,10 @@ function writeFilteredCodexConfig(sourceHome, runtimeHome) {
     throw new Error(`Codex 配置解析失败：${error.message}`);
   }
   delete parsed.mcp_servers;
+  if (disablePlugins) {
+    delete parsed.plugins; delete parsed.marketplaces;
+    parsed.features = { ...parsed.features, plugins: false };
+  }
   const serialized = TOML.stringify(parsed);
   const target = path.join(runtimeHome, 'config.toml');
   try {
@@ -232,12 +237,12 @@ function writeFilteredCodexConfig(sourceHome, runtimeHome) {
   try { fs.chmodSync(target, 0o600); } catch {}
 }
 
-function createCodexEnvironment(runtimeHome, sourceEnv = process.env) {
+function createCodexEnvironment(runtimeHome, sourceEnv = process.env, options = {}) {
   const sourceHome = sourceEnv.CODEX_HOME
     || path.join(sourceEnv.HOME || os.homedir(), '.codex');
   fs.mkdirSync(runtimeHome, { recursive: true, mode: 0o700 });
   copyCodexRuntimeFile(sourceHome, runtimeHome, 'auth.json');
-  writeFilteredCodexConfig(sourceHome, runtimeHome);
+  writeFilteredCodexConfig(sourceHome, runtimeHome, options);
   return { ...sourceEnv, CODEX_HOME: runtimeHome };
 }
 
@@ -299,14 +304,14 @@ async function listAgentModels(agent, directory) {
 function buildArgs(agent, model, prompt, sessionId = '', resumeSession = Boolean(sessionId), extraArgs = [], options = {}) {
   if (agent === 'claude') {
     if (options.readOnly) extraArgs = [...extraArgs, '--tools', 'Read', 'Glob', 'Grep'];
-    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', prompt, '--output-format', 'stream-json', '--verbose', ...(options.readOnly ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'auto'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
+    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', prompt, '--output-format', 'stream-json', '--verbose', ...(options.readOnly ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'acceptEdits'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
   }
   if (agent === 'opencode') {
     const args = ['run', ...(sessionId ? ['--session', sessionId] : []), '--format', 'json'];
     return [...args, ...(model ? ['--model', model] : []), prompt, ...extraArgs];
   }
   if (agent === 'tddc') {
-    const args = ['--pure', 'run', ...(sessionId ? ['--session', sessionId] : ['--create-session', '钉钉会话']), '--format', 'json'];
+    const args = ['--pure', 'run', ...(sessionId ? ['--session', sessionId] : ['--create-session', options.sessionTitle || `本地助手-${randomUUID()}`]), '--format', 'json'];
     return [
       ...args,
       ...(options.autoApprovePermissions ? ['--dangerously-skip-permissions'] : []),
@@ -348,6 +353,7 @@ function readAgentEvents(stdout) {
   let resultText = '';
   let structured = false;
   let permissionDenied = false;
+  const deniedTools = new Set();
   let toolFailure = false;
   let error = '';
   const finalText = [];
@@ -368,6 +374,10 @@ function readAgentEvents(stdout) {
       if (['error', 'failed'].includes(String(state.status || item.status || '').toLowerCase())) {
         toolFailure = true;
         permissionDenied ||= isPermissionRejection(failureDetail);
+        if (isPermissionRejection(failureDetail)) {
+          const tool = String(item.tool || item.name || '').replace(/[^A-Za-z0-9_.:/-]/g, '').slice(0, 100);
+          if (tool) deniedTools.add(tool);
+        }
       }
       let text = '';
       if (item.type === 'agent_message' && typeof item.text === 'string') text = item.text;
@@ -382,6 +392,7 @@ function readAgentEvents(stdout) {
     output: (resultText || finalText.join('')).trim(),
     structured,
     permissionDenied,
+    ...(deniedTools.size ? { deniedTools: [...deniedTools] } : {}),
     toolFailure,
     ...(error ? { error } : {}),
   };
@@ -404,6 +415,9 @@ function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {},
     }
 
     let delta = '';
+    if ((event.type === 'system' && event.subtype === 'init') || event.type === 'turn.started' || event.type === 'step-start') {
+      emit(onProgress, '请求已提交，正在等待模型返回…', { activity: true, phase: 'ready' });
+    }
     if (event.type === 'stream_event' && event.event?.type === 'content_block_delta'
       && event.event.delta?.type === 'text_delta') {
       delta = event.event.delta.text || '';
@@ -515,12 +529,13 @@ async function shutdownAgentProcesses() {
   })));
 }
 
-function runAgent({
-  providerMode = 'local', apiProtocol, apiBaseUrl, apiKey, agent, model = '', prompt, systemPrompt = '',
-  cwd, sessionId = '', enabledMcps = [], mcpContext = {}, progressContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
-  autoApprovePermissions = false, readOnly = false,
-  timeoutMs = 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
-}) {
+function runAgent(options) {
+  const {
+    providerMode = 'local', apiProtocol, apiBaseUrl, apiKey, agent, model = '', prompt, systemPrompt = '',
+    cwd, sessionId = '', enabledMcps = [], mcpContext = {}, progressContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
+    autoApprovePermissions = false, readOnly = false, onControl,
+    timeoutMs = 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
+  } = options;
   if (providerMode === 'api') {
     emitProgress(onProgress, '正在连接模型 API…');
     return runModelApi({
@@ -556,10 +571,24 @@ function runAgent({
     fs.mkdirSync(openCodeRuntimeRoot, { recursive: true, mode: 0o700 });
     childEnv = { ...createOpenCodeEnvironment(openCodeRuntimeRoot, childEnv, { readOnly }), XDG_CACHE_HOME: path.join(paths.cache, agent) };
   } else if (agent === 'codex') {
-    const codexRuntimeHome = path.join(runtime, 'codex');
-    childEnv = createCodexEnvironment(codexRuntimeHome, childEnv);
+    const codexRuntimeHome = path.join(runtime, mcpContext.toolScope ? 'codex-scoped' : 'codex');
+    childEnv = createCodexEnvironment(codexRuntimeHome, childEnv, { disablePlugins: Boolean(mcpContext.toolScope) });
   } else if (agent === 'claude') {
     childEnv = createClaudeEnvironment(path.join(runtime, 'claude'), childEnv);
+  }
+
+  if (agent === 'codex' && typeof onControl === 'function') {
+    return agentProcessQueue.run(() => runCodexAppServer({
+      command, args: mcp.args, env: childEnv, cwd, model, prompt, sessionId, attachments,
+      onOutput, onProgress, onActivity, onControl, signal, readOnly, autoApprovePermissions, timeoutMs, maxOutputBytes,
+      registerChild: child => activeAgentProcesses.add(child), unregisterChild: child => activeAgentProcesses.delete(child),
+      terminateChild: terminateAgentProcessTree,
+      traceParser: createStreamingOutputParser(null, onProgress, { ...progressContext, cwd }),
+    }), { signal, onProgress }).catch(error => {
+      if (error.code !== 'CODEX_APP_SERVER_UNSUPPORTED') throw error;
+      emitProgress(onProgress, '当前 Codex 版本不支持持续会话，补充内容将在本轮完成后处理。');
+      return runAgent({ ...options, onControl: undefined });
+    });
   }
 
   return agentProcessQueue.run(() => new Promise((resolve, reject) => {
@@ -578,6 +607,7 @@ function runAgent({
       detached: process.platform !== 'win32',
     });
     activeAgentProcesses.add(child);
+    child.once('spawn', () => emitProgress(onProgress, '智能体进程已启动，正在准备工具…', { phase: 'starting' }));
     let stdout = '';
     let stderr = '';
     let stdoutBytes = 0;
@@ -663,8 +693,9 @@ function runAgent({
         reject(new Error(`${config.label}执行失败（${closeSignal || (code === 0 ? '模型返回错误' : `退出码 ${code}`)}）${detail ? `：\n${detail}` : ''}`));
         return;
       }
-      if (events.permissionDenied) {
-        reject(new Error(`${config.label} 权限配置明确拒绝了本次工具调用，请检查 TDDC/OpenCode 的 permission 配置`));
+      if (events.permissionDenied && !events.output) {
+        const tool = events.deniedTools?.length ? `（${events.deniedTools.join('、')}）` : '';
+        reject(new Error(`${config.label} 权限配置拒绝了本次工具调用${tool}，请检查${agent === 'claude' ? ' Claude 的工具权限及授权目录' : '当前执行引擎的 permission 配置'}`));
         return;
       }
       if (events.toolFailure && !events.output) {

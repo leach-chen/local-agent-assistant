@@ -8,6 +8,7 @@ let renderedConversationIds = '';
 let renderedDeviceState = '';
 let latestStatus = null;
 let updateCommand = '';
+const announcedUpdateVersions = new Set();
 let directAccessDirty = false;
 let credentialsDirty = false;
 let assistantFilePreviewSequence = 0;
@@ -108,6 +109,7 @@ function normalizeAssistantChat(value) {
     projectId: typeof value.projectId === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value.projectId) ? value.projectId : '',
     assistantTarget: typeof value.assistantTarget === 'string' ? value.assistantTarget : 'project',
     messages,
+    ...(value.followupSubmission && typeof value.followupSubmission.id === 'string' ? { followupSubmission: value.followupSubmission } : {}),
     ...(resumable ? { pendingResponse: pending } : {}),
     draft: typeof value.draft === 'string' ? value.draft.slice(0, 8000) : '',
     skillIds: normalizeAssistantSkillIds(value.skillIds),
@@ -141,6 +143,7 @@ for (const chat of assistantState.chats) if (chat.pendingResponse) {
   const pending = chat.pendingResponse;
   assistantRequestStates.set(chat.id, {
     requestId: pending.requestId || '', taskId: pending.taskId || '', background: pending.background === true,
+    currentTurnId: pending.currentTurnId, followupMode: pending.followupMode,
     projectId: pending.projectId ?? chat.projectId, streamedText: String(pending.text || ''),
     startedAt: Number(pending.startedAt) || Date.parse(pending.createdAt) || Date.now(), lastEventAt: Date.now(),
     status: '正在恢复后台任务…', recovering: true, executionSteps: pending.executionTrace?.steps || [],
@@ -186,15 +189,35 @@ async function request(path, options = {}) {
   return data;
 }
 
-async function refreshUpdateStatus(force = false) {
+function npmUpdateCommand(packageName) {
+  const platform = navigator.userAgentData?.platform || navigator.platform || '';
+  const isMac = /mac/i.test(platform) && !(navigator.maxTouchPoints > 1);
+  return `${isMac ? 'sudo ' : ''}npm install -g ${packageName}@latest --registry=https://registry.npmjs.org/`;
+}
+
+async function showUpdateNotification(update, repeat = false) {
+  if (!repeat && announcedUpdateVersions.has(update.latestVersion)) return;
+  announcedUpdateVersions.add(update.latestVersion);
+  const command = npmUpdateCommand(update.packageName);
+  await window.siteDialog.prompt(`当前版本 v${update.currentVersion}，发现新版本 v${update.latestVersion}。可在本机终端执行以下命令升级，完成后重启服务。`, command, {
+    title: `发现新版本 v${update.latestVersion}`, inputLabel: '升级命令', readOnly: true,
+    cancelLabel: '稍后再说', confirmLabel: '复制升级命令', submitBusyLabel: '正在复制…',
+    onSubmit: async value => {
+      try { await navigator.clipboard.writeText(value); }
+      catch { throw new Error('浏览器未允许自动复制，请手动复制上方命令。'); }
+    },
+  });
+}
+
+async function refreshUpdateStatus(force = false, { background = false, notify = false, repeatPrompt = false } = {}) {
   const status = byId('update-check-status');
   const button = byId('check-update-button');
-  if (force) {
+  if (force && !background) {
     status.textContent = '正在检查 npm 仓库…';
     button.disabled = true;
   }
   try {
-    const update = await request(`/api/update-status${force ? '?refresh=1' : ''}`);
+    const update = await request(`/api/update-status${force ? '?refresh=1' : ''}`, { cache: 'no-store' });
     const sidebarUpdate = byId('sidebar-update');
     const copyButton = byId('copy-update-command');
     sidebarUpdate.classList.toggle('update-available', update.updateAvailable);
@@ -203,7 +226,8 @@ async function refreshUpdateStatus(force = false) {
       status.textContent = `当前版本 v${update.currentVersion} · npm 上尚未发布`;
     } else if (update.state === 'ready' && update.updateAvailable) {
       status.textContent = `发现新版 v${update.latestVersion}`;
-      updateCommand = `npm install -g ${update.packageName}@latest --registry=https://registry.npmjs.org/`;
+      updateCommand = npmUpdateCommand(update.packageName);
+      if (notify) void showUpdateNotification(update, repeatPrompt).catch(() => {});
     } else if (update.state === 'ready') {
       status.textContent = `已是最新版本 v${update.currentVersion}`;
     } else if (update.state === 'error') {
@@ -214,7 +238,7 @@ async function refreshUpdateStatus(force = false) {
   } catch (error) {
     status.textContent = `检查失败：${error.message}`;
   } finally {
-    button.disabled = false;
+    if (!background) button.disabled = false;
   }
 }
 
@@ -462,7 +486,7 @@ function persistAssistantState() {
   for (const chat of assistantState.chats) {
     const state = assistantRequestStates.get(chat.id);
     if (state && !state.completed) chat.pendingResponse = { text: state.streamedText || '', projectId: state.projectId ?? chat.projectId,
-      requestId: state.requestId || '', taskId: state.taskId || '', background: state.background === true, startedAt: state.startedAt,
+      requestId: state.requestId || '', taskId: state.taskId || '', currentTurnId: state.currentTurnId, followupMode: state.followupMode, background: state.background === true, startedAt: state.startedAt,
       executionTrace: assistantTraceSnapshot(state, 'stopped'), createdAt: new Date(state.startedAt).toISOString() };
     else delete chat.pendingResponse;
   }
@@ -2039,14 +2063,20 @@ function createAssistantMessageAttachments(attachments, chatId) {
   return container;
 }
 
-function createAssistantGeneratedFiles(files, chatId) {
-  const container = document.createElement('section');
+function createAssistantGeneratedFiles(files, chatId, message = {}) {
+  const normalized = normalizeAssistantGeneratedFiles(files);
+  const container = document.createElement('details');
   container.className = 'assistant-generated-files';
-  const heading = document.createElement('strong');
+  container.open = message.filesExpanded === true;
+  container.addEventListener('toggle', () => { if (container.isConnected) message.filesExpanded = container.open; });
+  const heading = document.createElement('summary');
   heading.className = 'assistant-generated-files-heading';
-  heading.textContent = '生成文件';
+  const title = document.createElement('strong'); title.textContent = '相关文件';
+  const count = document.createElement('span'); count.textContent = `${normalized.length} 个`;
+  heading.append(title, count);
   container.append(heading);
-  for (const file of normalizeAssistantGeneratedFiles(files)) {
+  const list = document.createElement('div'); list.className = 'assistant-generated-files-list'; container.append(list);
+  for (const file of normalized) {
     const item = document.createElement('article');
     item.className = 'assistant-generated-file';
     const mark = document.createElement('span');
@@ -2055,9 +2085,9 @@ function createAssistantGeneratedFiles(files, chatId) {
     const detail = document.createElement('div');
     detail.className = 'assistant-generated-file-detail';
     const name = document.createElement('strong');
-    name.textContent = file.filename;
+    name.textContent = file.filename; name.title = file.path;
     const meta = document.createElement('small');
-    meta.textContent = `${file.previewable ? '可预览' : '可下载'} · ${formatAssistantFileSize(file.size)}`;
+    meta.textContent = formatAssistantFileSize(file.size);
     detail.append(name, meta);
     const actions = document.createElement('div');
     actions.className = 'assistant-generated-file-actions';
@@ -2082,32 +2112,25 @@ function createAssistantGeneratedFiles(files, chatId) {
     attach.addEventListener('click', () => void attachGeneratedFileToChat(file, chatId, attach));
     actions.append(attach);
     item.append(mark, detail, actions);
-    const pathDetails = document.createElement('details');
-    pathDetails.className = 'assistant-generated-file-path';
-    const summary = document.createElement('summary');
-    summary.textContent = file.sourceType === 'markdown-document' ? '查看存储位置' : '查看文件路径';
-    const pathRow = document.createElement('div');
-    const code = document.createElement('code');
-    code.textContent = file.path;
     const copy = document.createElement('button');
     copy.type = 'button';
-    copy.textContent = file.sourceType === 'markdown-document' ? '复制位置' : '复制路径';
+    copy.className = 'assistant-generated-file-copy-path';
+    copy.textContent = '⧉';
+    copy.title = `${file.sourceType === 'markdown-document' ? '复制位置' : '复制路径'}：${file.path}`;
+    copy.setAttribute('aria-label', file.sourceType === 'markdown-document' ? '复制位置' : '复制路径');
     copy.addEventListener('click', async () => {
-      const copyLabel = file.sourceType === 'markdown-document' ? '复制位置' : '复制路径';
       try {
         await navigator.clipboard.writeText(file.path);
-        copy.textContent = '已复制';
-        window.setTimeout(() => { copy.textContent = copyLabel; }, 1600);
+        copy.textContent = '✓';
+        window.setTimeout(() => { copy.textContent = '⧉'; }, 1600);
       } catch {
         await window.siteDialog.prompt('浏览器未允许自动复制，请手动复制文件路径。', file.path, {
           title: '文件路径', inputLabel: '完整路径', confirmLabel: '关闭', readOnly: true,
         });
       }
     });
-    pathRow.append(code, copy);
-    pathDetails.append(summary, pathRow);
-    item.append(pathDetails);
-    container.append(item);
+    actions.append(copy);
+    list.append(item);
   }
   return container;
 }
@@ -2151,8 +2174,8 @@ function updateAssistantAttachmentControls() {
   send.disabled = requestState?.stopping === true || requestState?.submittingFollowup === true || (activeBusy && !requestState?.taskId);
   send.hidden = false;
   send.innerHTML = activeBusy ? '<span aria-hidden="true">＋</span>补充' : '<span aria-hidden="true">➤</span>发送';
-  send.title = activeBusy ? '当前轮完成后，自动按顺序处理补充内容' : '发送消息';
-  byId('assistant-input').placeholder = activeBusy ? '可以继续补充，当前轮完成后自动处理…' : '发消息给在线助手，可粘贴图片或添加文件…';
+  send.title = activeBusy ? requestState?.followupMode === 'steer' ? '将补充要求交给正在执行的智能体' : '当前轮完成后，自动按顺序处理补充内容' : '发送消息';
+  byId('assistant-input').placeholder = activeBusy ? requestState?.followupMode === 'steer' ? '补充要求将交给当前任务，保留已有进度…' : '可以继续补充，当前轮完成后自动处理…' : '发消息给在线助手，可粘贴图片或添加文件…';
   stop.hidden = !activeBusy;
   stop.disabled = !requestState?.taskId || requestState?.stopping === true;
   stop.querySelector('span:last-child').textContent = requestState?.stopping ? '正在终止' : '终止';
@@ -2568,7 +2591,7 @@ function mergeAssistantFollowup(chat, followup, taskId) {
   let message = chat.messages.find(item => item.role === 'user' && item.followupId === followup.id);
   if (!message) {
     message = { role: 'user', text: followup.text || '', attachments: normalizeAssistantAttachments(followup.attachments),
-      projectId: chat.projectId, followupId: followup.id, taskId, createdAt: followup.createdAt, followupStatus: followup.status };
+      projectId: chat.projectId, followupId: followup.id, taskId, createdAt: followup.createdAt, followupStatus: followup.status, appliedTurnId: followup.appliedTurnId };
     chat.messages.push(message);
   }
   return message;
@@ -2584,8 +2607,10 @@ function saveAssistantTurn(chat, result, turnId, createdAt = new Date().toISOStr
     standingMemory: result.standingMemory || null,
     executionTrace: result.executionTrace ? normalizeAssistantExecutionTrace(result.executionTrace) : assistantTraceSnapshot(assistantRequestStates.get(chat.id)), createdAt };
   const userIndex = chat.messages.findIndex(item => item.role === 'user' && item.followupId === turnId);
+  const steeredIndex = chat.messages.findLastIndex(item => item.role === 'user' && item.taskId === taskId && item.appliedTurnId === turnId);
   const queuedIndex = chat.messages.findIndex(item => item.role === 'user' && item.taskId === taskId && item.followupId);
-  if (userIndex >= 0) chat.messages.splice(userIndex + 1, 0, message);
+  if (steeredIndex >= 0) chat.messages.splice(steeredIndex + 1, 0, message);
+  else if (userIndex >= 0) chat.messages.splice(userIndex + 1, 0, message);
   else if (queuedIndex >= 0) chat.messages.splice(queuedIndex, 0, message);
   else chat.messages.push(message);
 }
@@ -2595,7 +2620,9 @@ function syncAssistantFollowups(chatId, task) {
   if (!chat) return;
   for (const followup of task.followups || []) {
     const message = mergeAssistantFollowup(chat, followup, task.id);
-    message.followupStatus = followup.status;
+    const rank = { queued: 0, running: 1, steered: 1, completed: 2, cancelled: 2, 'delivery-failed': 2 };
+    if ((rank[followup.status] ?? 0) >= (rank[message.followupStatus] ?? 0)) message.followupStatus = followup.status;
+    if (followup.appliedTurnId) message.appliedTurnId = followup.appliedTurnId;
   }
   for (const turn of task.turns || []) saveAssistantTurn(chat, { ...turn.result, taskId: task.id }, turn.turnId, turn.createdAt);
 }
@@ -2647,8 +2674,23 @@ function renderAssistantMessages(pendingText) {
     role.append(speaker, time);
     if (message.followupId) {
       const label = document.createElement('span'); label.className = 'assistant-followup-status';
-      label.textContent = ({ queued: '补充 · 等待本轮完成', running: '补充 · 正在处理', completed: '补充 · 已处理', cancelled: '补充 · 未继续执行' })[message.followupStatus] || '补充';
+      label.textContent = ({ queued: '补充待执行', running: '正在执行补充', steered: '补充已加入当前任务', completed: '补充已完成', cancelled: '补充已取消', 'delivery-failed': '补充未确认送达' })[message.followupStatus] || '补充消息';
+      label.title = ({ queued: '已保存，将在当前轮完成后自动执行', running: '正在处理这条补充内容', steered: '已提交给当前正在执行的智能体，继续使用已有进度', completed: '这条补充内容已处理完成', cancelled: '这条补充已取消，不会继续执行', 'delivery-failed': '未确认送达，请核对任务结果后再决定是否重发' })[message.followupStatus] || '';
       role.append(label);
+      if (message.followupStatus === 'queued') {
+        const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'assistant-followup-cancel'; cancel.textContent = '取消'; cancel.setAttribute('aria-label', '取消补充');
+        cancel.addEventListener('click', async () => {
+          cancel.disabled = true;
+          try {
+            const response = await fetch(`/api/assistant/tasks/${encodeURIComponent(message.taskId)}/followups/${encodeURIComponent(message.followupId)}/cancel`, {
+              method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chatId: chat.id }),
+            });
+            const payload = await response.json(); if (!response.ok) throw new Error(payload.error || '取消失败');
+            syncAssistantFollowups(chat.id, payload.task); persistAssistantState();
+            if (activeAssistantChat().id === chat.id) renderAssistantMessages();
+          } catch (error) { if (activeAssistantChat().id === chat.id) byId('assistant-status').textContent = error.message; cancel.disabled = false; }
+        }); role.append(cancel);
+      }
     }
     const content = document.createElement('div');
     content.className = 'assistant-message-content';
@@ -2669,7 +2711,7 @@ function renderAssistantMessages(pendingText) {
     appendStandingMemoryWarning(item, message.standingMemory);
     if (message.text) item.append(content);
     if (message.attachments?.length) item.append(createAssistantMessageAttachments(message.attachments, chat.id));
-    if (message.generatedFiles?.length) item.append(createAssistantGeneratedFiles(message.generatedFiles, chat.id));
+    if (message.generatedFiles?.length) item.append(createAssistantGeneratedFiles(message.generatedFiles, chat.id, message));
     if (message.role === 'assistant' && message.knowledgeCandidate?.id && window.mountDevelopmentMemoryConfirmation) {
       const memory = document.createElement('div');
       item.append(memory);
@@ -2790,7 +2832,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
         renderAssistantProjectContext();
       }
       const state = assistantRequestStates.get(chatId);
-      if (state) { state.taskId = payload.taskId || ''; state.standingMemory = payload.standingMemory || null; state.startedAt = Math.min(state.startedAt, Number(payload.startedAt) || state.startedAt); }
+      if (state) { state.taskId = payload.taskId || ''; state.currentTurnId = payload.turnId || state.requestId; state.standingMemory = payload.standingMemory || null; state.startedAt = Math.min(state.startedAt, Number(payload.startedAt) || state.startedAt); }
       updateAssistantAttachmentControls();
       if (assistantState.activeChatId === chatId) {
         byId('assistant-status').textContent = state?.status || '';
@@ -2820,9 +2862,34 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
     } else if (eventName === 'interaction') {
       const interaction = payload.interaction;
       mergeAssistantInteractions(chatId, interaction ? [interaction] : []);
+    } else if (['followup', 'followup-update', 'turn-start', 'turn-done', 'control'].includes(eventName)) {
+      const chat = assistantState.chats.find(item => item.id === chatId);
+      const state = assistantRequestStates.get(chatId);
+      if (!chat || !state) return;
+      if (eventName === 'control') state.followupMode = payload.mode;
+      if (eventName === 'followup') mergeAssistantFollowup(chat, payload, state.taskId);
+      if (eventName === 'followup-update') {
+        const message = chat.messages.find(item => item.followupId === payload.id);
+        if (message) { message.followupStatus = payload.status; message.appliedTurnId = payload.appliedTurnId; }
+      }
+      if (eventName === 'turn-done') {
+        saveAssistantTurn(chat, payload.result, payload.turnId, payload.createdAt);
+        for (const message of chat.messages) if (message.followupId === payload.turnId || (message.appliedTurnId === payload.turnId && message.taskId === state.taskId)) message.followupStatus = 'completed';
+      }
+      if (eventName === 'turn-start') {
+        state.currentTurnId = payload.turnId; state.streamedText = ''; state.executionSteps = []; state.progressSteps = [];
+        state.startedAt = payload.startedAt; state.lastEventAt = payload.startedAt; state.interactions = []; state.executionTruncated = false;
+        state.status = '正在处理补充内容…';
+        const message = chat.messages.find(item => item.followupId === payload.turnId);
+        if (message) message.followupStatus = 'running';
+      }
+      persistAssistantState(); updateAssistantAttachmentControls();
+      if (assistantState.activeChatId === chatId) renderAssistantMessages();
     } else if (eventName === 'done') {
       result = payload;
     } else if (eventName === 'error') {
+      const state = assistantRequestStates.get(chatId);
+      if (state) { state.terminalStatus = payload.stopped ? 'stopped' : 'failed'; if (payload.stopped) state.stopping = true; }
       throw new Error(payload.error || '智能体处理失败');
     }
     if (['start', 'delta', 'progress'].includes(eventName)) scheduleAssistantProgressSave();
@@ -2878,7 +2945,9 @@ async function waitForAssistantBackgroundResult(chatId) {
       state.status = '正在等待后台任务登记…';
     } else {
       state.taskId = task.id; state.background = true; state.projectId = task.projectId;
-      state.startedAt = task.startedAt; state.lastEventAt = task.lastActivityAt || task.startedAt;
+      syncAssistantFollowups(chatId, task);
+      state.currentTurnId = task.currentTurnId; state.followupMode = task.followupMode;
+      state.startedAt = task.turnStartedAt || task.startedAt; state.lastEventAt = task.lastActivityAt || task.startedAt;
       state.streamedText = task.text || ''; state.executionSteps = task.steps || [];
       state.executionTruncated = task.truncated === true; state.standingMemory = task.standingMemory || null;
       state.status = task.progress || '任务正在后台执行…';
@@ -2936,6 +3005,45 @@ async function refreshAssistantAgentLabel() {
   }
 }
 
+async function submitAssistantFollowup(chat, state, text, attachments) {
+  if (!state.taskId || state.stopping || state.submittingFollowup) return;
+  const signature = JSON.stringify([state.taskId, text, attachments.map(item => item.id)]);
+  const previous = chat.followupSubmission;
+  const id = previous?.signature === signature ? previous.id : newAssistantChatId();
+  chat.followupSubmission = { id, signature };
+  state.submittingFollowup = true; persistAssistantState(); updateAssistantAttachmentControls();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 40_000);
+  try {
+    const data = await request(`/api/assistant/tasks/${encodeURIComponent(state.taskId)}/followups`, {
+      method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ chatId: chat.id, requestId: id, text, attachmentIds: attachments.map(item => item.id) }),
+    });
+    mergeAssistantFollowup(chat, data.followup, state.taskId);
+    if (data.task) syncAssistantFollowups(chat.id, data.task);
+    delete chat.followupSubmission;
+    chat.updatedAt = new Date().toISOString();
+    if (chat.draft.trim() === text) chat.draft = '';
+    if (assistantState.activeChatId === chat.id) {
+      if (byId('assistant-input').value.trim() === text) byId('assistant-input').value = '';
+      const ids = new Set(attachments.map(item => item.id));
+      assistantPendingAttachments = assistantPendingAttachments.filter(item => !ids.has(item.id));
+      renderPendingAssistantAttachments();
+      byId('assistant-status').textContent = ({
+        steered: '补充要求已提交当前任务，将在后续执行中处理。',
+        completed: '补充内容已处理。', cancelled: '任务已结束，此条补充未继续执行。',
+        'delivery-failed': '补充未确认送达，请核对当前任务结果；为避免重复执行，未自动重发。',
+      })[data.followup.status] || '补充内容已保存，将在本轮完成后自动处理。';
+    }
+  } catch (error) {
+    if (assistantState.activeChatId === chat.id) byId('assistant-status').textContent = `补充未确认送达：${error.message}。内容已保留，可重试发送。`;
+  } finally {
+    clearTimeout(timer); state.submittingFollowup = false;
+    persistAssistantState(); updateAssistantAttachmentControls();
+    if (assistantState.activeChatId === chat.id) renderAssistantMessages();
+  }
+}
+
 byId('assistant-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const input = byId('assistant-input');
@@ -2949,6 +3057,8 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   if ((!text && !assistantPendingAttachments.length) || sendButton.disabled) return;
   const chat = activeAssistantChat();
   const attachments = assistantPendingAttachments.map((attachment) => ({ ...attachment }));
+  const running = assistantRequestStates.get(chat.id);
+  if (running) { await submitAssistantFollowup(chat, running, text, attachments); return; }
   const skillIds = [...chat.skillIds];
   chat.assistantTarget = byId('assistant-target-select').value || 'project';
   chat.messages.push({ role: 'user', text, attachments, projectId: chat.projectId, createdAt: new Date().toISOString() });
@@ -2997,17 +3107,7 @@ async function executeAssistantRequest(chat, execute) {
     assistantRequestStates.get(chat.id).completed = true;
     const replaced = assistantRequestStates.get(chat.id).replacedMessage;
     if (replaced) chat.messages = chat.messages.filter(message => message !== replaced);
-    chat.messages.push({
-      role: 'assistant',
-      projectId: assistantRequestStates.get(chat.id)?.projectId ?? chat.projectId,
-      text: typeof result.text === 'string' ? result.text : '',
-      taskId: result.taskId || assistantRequestStates.get(chat.id)?.taskId,
-      generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles),
-      knowledgeCandidate: result.knowledgeCandidate || null,
-      standingMemory: result.standingMemory || null,
-      executionTrace: result.executionTrace ? normalizeAssistantExecutionTrace(result.executionTrace) : assistantTraceSnapshot(assistantRequestStates.get(chat.id)),
-      createdAt: new Date().toISOString(),
-    });
+    saveAssistantTurn(chat, result, result.turnId);
     chat.messages = chat.messages.slice(-200);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
@@ -3023,6 +3123,7 @@ async function executeAssistantRequest(chat, execute) {
   } catch (error) {
     if (assistantPageLeaving) return;
     const state = assistantRequestStates.get(chat.id); if (state) state.completed = true;
+    for (const message of chat.messages) if (message.taskId === state?.taskId && ['queued', 'running', 'steered'].includes(message.followupStatus)) message.followupStatus = 'cancelled';
     if (state?.replacedMessage) chat.messages = chat.messages.filter(message => message !== state.replacedMessage);
     const interrupted = !state?.terminalStatus && !state?.stopping && (error.name === 'AbortError' || /network|Failed to fetch|连接.*中断/i.test(error.message));
     chat.messages.push({ role: interrupted ? 'assistant' : 'error', projectId: state?.projectId ?? chat.projectId, taskId: state?.taskId, requestId: state?.requestId,
@@ -3036,6 +3137,7 @@ async function executeAssistantRequest(chat, execute) {
   } finally {
     if (assistantPageLeaving) return;
     assistantRequestStates.delete(chat.id);
+    persistAssistantState();
     renderAssistantConversations();
     renderAssistantProjectContext();
     updateAssistantAttachmentControls();
@@ -3660,7 +3762,7 @@ byId('clear-messages').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
-byId('check-update-button').addEventListener('click', () => refreshUpdateStatus(true));
+byId('check-update-button').addEventListener('click', () => refreshUpdateStatus(true, { notify: true, repeatPrompt: true }));
 byId('copy-update-command').addEventListener('click', async () => {
   if (!updateCommand) return;
   try {
@@ -4143,9 +4245,15 @@ if (window.EventSource) {
 }
 
 refresh();
-refreshUpdateStatus();
+function scheduleInitialUpdateCheck() {
+  const check = () => void refreshUpdateStatus(true, { background: true, notify: true });
+  if (window.requestIdleCallback) window.requestIdleCallback(check, { timeout: 2000 });
+  else window.setTimeout(check, 0);
+}
+if (document.readyState === 'complete') scheduleInitialUpdateCheck();
+else window.addEventListener('load', scheduleInitialUpdateCheck, { once: true });
 window.setInterval(refresh, 2500);
-window.setInterval(() => refreshUpdateStatus(true), 6 * 60 * 60 * 1000);
+window.setInterval(() => refreshUpdateStatus(true, { background: true, notify: true }), 6 * 60 * 60 * 1000);
 
 window.addEventListener('themechange', () => {
   const diagrams = [...document.querySelectorAll('[data-mermaid-source]')];

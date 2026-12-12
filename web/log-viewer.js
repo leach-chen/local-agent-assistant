@@ -945,7 +945,9 @@
   page.addEventListener('dragover', (event) => { if ([...event.dataTransfer.types].includes('Files')) { event.preventDefault(); page.classList.add('log-drag-over'); } });
   page.addEventListener('dragleave', (event) => { if (!page.contains(event.relatedTarget)) page.classList.remove('log-drag-over'); });
   page.addEventListener('drop', async (event) => {
-    event.preventDefault(); page.classList.remove('log-drag-over');
+    if (![...event.dataTransfer.types].includes('Files')) return;
+    // Handle file drops before the editor can insert their text into the open document.
+    event.preventDefault(); event.stopPropagation(); page.classList.remove('log-drag-over');
     const items = [...event.dataTransfer.items].filter(item => item.kind === 'file');
     const handles = items.map(item => typeof item.getAsFileSystemHandle === 'function' ? item.getAsFileSystemHandle().catch(() => null) : Promise.resolve(null));
     const files = items.map(item => item.getAsFile());
@@ -953,7 +955,7 @@
       ? window.LocalTextFiles.discover(files.filter(Boolean)).catch(() => []) : null;
     const entries = await Promise.all(handles);
     void openFiles(entries.map((entry, i) => entry?.kind === 'file' ? entry : files[i]).filter(Boolean), locations);
-  });
+  }, true);
   setInterval(() => { if (document.visibilityState === 'visible' && location.hash === '#logs') for (const tab of tabs) if (tab.follow) void refresh(tab); }, 2000);
   window.addEventListener('hashchange', () => { if (location.hash === '#logs') { active?.editor?.view.requestMeasure(); void drawRows(); void drawRows(true); if (active?.follow) void refresh(); } else if (active) void persistTab(active); });
   window.addEventListener('beforeunload', (event) => { if (tabs.some(tab => tab.persistPending || tab.persistError)) { event.preventDefault(); event.returnValue = ''; for (const tab of tabs) if (tab.persistPending) void persistTab(tab); } });

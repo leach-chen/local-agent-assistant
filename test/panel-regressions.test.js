@@ -1,0 +1,139 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { ExecutionStore } = require('../src/execution-store');
+const { ExecutionEngine } = require('../src/execution-engine');
+const { createMcpInvocation } = require('../src/builtin-mcp-registry');
+const { buildArgs } = require('../src/agent-runner');
+const { createMcpToolRuntime } = require('../src/mcp-tool-runtime');
+const { ConfigStore } = require('../src/config-store');
+const { createApp } = require('./helpers/create-app');
+const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(file => fs.existsSync(file));
+
+test('analysis and writing never resume or replace any native chat session', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-sessions-'));
+  const store = new ExecutionStore(directory); t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  store.saveSettings({ agent: 'claude', enabledMcps: [] });
+  const calls = [];
+  const engine = new ExecutionEngine({ store, agentRunner: async options => { calls.push(options); return { output: 'ok', sessionId: options.sessionId || `native-${calls.length}` }; } });
+  await engine.assistantChat('项目 A', 'assistant-chat-aaaaaaaa');
+  await engine.textAnalysis('日志 A');
+  await engine.markdownWriting('文档 B');
+  await engine.textAnalysis('日志 C');
+  await engine.assistantChat('项目 B', 'assistant-chat-bbbbbbbb');
+  await engine.assistantChat('继续 A', 'assistant-chat-aaaaaaaa');
+  await engine.assistantChat('继续 B', 'assistant-chat-bbbbbbbb');
+  assert.deepEqual(calls.map(call => call.sessionId), ['', '', '', '', '', 'native-1', 'native-5']);
+  assert.equal(calls[1].mcpContext.toolScope, 'analysis');
+  assert.equal(calls[2].mcpContext.toolScope, 'writing');
+});
+
+test('noninteractive MCP permissions include only active namespaces and scoped Claude uses dedicated tools', () => {
+  const context = { directory: os.tmpdir(), toolScope: 'writing', allowedDirectories: ['C:/work/one', 'C:/work/two'], markdownWriting: { type: 'http', url: 'http://127.0.0.1:1234/mcp' }, assistantInteraction: { chatId: 'md-ai-12345678', taskId: 'panel-task-12345678' }, customMcps: [{ id: 'inactive', enabled: false, command: 'node' }] };
+  const ids = ['__markdown_writing', '__assistant_interaction'];
+  const claude = createMcpInvocation('claude', ids, context);
+  assert.equal(claude.args.filter(value => value === '--allowedTools').length, 1);
+  const allowed = claude.args[claude.args.indexOf('--allowedTools') + 1];
+  assert.match(allowed, /mcp____markdown_writing__read_document/); assert.match(allowed, /mcp____markdown_writing__update_document/);
+  assert.match(allowed, /mcp____assistant_interaction__local_agent_request_user_confirmation/); assert.doesNotMatch(allowed, /inactive|playwright|__\*/);
+  assert.equal(claude.args[claude.args.indexOf('--tools') + 1], '');
+  assert.deepEqual(claude.args.slice(claude.args.indexOf('--add-dir') + 1), context.allowedDirectories);
+  const readonly = buildArgs('claude', '', 'review', '', false, [], { readOnly: true, autoApprovePermissions: true });
+  assert.equal(readonly[readonly.indexOf('--permission-mode') + 1], 'dontAsk');
+  for (const agent of ['opencode', 'tddc']) {
+    const config = JSON.parse(createMcpInvocation(agent, ['local-agent', ...ids], context).env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual(config.permission, { 'local-agent_*': 'allow', '__assistant_interaction_*': 'allow', '__markdown_writing_*': 'allow' });
+    assert.equal(Object.hasOwn(config.permission, '*'), false);
+  }
+  assert.notEqual(buildArgs('tddc', '', 'first')[3], buildArgs('tddc', '', 'second')[3]);
+});
+
+async function browserFixture(t, agentRunner) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'panel-regression-ui-'));
+  const root = path.join(directory, 'files'); fs.mkdirSync(root);
+  const app = createApp({ store: new ConfigStore(path.join(directory, 'state')), localDirectoryPicker: async () => root, listener: { client: null, async start() {}, async stop() {} }, agentRunner });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const browser = await require('playwright-core').chromium.launch({ headless: true, executablePath: executable });
+  t.after(async () => { for (const task of app.assistantTasks.values()) task.controller.abort(); await browser.close(); app.terminal.close(); await app.workerClient?.stop(); app.workerBroker?.close(); app.server.closeAllConnections(); await new Promise(resolve => app.server.close(resolve)); app.automation.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+  return { app, page, root, base: `http://127.0.0.1:${app.server.address().port}` };
+}
+
+for (const panel of ['analysis', 'writing']) test(`${panel}: real confirmation MCP opens a dialog and timestamps and execution persist after reload`, { skip: !executable, timeout: 60000 }, async t => {
+  const { app, page, base } = await browserFixture(t, async options => {
+    options.onProgress?.('正在检查当前文档');
+    for (let i = 1; i <= 8; i++) options.onProgress?.(`校验步骤 ${i}`);
+    const runtime = await createMcpToolRuntime(options.enabledMcps, options.mcpContext, { signal: options.signal });
+    try {
+      assert.deepEqual(runtime.startupErrors, []);
+      const answer = await runtime.callTool('local_agent_request_user_confirmation', { title: '选择处理方案', message: '请确认本次使用的方案', choices: [{ id: 'proceed', label: '采用当前方案' }, { id: 'cancel', label: '取消处理' }] });
+      assert.equal(answer.isError, false); assert.match(answer.content, /proceed/);
+      options.onProgress?.('确认完成，继续处理');
+      return { output: '本轮已完成', sessionId: 'must-not-be-shared' };
+    } finally { runtime.close(); }
+  });
+  const prefix = panel === 'analysis' ? 'log-ai' : 'markdown-ai';
+  const document = app.automation.saveMarkdownDocument({ title: '确认测试', content: '# 内容', categoryId: '' });
+  let analysisInitialized = false;
+  const open = async () => {
+    await page.goto(base + (panel === 'analysis' ? '/#logs' : '/#markdown'));
+    if (panel === 'analysis') {
+      if (!analysisInitialized) { await page.locator('#log-file-menu > summary').click(); await page.locator('#log-new').click(); analysisInitialized = true; }
+      await page.waitForFunction(() => !document.querySelector('#log-ai-toggle').disabled);
+      if (!await page.locator('#log-ai-panel').isVisible()) await page.locator('#log-ai-toggle').click();
+    } else { await page.getByTitle('打开 确认测试', { exact: true }).click(); if (!await page.locator('#markdown-ai-panel').isVisible()) await page.locator('#markdown-ai-toggle').click(); }
+  };
+  await open();
+  await page.locator(`#${prefix}-question`).fill('需要我确认后再继续'); await page.locator(`#${prefix}-question`).press('Enter');
+  const dialog = page.locator('.ai-task-confirmation-dialog[open]'); await dialog.waitFor();
+  assert.equal(await page.locator(`#${prefix}-messages .ai-message-execution[data-running="true"]`).count(), 1);
+  await page.waitForFunction(id => document.querySelector(`#${id}-messages .ai-message-execution`).open, prefix);
+  const [pending] = app.automation.listAssistantInteractions({ status: 'pending' });
+  const wrong = await page.request.post(base + `/api/assistant/interactions/${pending.id}/respond`, { data: { chatId: 'assistant-chat-unrelated', choiceId: 'proceed' } });
+  assert.equal(wrong.status(), 404);
+  await dialog.getByRole('button', { name: '采用当前方案', exact: true }).click();
+  await page.waitForFunction(id => document.querySelector(`#${id}-stop`).hidden && document.querySelector(`#${id}-messages`).textContent.includes('本轮已完成'), prefix);
+  const messages = page.locator(`#${prefix}-messages`);
+  assert.equal(await messages.locator('.ai-message-execution').evaluate(node => node.open), false);
+  assert.equal(await messages.locator('time').count(), 2);
+  assert.match(await messages.textContent(), /已选择：采用当前方案/);
+  await messages.locator('.ai-message-execution summary').click();
+  assert.equal(await messages.locator('.ai-message-execution').evaluate(node => node.open), true);
+  assert.match(await messages.textContent(), /正在检查当前文档[\s\S]*确认完成，继续处理/);
+  for (let i = 1; i <= 8; i++) assert.match(await messages.textContent(), new RegExp(`校验步骤 ${i}`));
+  const traceCount = await messages.locator('.ai-message-execution li').count(); assert.ok(traceCount >= 10);
+  assert.match(await messages.locator('time').first().textContent(), /^\d{2}:\d{2}$/);
+  assert.equal(await messages.locator('.ai-message-body time').count(), 0);
+  assert.equal(await messages.locator('.ai-message-meta .ai-message-copy').count(), 0);
+  assert.equal(await messages.locator('.ai-message-actions .ai-message-copy').count(), 2);
+  assert.ok(await messages.locator('.assistant .ai-message-execution').evaluate(node => node === node.parentElement.firstElementChild));
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { window.copiedPanelMessage = text; } } }));
+  await messages.locator('.assistant .ai-message-copy').click();
+  assert.equal(await page.evaluate(() => window.copiedPanelMessage), '本轮已完成');
+  if (panel === 'analysis') await page.waitForTimeout(700);
+  await page.reload(); await open();
+  await page.waitForFunction(id => document.querySelectorAll(`#${id}-messages time`).length === 2, prefix);
+  assert.equal(await messages.locator('time').count(), 2);
+  assert.equal(await messages.locator('.ai-message-execution li').count(), traceCount);
+  assert.match(await messages.textContent(), /正在检查当前文档[\s\S]*确认完成，继续处理/);
+  assert.match(await messages.textContent(), /已选择：采用当前方案/);
+  assert.ok(app.automation.getMarkdownDocument(document.id));
+});
+
+test('MD documents and native directory previews render Mermaid and keep invalid syntax readable', { skip: !executable, timeout: 60000 }, async t => {
+  const { app, page, root, base } = await browserFixture(t, async () => ({ output: 'unused' }));
+  const content = '```mermaid\ngraph TD\n A[开始] --> B[完成]\n```';
+  app.automation.saveMarkdownDocument({ title: '流程图', content, categoryId: '' }); fs.writeFileSync(path.join(root, '流程.md'), content);
+  await page.goto(base + '/#markdown'); await page.getByTitle('打开 流程图', { exact: true }).click();
+  await page.locator('#markdown-preview .markdown-mermaid-diagram svg').waitFor();
+  assert.match(await page.locator('#markdown-preview svg').textContent(), /开始/);
+  await page.goto(base + '/#file-browser'); await page.locator('#file-browser-open').click();
+  await page.locator('.file-browser-entry').filter({ hasText: '流程.md' }).click();
+  await page.locator('.file-browser-markdown-preview .markdown-mermaid-diagram svg').waitFor();
+  await page.locator('.file-browser-editor').fill('```mermaid\nINVALID !! syntax\n```');
+  await page.locator('.file-browser-markdown-preview .diagram-error').waitFor();
+  assert.match(await page.locator('.diagram-error').textContent(), /INVALID !! syntax/);
+});

@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { READ_ATTACHMENT_TOOL, readAttachment } = require('./attachment-reader');
 
 const schema = properties => ({ type: 'object', properties, additionalProperties: false });
 const integer = { type: 'integer', minimum: 1 };
@@ -68,8 +69,9 @@ function boundedRows(rows, maxCharacters = 12000) {
   return { lines, limited };
 }
 
-async function createAnalysisTools({ roots = [], document = null, requestLog, onProgress = () => {}, onEvidence = () => {}, saveExperience = null, searchExperiences, readExperience, retrievalAllowed = true, signal }) {
+async function createAnalysisTools({ roots = [], document = null, attachments = [], requestLog, onProgress = () => {}, onEvidence = () => {}, saveExperience = null, searchExperiences, readExperience, retrievalAllowed = true, signal }) {
   let calls = 0; let bytes = 0; let sourceCounter = 0;
+  const availableTools = attachments.length ? [...TOOLS, READ_ATTACHMENT_TOOL] : TOOLS;
   const check = () => { if (signal?.aborted) throw new Error('分析已停止'); };
   const rootFor = id => { const root = roots.find(item => item.id === id); if (!root) throw new Error('知识库未关联或已取消关联'); return root; };
   const sources = new Map();
@@ -84,6 +86,11 @@ async function createAnalysisTools({ roots = [], document = null, requestLog, on
   };
   async function callTool(name, args = {}) {
     check(); if (++calls > 20 || bytes > 160000) throw new Error('本次检索已达上限，请缩小范围后继续提问');
+    if (name === 'read_attachment') {
+      if (typeof args.attachmentId !== 'string') throw new Error('附件标识无效');
+      onProgress('正在读取本次附加内容…');
+      return readAttachment(attachments, args.attachmentId);
+    }
     if (name === 'save_experience') {
       if (!saveExperience) throw new Error('用户本次没有要求保存经验；请先询问是否保存到问题沉淀');
       if (!savedExperience) {
@@ -170,7 +177,7 @@ async function createAnalysisTools({ roots = [], document = null, requestLog, on
     } catch (error) { if (!res.destroyed) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ error: error.message })); } }
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  const config = { type: 'stdio', command: process.execPath, args: [path.join(__dirname, 'text-analysis-mcp.js')], env: { TEXT_ANALYSIS_URL: `http://127.0.0.1:${server.address().port}/`, TEXT_ANALYSIS_TOKEN: token } };
+  const config = { type: 'stdio', command: process.execPath, args: [path.join(__dirname, 'text-analysis-mcp.js')], env: { TEXT_ANALYSIS_URL: `http://127.0.0.1:${server.address().port}/`, TEXT_ANALYSIS_TOKEN: token, TEXT_ANALYSIS_TOOLS: JSON.stringify(availableTools) } };
   const close = () => { server.closeAllConnections(); server.close(); };
   signal?.addEventListener('abort', close, { once: true });
   return { config, callTool, close() { signal?.removeEventListener('abort', close); close(); } };

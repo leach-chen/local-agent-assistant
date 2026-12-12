@@ -11,7 +11,6 @@
     let knowledgeBases = [];
     let knowledgeKey = '';
     let knowledgeData = null;
-    const progressCard = byId('progress');
     let renderedMessages = [];
     let refreshTimer;
     let limits = { characters: 8000, lines: 120, historyCharacters: 4000 };
@@ -22,14 +21,13 @@
     const previewDetails = byId('preview').closest('details');
     const defaultQuestion = '请梳理这段日志的执行过程，分析异常原因，引用关键行号并给出下一步排查建议。';
     const newId = () => `text-ai-${globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)}`;
-    const state = tab => tab.ai ||= { open: false, context: null, messages: [], question: '', contextLines: 10, chatId: newId(), status: '' };
+    const state = tab => tab.ai ||= { open: false, sourceCollapsed: false, composerCollapsed: false, context: null, messages: [], attachments: [], question: '', contextLines: 10, chatId: newId(), status: '' };
     const save = tab => { if (!tab.closed) persist(tab); };
     function update() {
       clearTimeout(refreshTimer); refreshTimer = null;
       const tab = getActive();
       const data = tab ? state(tab) : null;
       const busy = tab && (running.has(tab) || preparing.has(tab));
-      updateProgress(tab);
       byId('toggle').disabled = !tab?.ready;
       byId('toggle').setAttribute('aria-expanded', String(Boolean(data?.open)));
       byId('results-inline').disabled = !tab?.ready || Boolean(busy);
@@ -49,14 +47,21 @@
         byId('context').value = String(data.contextLines ?? 10);
         previewDetails.open = Boolean(data.previewOpen);
         renderedTab = tab;
+        attachmentManager?.set(data.attachments, data.chatId);
       }
+      byId('panel').classList.toggle('source-collapsed', Boolean(data.sourceCollapsed));
+      byId('panel').classList.toggle('composer-collapsed', Boolean(data.composerCollapsed));
+      byId('toggle-source').setAttribute('aria-expanded', String(!data.sourceCollapsed));
+      byId('toggle-source').textContent = data.sourceCollapsed ? '展开日志信息' : '收起日志信息';
+      byId('toggle-composer').setAttribute('aria-expanded', String(!data.composerCollapsed));
+      byId('toggle-composer').textContent = data.composerCollapsed ? '展开输入区' : '收起输入区';
       byId('agent').textContent = data.agent || metadata;
       renderKnowledge(data, busy);
       byId('file').textContent = `关联日志：${tab.file.name}`;
       const context = data.context;
       const source = context?.kind === 'file' ? (context.limited ? '当前文件（抽样）' : '当前文件') : context?.kind === 'results' ? '搜索结果' : '选中文字';
       byId('scope').textContent = context ? `分析来源：${source} · 已加入 ${context.lines.length} 行（原文第 ${context.lines[0].line}–${context.lines.at(-1).line} 行）· ${context.lines.reduce((count, row) => count + row.text.length, 0).toLocaleString()} 字符` : `本会话已关联当前日志，共 ${(tab.editor?.lineCount || tab.meta?.lineCount || 1).toLocaleString()} 行。AI 根据问题按需检索，普通聊天不读取正文。`;
-      const warning = context && (context.revision !== tab.revision ? (context.kind === 'file' ? '文件已修改，下次提问会读取最新日志。旧回复的行号引用已暂停跳转。' : '文件已修改，当前问答仍基于之前的片段。请重新选取分析范围，行号引用已暂停跳转。') : context.limited ? `片段超过单次分析范围，已截取最多 ${context.limits?.lines || 400} 行、${context.limits?.characters || 60000} 字符；截断的长行已标注，请先核对预览。` : '');
+      const warning = context && (context.revision !== tab.revision ? (context.kind === 'file' ? '文件已修改，下次提问会读取最新日志。旧回复仍可按当前文件行号跳转，内容可能已有偏移。' : '文件已修改，当前问答仍基于之前的片段。请重新选取分析范围；旧引用仍可跳转，内容可能已有偏移。') : context.limited ? `片段超过单次分析范围，已截取最多 ${context.limits?.lines || 400} 行、${context.limits?.characters || 60000} 字符；截断的长行已标注，请先核对预览。` : '');
       byId('warning').textContent = warning || ''; byId('warning').hidden = !warning;
       byId('preview').textContent = context ? context.lines.map(row => `${row.line}\t${row.text}${row.truncated ? ' …〔本行已截断〕' : ''}`).join('\n') : '';
       byId('preview-actions').hidden = !context;
@@ -64,7 +69,8 @@
       for (const name of ['context', 'clear']) byId(name).disabled = Boolean(busy);
       byId('context').disabled = Boolean(busy) || !context || context.kind === 'file';
       byId('question').disabled = Boolean(busy);
-      byId('send').disabled = Boolean(busy) || !tab?.ready;
+      byId('send').disabled = Boolean(busy) || !tab?.ready || attachmentManager?.busy();
+      attachmentManager?.setDisabled(Boolean(busy));
       byId('send').title = context ? '' : '按问题需要检索当前日志和关联知识库';
       byId('send').textContent = running.has(tab) ? '分析中…' : preparing.has(tab) ? '正在准备…' : data.messages?.some(turn => turn.role === 'assistant' && turn.text && !turn.error) ? '继续提问' : '开始分析';
       byId('stop').hidden = !running.has(tab);
@@ -74,7 +80,7 @@
     function renderMessages(tab) {
       const data = state(tab); const list = byId('messages');
       const job = running.get(tab);
-      if (messageTab === tab && messageContext === data.context && messageJob === job && renderedMessages.length === data.messages.length && renderedMessages.every((message, index) => message.role === data.messages[index].role && message.text === data.messages[index].text && message.error === data.messages[index].error && message.evidence === data.messages[index].evidence && message.savedExperience === data.messages[index].savedExperience)) return;
+      if (messageTab === tab && messageContext === data.context && messageJob === job && renderedMessages.length === data.messages.length && renderedMessages.every((message, index) => message.role === data.messages[index].role && message.text === data.messages[index].text && message.error === data.messages[index].error && message.evidence === data.messages[index].evidence && message.savedExperience === data.messages[index].savedExperience && message.executionSteps === data.messages[index].executionSteps && message.uiRevision === data.messages[index].uiRevision)) return;
       messageTab = tab; messageContext = data.context; messageJob = job; renderedMessages = data.messages.map(message => ({ ...message }));
       const bottom = list.scrollHeight - list.clientHeight - list.scrollTop < 70;
       list.replaceChildren();
@@ -84,8 +90,7 @@
         list.append(hint);
       }
       for (const message of data.messages || []) {
-        if (job?.answer === message) list.append(progressCard);
-        if (!message.text && !message.error && !message.savedExperience) continue;
+        if (!message.text && !message.error && !message.savedExperience && !message.executionSteps?.length && !message.interactions?.length) continue;
         const item = document.createElement('div'); item.className = `text-ai-message ${message.role}`;
         if (message.role === 'user' || !window.marked || !window.DOMPurify) item.textContent = message.text;
         else {
@@ -99,8 +104,8 @@
               if (!log?.lines.some(row => row.line === line)) { link.replaceWith(document.createTextNode(link.textContent)); continue; }
               link.addEventListener('click', event => {
                 event.preventDefault();
-                if (tab.revision !== log.revision) { data.status = '文件已修改，请重新提问后再跳转。'; update(); return; }
                 jump(tab, line);
+                if (tab.revision !== log.revision) { data.status = '文件已修改，已按当前文件行号定位，内容可能已有偏移。'; update(); }
               });
             } else if (/^#text-ai-code-/.test(link.getAttribute('href') || '')) {
               const id = link.getAttribute('href').slice('#text-ai-code-'.length);
@@ -116,28 +121,19 @@
           }
         }
         if (message.error) { const error = document.createElement('p'); error.className = 'text-ai-message-error'; error.textContent = message.error; item.append(error); }
+        window.AiPanelAttachments.renderMessage(item, message.attachments, message.attachmentChatId || data.chatId);
         if (message.savedExperience) { const link = document.createElement('a'); link.href = '#experiences'; link.textContent = `已保存到问题沉淀：${message.savedExperience.title}`; item.append(link); }
+        window.AiTaskUI?.render(item, message, { running: job?.answer === message });
         list.append(item);
       }
-      if (!job) list.append(progressCard);
       if (bottom) list.scrollTop = list.scrollHeight;
     }
-    function updateProgress(tab) {
-      const job = tab && running.get(tab);
-      progressCard.hidden = !job;
-      if (!job) return;
-      byId('progress-stage').textContent = job.phase || '正在分析…';
-      const seconds = Math.max(0, Math.floor((Date.now() - job.startedAt) / 1000));
-      byId('progress-elapsed').textContent = seconds < 60 ? `已用时 ${seconds} 秒` : `已用时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
-      byId('progress-steps').replaceChildren(...job.steps.slice(-3).map(text => { const item = document.createElement('li'); item.textContent = text; return item; }));
-    }
-    function progress(tab, job, phase) {
+    function progress(tab, job, phase, step) {
       const text = String(phase || '').trim().slice(0, 200); if (!text) return;
       job.phase = text;
-      if (job.steps.at(-1) !== text) job.steps.push(text);
-      job.steps = job.steps.slice(-5);
+      window.AiTaskUI?.record(job.answer, text, step);
       state(tab).status = text;
-      if (tab === getActive()) { updateProgress(tab); byId('status').textContent = text; }
+      if (tab === getActive()) { renderMessages(tab); byId('status').textContent = text; }
     }
     async function prepare(kind, sourceSelection) {
       const tab = getActive(); if (!tab?.ready || running.has(tab) || preparing.has(tab)) return;
@@ -147,7 +143,9 @@
         const selection = kind === 'selection' ? sourceSelection || data.sourceSelection : null;
         const context = await capture(tab, kind, Number(data.contextLines ?? 10), limits, selection);
         if (tab.closed) return;
-        data.context = context; data.messages = []; data.chatId = newId(); data.question = defaultQuestion;
+        const previousChatId = data.chatId;
+        data.context = context; data.messages = []; data.attachments = []; data.chatId = newId(); data.question = defaultQuestion;
+        attachmentManager.set([], data.chatId); void window.AiPanelAttachments.clearChat(previousChatId).catch(() => {});
         data.previewOpen = true;
         data.sourceSelection = selection ? { from: selection.from, to: selection.to, revision: selection.revision } : null;
         data.status = '片段仅在点击分析后发送。';
@@ -167,19 +165,18 @@
     async function send(event) {
       event.preventDefault();
       const tab = getActive(); if (!tab?.ready || running.has(tab) || preparing.has(tab)) return;
-      const data = state(tab); const question = byId('question').value.trim();
+      const data = state(tab); const attachments = attachmentManager.get(); const question = byId('question').value.trim() || (attachments.length ? '请结合本次附件内容分析。' : '');
       if (!question) { data.status = '请输入问题后再发送。'; update(); byId('question').focus(); return; }
       if (data.context && data.context.kind !== 'file' && data.context.revision !== tab.revision) { data.status = '文件已修改，请重新选取分析范围或清空发送内容后再提问。'; update(); return; }
       if (data.context?.kind === 'file') data.context = null;
       const history = historyFor(data.messages);
       data.previewOpen = false; previewDetails.open = false;
-      data.messages.push({ role: 'user', text: question });
-      const answer = { role: 'assistant', text: '' }; data.messages.push(answer);
+      data.messages.push({ role: 'user', text: question, attachments, attachmentChatId: data.chatId, createdAt: new Date().toISOString() });
+      const answer = { role: 'assistant', text: '', createdAt: new Date().toISOString() }; data.messages.push(answer);
       data.messages = data.messages.slice(-16);
-      data.question = ''; byId('question').value = '';
+      data.question = ''; data.attachments = []; attachmentManager.set([], data.chatId); byId('question').value = '';
       const job = { controller: new AbortController(), taskId: '', stopped: false, startedAt: Date.now(), phase: '', steps: [], answer }; running.set(tab, job);
       progress(tab, job, '正在准备问题…');
-      job.timer = setInterval(() => { if (tab === getActive()) updateProgress(tab); }, 1000);
       update(); save(tab);
       let completed = false;
       try {
@@ -189,9 +186,11 @@
         const document = { name: tab.file.name.slice(0, 255), revision: tab.revision, totalLines: tab.editor?.lineCount || tab.meta?.lineCount || 1 };
         progress(tab, job, '正在提交分析请求…');
         const response = await fetch('/api/text-analysis/chat', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-          body: JSON.stringify({ chatId: data.chatId, question, document, knowledgeBases: data.knowledgeBases ?? 'auto', context: data.context, history }), signal: job.controller.signal });
+          body: JSON.stringify({ chatId: data.chatId, question, document, knowledgeBases: data.knowledgeBases ?? 'auto', context: data.context, history, attachmentIds: attachments.map(item => item.id) }), signal: job.controller.signal });
         if (!response.ok) { const error = await response.json(); throw new Error(error.error || `分析请求失败 (${response.status})`); }
         job.taskId = response.headers.get('x-assistant-task-id') || '';
+        job.confirmations = window.AiTaskUI?.watch({ chatId: data.chatId, taskId: job.taskId, message: answer, signal: job.controller.signal,
+          visible: () => tab === getActive() && data.open, change: () => { answer.uiRevision = (answer.uiRevision || 0) + 1; save(tab); if (tab === getActive()) update(); } });
         const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
         const consume = block => {
           const lines = block.split(/\r?\n/); const type = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
@@ -207,9 +206,9 @@
             const key = payload.kind === 'log' ? 'logs' : 'code';
             answer.evidence = { ...previous, [key]: [...previous[key], payload].slice(-20) };
           }
-          if (type === 'progress') progress(tab, job, /启动.*(?:codex|claude|tddc|opencode)/i.test(payload.text || '') ? '正在连接智能体…' : payload.text);
+          if (type === 'progress') progress(tab, job, /启动.*(?:codex|claude|tddc|opencode)/i.test(payload.text || '') ? '正在连接智能体…' : payload.text, payload.step);
           if (type === 'delta') { answer.text += payload.text || ''; if (job.phase !== '正在生成分析结果…') progress(tab, job, '正在生成分析结果…'); }
-          if (type === 'done') { answer.text = payload.text || answer.text; completed = true; data.status = '分析完成，可继续提问。'; }
+          if (type === 'done') { answer.text = payload.text || answer.text; window.AiTaskUI?.merge(answer, payload.executionTrace?.steps); answer.finishedAt = payload.finishedAt || Date.now(); completed = true; data.status = '分析完成，可继续提问。'; }
           if (type === 'error') throw new Error(payload.error || '分析失败');
           if (answer.text.length > 60000) { answer.text = answer.text.slice(0, 60000); throw new Error('回复超过显示上限，请缩小分析范围后重试。'); }
           if (tab === getActive() && !refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; update(); }, 90);
@@ -225,7 +224,7 @@
         data.status = answer.error;
         job.controller.abort();
       } finally {
-        clearInterval(job.timer);
+        job.confirmations?.close(); answer.finishedAt ||= Date.now(); answer.traceOpen = false;
         running.delete(tab); save(tab); if (tab === getActive()) update();
       }
     }
@@ -306,6 +305,10 @@
       if (selection?.tab === getActive() && selection.from < selection.to) void prepare('selection', selection);
     });
     const clipboardNotice = (message, error = false) => { notify?.(message, error); };
+    const attachmentManager = window.AiPanelAttachments.create({ input: byId('question'), fileInput: byId('file-input'), button: byId('attach'), list: byId('attachments'), form: byId('form'), getChatId: () => state(getActive()).chatId,
+      onChange(items, uploading) { const tab = getActive(); if (!tab) return; state(tab).attachments = items; save(tab); byId('send').disabled = Boolean(running.has(tab) || preparing.has(tab)) || uploading || !tab.ready; },
+      onStatus(message) { const tab = getActive(); if (tab) { state(tab).status = message; update(); save(tab); } }, disabled: () => { const tab = getActive(); return !tab?.ready || Boolean(running.has(tab) || preparing.has(tab)); } });
+    window.AiPanelResizer.attach({ panel: byId('panel'), handle: byId('resizer'), storageKey: 'ai-panel-width:logs', minWidth: 340, maxWidth: 820, defaultWidth: () => Math.max(340, Math.min(470, window.innerWidth * 0.31)) });
     const validClipboardSelection = selection => selection && !selection.tab.closed && selection.tab === getActive() && selection.tab.revision === selection.revision;
     async function writeSelection(cut = false) {
       const selection = menuSelection; hideSelectionMenu(true);
@@ -358,6 +361,8 @@
     byId('results-inline').addEventListener('click', () => void prepare('results'));
     byId('toggle').addEventListener('click', () => { const tab = getActive(); if (tab) { state(tab).open = !state(tab).open; update(); save(tab); } });
     byId('close').addEventListener('click', () => { const tab = getActive(); if (tab) { state(tab).open = false; update(); save(tab); } });
+    byId('toggle-source').addEventListener('click', () => { const tab = getActive(); if (tab) { state(tab).sourceCollapsed = !state(tab).sourceCollapsed; update(); save(tab); } });
+    byId('toggle-composer').addEventListener('click', () => { const tab = getActive(); if (tab) { state(tab).composerCollapsed = !state(tab).composerCollapsed; update(); save(tab); } });
     byId('context').addEventListener('change', () => { const tab = getActive(); if (!tab) return; const data = state(tab); data.contextLines = Number(byId('context').value); if (data.context) void prepare(data.context.kind); });
     byId('question').addEventListener('input', () => { const tab = getActive(); if (tab) { state(tab).question = byId('question').value; save(tab); } });
     byId('question').addEventListener('keydown', event => {
@@ -376,7 +381,7 @@
     });
     byId('clear').addEventListener('click', () => {
       const tab = getActive(); if (!tab || running.has(tab) || preparing.has(tab)) return;
-      const data = state(tab); data.messages = []; data.question = ''; data.chatId = newId();
+      const data = state(tab); const oldChatId = data.chatId; data.messages = []; data.attachments = []; data.question = ''; data.chatId = newId(); attachmentManager.set([], data.chatId); void window.AiPanelAttachments.clearChat(oldChatId).catch(() => {});
       clearContext(data);
       byId('question').value = '';
       data.status = '问答和本次发送内容已清空。下次提问按需检索当前日志。';

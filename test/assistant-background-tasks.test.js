@@ -36,14 +36,15 @@ test('background snapshots persist final results and mark unfinished tasks inter
   assert.equal(new AssistantBackgroundTasks(directory).get(chatId), null);
 });
 
-async function fixture(t) {
+async function fixture(t, { steer = false } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-background-api-'));
   const jobs = [];
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} },
     agentRunner: options => new Promise((resolve, reject) => {
-      const job = { signal: options.signal, finish: () => resolve({ output: '后台执行完成' }), progress: () => options.onProgress?.('修改文件', { step: { id: 'background-edit', kind: 'file', status: 'completed', title: '更新文件：app.js', files: [{ path: path.join(directory, 'app.js') }] } }) };
+      const job = { signal: options.signal, prompt: options.prompt, sessionId: options.sessionId, control: options.onControl, supplements: [], finish: (output = '后台执行完成') => resolve({ output, sessionId: 'same-session' }), progress: () => options.onProgress?.('修改文件', { step: { id: 'background-edit', kind: 'file', status: 'completed', title: '更新文件：app.js', files: [{ path: path.join(directory, 'app.js') }] } }) };
       options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
       options.onOutput?.('后台执行中'.repeat(20)); jobs.push(job);
+      if (steer) options.onControl?.({ mode: 'steer', async steer(input) { job.supplements.push(input); return true; } });
     }) });
   app.automation.saveSettings({ enabled: false, enabledMcps: [] });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
@@ -81,6 +82,109 @@ test('disconnecting an SSE request leaves the task running, prevents duplicate s
   for (let attempt = 0; attempt < 100; attempt++) { result = await snapshot(chatId, requestId); if (result.status !== 'running') break; await new Promise(resolve => setTimeout(resolve, 10)); }
   assert.equal(result.status, 'completed'); assert.equal(result.result.text, '后台执行完成'); assert.equal(jobs.length, 1);
   const reopened = new AssistantBackgroundTasks(directory); assert.equal(reopened.get(chatId).result.text, '后台执行完成'); reopened.close();
+});
+
+test('queued followups persist and run in order using the completed session even after SSE disconnects', async t => {
+  const { jobs, post, snapshot, ready } = await fixture(t);
+  const chatId = 'followup-background-chat-123'; const requestId = 'followup-initial-request-123';
+  const response = await post('/api/assistant/chat', { chatId, requestId, text: '创建页面' });
+  const taskId = response.headers.get('x-assistant-task-id'); await ready(); await response.body.cancel();
+  const route = `/api/assistant/tasks/${taskId}/followups`;
+  const first = { chatId, requestId: 'followup-message-12345', text: '按钮改为蓝色' };
+  assert.equal((await post(route, { ...first, chatId: 'another-chat-12345678' })).status, 404);
+  assert.equal((await post(route, first)).status, 202);
+  assert.equal((await post(route, first)).status, 200, 'retry is idempotent');
+  assert.equal((await post(route, { chatId, requestId: 'followup-message-67890', text: '补充测试' })).status, 202);
+  assert.equal(jobs.length, 1); assert.equal(jobs[0].signal.aborted, false);
+  assert.equal((await snapshot(chatId, requestId)).followups.length, 2);
+  jobs[0].finish('页面已完成');
+  for (let attempt = 0; jobs.length < 2 && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(jobs.length, 2); assert.match(jobs[1].prompt, /按钮改为蓝色/);
+  assert.equal(jobs[1].sessionId, 'same-session');
+  jobs[1].finish('按钮颜色已调整');
+  for (let attempt = 0; jobs.length < 3 && attempt < 100; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(jobs.length, 3); assert.match(jobs[2].prompt, /补充测试/);
+  jobs[2].finish('测试通过');
+  let task;
+  for (let attempt = 0; attempt < 100; attempt++) { task = await snapshot(chatId, requestId); if (task.status !== 'running') break; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(task.status, 'completed');
+  assert.deepEqual(task.turns.map(turn => turn.result.text), ['页面已完成', '按钮颜色已调整', '测试通过']);
+  assert.ok(task.followups.every(item => item.status === 'completed'));
+});
+
+test('live steering delivers supplemental input to the active run without cancelling or starting a second run', async t => {
+  const { jobs, post, snapshot, ready } = await fixture(t, { steer: true });
+  const chatId = 'steer-background-chat-12345'; const requestId = 'steer-initial-request-12345';
+  const response = await post('/api/assistant/chat', { chatId, requestId, text: '创建页面' });
+  const taskId = response.headers.get('x-assistant-task-id'); await ready(); await response.body.cancel();
+  const body = { chatId, requestId: 'steer-message-12345678', text: '按钮改为蓝色' };
+  const sent = await post(`/api/assistant/tasks/${taskId}/followups`, body);
+  assert.equal(sent.status, 202);
+  assert.equal((await sent.json()).followup.status, 'steered');
+  assert.equal(jobs.length, 1); assert.equal(jobs[0].signal.aborted, false);
+  assert.equal(jobs[0].supplements[0].text, body.text);
+  jobs[0].finish('已按补充要求完成');
+  let task;
+  for (let attempt = 0; attempt < 100; attempt++) { task = await snapshot(chatId, requestId); if (task.status !== 'running') break; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(jobs.length, 1); assert.equal(task.turns.length, 1);
+  assert.equal(task.followups[0].status, 'completed');
+});
+
+test('stopping a task cancels waiting followups instead of automatically launching them', async t => {
+  const { jobs, post, snapshot, ready } = await fixture(t);
+  const chatId = 'stop-followup-chat-123456'; const requestId = 'stop-initial-request-12345';
+  const response = await post('/api/assistant/chat', { chatId, requestId, text: '创建页面' });
+  const taskId = response.headers.get('x-assistant-task-id'); await ready(); await response.body.cancel();
+  await post(`/api/assistant/tasks/${taskId}/followups`, { chatId, requestId: 'stop-followup-msg-12345', text: '随后处理' });
+  await post(`/api/assistant/tasks/${taskId}/stop`, { chatId });
+  let task;
+  for (let attempt = 0; attempt < 100; attempt++) { task = await snapshot(chatId, requestId); if (task.status !== 'running') break; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(task.status, 'stopped'); assert.equal(task.followups[0].status, 'cancelled'); assert.equal(jobs.length, 1);
+});
+
+test('cancelling queued input checks chat ownership, is idempotent and does not launch the cancelled turn', async t => {
+  const { jobs, post, snapshot, ready } = await fixture(t);
+  const chatId = 'cancel-queue-chat-123456'; const requestId = 'cancel-original-123456';
+  const response = await post('/api/assistant/chat', { chatId, requestId, text: '原任务' });
+  const taskId = response.headers.get('x-assistant-task-id'); await ready(); await response.body.cancel();
+  const id = 'cancel-supplement-123456';
+  await post(`/api/assistant/tasks/${taskId}/followups`, { chatId, requestId: id, text: '不再执行' });
+  const route = `/api/assistant/tasks/${taskId}/followups/${id}/cancel`;
+  assert.equal((await post(route, { chatId: 'different-chat-123456' })).status, 404);
+  assert.equal((await post(route, { chatId })).status, 200);
+  assert.equal((await post(route, { chatId })).status, 200);
+  assert.equal((await snapshot(chatId, requestId)).followups[0].status, 'cancelled');
+  assert.equal(jobs[0].signal.aborted, false); jobs[0].finish();
+  for (let i = 0; i < 100 && (await snapshot(chatId, requestId)).status === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(jobs.length, 1); assert.equal((await snapshot(chatId, requestId)).status, 'completed');
+});
+
+test('a supplement already delivered to the active agent cannot be cancelled', async t => {
+  const { jobs, post, ready } = await fixture(t, { steer: true });
+  const chatId = 'cancel-steered-chat-123456'; const requestId = 'cancel-steered-original-123';
+  const response = await post('/api/assistant/chat', { chatId, requestId, text: '原任务' });
+  const taskId = response.headers.get('x-assistant-task-id'); await ready(); await response.body.cancel();
+  const id = 'cancel-steered-input-123456';
+  await post(`/api/assistant/tasks/${taskId}/followups`, { chatId, requestId: id, text: '已交付' });
+  assert.equal((await post(`/api/assistant/tasks/${taskId}/followups/${id}/cancel`, { chatId })).status, 409);
+  assert.equal(jobs[0].supplements.length, 1); jobs[0].finish();
+});
+
+test('input sent during Codex initialization is steered when its active-turn interface becomes ready', async t => {
+  const { jobs, post, snapshot, ready } = await fixture(t);
+  const chatId = 'initializing-steer-chat-123'; const requestId = 'initializing-steer-request-123';
+  const response = await post('/api/assistant/chat', { chatId, requestId, text: '创建页面' });
+  const taskId = response.headers.get('x-assistant-task-id'); await ready(); await response.body.cancel();
+  const result = await post(`/api/assistant/tasks/${taskId}/followups`, { chatId, requestId: 'initializing-followup-123', text: '补充颜色' });
+  assert.equal((await result.json()).followup.status, 'queued');
+  const received = [];
+  jobs[0].control({ mode: 'steer', async steer(input) { received.push(input); return true; } });
+  let task;
+  for (let i = 0; i < 100; i++) { task = await snapshot(chatId, requestId); if (task.followups[0].status === 'steered') break; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(task.followups[0].status, 'steered'); assert.equal(received.length, 1);
+  jobs[0].finish();
+  for (let i = 0; i < 100; i++) { task = await snapshot(chatId, requestId); if (task.status !== 'running') break; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(jobs.length, 1); assert.equal(task.followups[0].status, 'completed');
 });
 
 test('an explicitly stopped detached task aborts the runner and retains its progress', async t => {

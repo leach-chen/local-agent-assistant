@@ -625,6 +625,7 @@
     const renderSequence = ++markdownRenderSequence;
     const html = window.marked ? window.marked.parse(source, { gfm: true, breaks: false }) : source;
     preview.innerHTML = window.DOMPurify ? window.DOMPurify.sanitize(html, { USE_PROFILES: { html: true } }) : '';
+    void window.MarkdownDiagrams?.render(preview, () => scrollSync?.refresh());
     for (const image of preview.querySelectorAll('img[src]')) {
       const source = image.getAttribute('src') || '';
       if (source && !/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(source)) {

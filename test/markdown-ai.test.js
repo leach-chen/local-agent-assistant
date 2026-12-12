@@ -32,6 +32,17 @@ test('writing tools update only their selected document, reject stale versions a
   assert.match(store.getMarkdownDocument(document.id).content, /新增结论/);
 });
 
+test('writing attachment reader only exposes files explicitly attached to this request', async t => {
+  const { store, document } = fixture(t); const imagePath = path.join(store.directory, 'reference.png'); fs.writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const attachment = { id: 'image-reference', path: imagePath, filename: 'reference.png', mimeType: 'image/png', size: 4 };
+  const tools = await createMarkdownWritingTools({ store, documentId: document.id, attachments: [attachment], requestWrite: async proposal => proposal.commit() }); t.after(() => tools.close());
+  const client = new StreamableHttpMcpClient('writing', tools.config); await client.start(); t.after(() => client.close());
+  const listed = await client.request('tools/list', {}); assert.ok(listed.tools.some(tool => tool.name === 'read_attachment'));
+  const result = await client.callTool('read_attachment', { attachmentId: attachment.id });
+  assert.match(result.content, /image\/png/);
+  await assert.rejects(tools.callTool('read_attachment', { attachmentId: 'not-attached' }), /不属于本次任务/);
+});
+
 test('approval rechecks persisted document and never recreates deleted documents', async t => {
   const { store, document } = fixture(t); let change = false;
   const tools = await createMarkdownWritingTools({ store, documentId: document.id, requestWrite: async proposal => {

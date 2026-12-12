@@ -31,6 +31,17 @@ test('CLI advertises start and server, and rejects unknown startup commands', ()
   }
 });
 
+test('version queries print the installed version without starting a service or creating state', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-version-'));
+  try {
+    for (const flag of ['--version', '-v']) {
+      const result = execFileSync(process.execPath, [cli, flag], { encoding: 'utf8', timeout: 5000, env: { ...process.env, LOCAL_AGENT_ASSISTANT_HOME: directory } });
+      assert.equal(result.trim(), packageInfo.version);
+      assert.deepEqual(fs.readdirSync(directory), []);
+    }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('startup commands choose matching runtime modes, ports, hosts and credential profiles', () => {
   const source = fs.readFileSync(cli, 'utf8').replace(/^#![^\n]*\n/, '');
   function optionsFor(args, env = {}) {

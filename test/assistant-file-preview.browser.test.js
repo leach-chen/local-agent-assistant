@@ -123,6 +123,10 @@ test('file-change buttons open registered generated files when the new preview i
     const response = await route.fetch();
     await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': "default-src 'none'; sandbox" } });
   });
+  const relatedFiles = page.locator('.assistant-generated-files');
+  assert.equal(await relatedFiles.evaluate(node => node.open), false);
+  assert.match(await relatedFiles.locator('summary').textContent(), /相关文件.*1 个/);
+  await relatedFiles.locator('summary').click();
   await page.locator('.assistant-generated-file-open').click();
   const frame = page.frameLocator('#assistant-file-preview-body iframe');
   await frame.locator('h1').waitFor();
