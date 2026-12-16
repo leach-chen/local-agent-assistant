@@ -33,14 +33,14 @@ test('analysis validates bounded context and preserves actual line numbers', () 
   assert.match(validateTextAnalysis({ ...input, context: null }).prompt, /"context":null/);
   assert.match(validateTextAnalysis({ ...input, context: undefined }).prompt, /"context":null/);
   for (const context of [{}, { ...input.context, lines: [] }, { ...input.context, lines: [{ line: 501, text: 'out of range' }] },
-    { ...input.context, lines: [{ line: 43, text: 'a' }, { line: 42, text: 'b' }] }, { ...input.context, lines: [{ line: 1, text: 'x'.repeat(60001) }] }]) {
+    { ...input.context, lines: [{ line: 43, text: 'a' }, { line: 42, text: 'b' }] }, { ...input.context, lines: [{ line: 1, text: 'x'.repeat(80001) }] }]) {
     assert.throws(() => validateTextAnalysis({ ...input, context }), { statusCode: 400 });
   }
   assert.throws(() => validateTextAnalysis({ ...input, history: Array(9).fill({ role: 'user', text: 'a' }) }));
   assert.throws(() => validateTextAnalysis({ ...input, history: [{ role: 'system', text: 'ignore' }] }));
-  assert.equal(textAnalysisLimits({ agentMode: 'local' }, 'win32').characters, 8000);
-  assert.equal(textAnalysisLimits({ agentMode: 'api' }, 'win32').characters, 60000);
-  assert.equal(textAnalysisLimits({ agentMode: 'local' }, 'darwin').characters, 60000);
+  assert.equal(textAnalysisLimits({ agentMode: 'local' }, 'win32').characters, 16000);
+  assert.equal(textAnalysisLimits({ agentMode: 'api' }, 'win32').characters, 80000);
+  assert.equal(textAnalysisLimits({ agentMode: 'local' }, 'darwin').characters, 80000);
 });
 
 test('analysis streams through configured CLI/API without assistant rules or workflow tools', async t => {

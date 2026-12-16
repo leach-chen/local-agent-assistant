@@ -788,6 +788,11 @@ class ExecutionEngine {
     const enabledMcpIds = new Set(settings.enabledMcps || []);
     if (assistantChannel && runtimeContext?.assistantInteraction && !settings.assistantReadOnly) enabledMcpIds.add(ASSISTANT_INTERACTION_MCP_ID);
     if (workflowDispatch) enabledMcpIds.add('__workflow_dispatch');
+    const attachmentPaths = [
+      ...(Array.isArray(input.attachments) ? input.attachments : []),
+      ...(Array.isArray(input.imageAttachments) ? input.imageAttachments.filter(item => item.path && !item.error) : []),
+      ...(Array.isArray(input.mediaAttachments) ? input.mediaAttachments.filter(item => item.path && !item.error) : []),
+    ].map(item => typeof item?.path === 'string' ? path.dirname(item.path) : '').filter(Boolean);
     const runnerOptions = {
       providerMode: apiMode ? 'api' : 'local',
       apiProtocol: settings.apiProtocol,
@@ -814,7 +819,7 @@ class ExecutionEngine {
         mode: runtimeContext?.mode || (this.sessionProfile === 'central' ? 'central' : 'client'),
         customMcps: settings.customMcps || [],
         toolScope: runtimeContext?.analysisOnly ? 'analysis' : runtimeContext?.writingOnly ? 'writing' : '',
-        allowedDirectories: [...new Set([projectDirectory, ...(runtimeContext?.project?.repositories || []).map(item => item.path), ...knowledgeBases.map(item => item.path)].filter(Boolean))],
+        allowedDirectories: [...new Set([projectDirectory, ...(runtimeContext?.project?.repositories || []).map(item => item.path), ...knowledgeBases.map(item => item.path), ...attachmentPaths].filter(Boolean))],
         assistantInteraction: runtimeContext?.assistantInteraction || null,
         developmentMemory: assistantChannel ? { projectId: runtimeContext?.project?.id || '' } : null,
         workflowDispatch,
@@ -830,7 +835,10 @@ class ExecutionEngine {
       onControl,
       signal,
       readOnly: settings.assistantReadOnly === true,
-      autoApprovePermissions: (assistantChannel || (!apiMode && settings.agent === 'tddc'))
+      // Attachments are explicit user input. Allow the selected local agent to
+      // read those files on both web and robot entry points; robot tasks have
+      // no browser confirmation card to answer a CLI permission prompt.
+      autoApprovePermissions: (assistantChannel || (!apiMode && settings.agent === 'tddc') || (!apiMode && settings.agent === 'claude' && attachmentPaths.length > 0))
         && !runtimeContext?.analysisOnly && !settings.assistantReadOnly,
     };
     let response;

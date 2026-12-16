@@ -1067,6 +1067,12 @@ function createApp({
       }
     }
     const navigationCategory = url.pathname.match(/^\/api\/navigation-categories\/([\w-]+)$/);
+    const navigationCategoryMove = url.pathname.match(/^\/api\/navigation-categories\/([\w-]+)\/move$/);
+    if (request.method === 'POST' && navigationCategoryMove) {
+      const body = await readJson(request);
+      try { return sendJson(response, 200, { category: automation.moveNavigationCategory(navigationCategoryMove[1], body.direction) }); }
+      catch (error) { return sendJson(response, 400, { error: error.message }); }
+    }
     if (request.method === 'DELETE' && navigationCategory) {
       try {
         return sendJson(response, 200, { ok: automation.deleteNavigationCategory(navigationCategory[1]) });
@@ -2072,7 +2078,7 @@ function createApp({
       if (!task || task.chatId !== body.chatId || !pending) return sendJson(response, 404, { error: '分析读取请求已结束' });
       task.logRequests.delete(body.requestId);
       if (typeof body.error === 'string') pending.reject(new Error(body.error.slice(0, 300)));
-      else if (JSON.stringify(body.result || {}).length > 90000) pending.reject(new Error('日志读取结果过长'));
+      else if (JSON.stringify(body.result || {}).length > 180000) pending.reject(new Error('日志读取结果过长'));
       else pending.resolve(body.result);
       return sendJson(response, 200, { ok: true });
     }

@@ -61,7 +61,7 @@
       const context = data.context;
       const source = context?.kind === 'file' ? (context.limited ? '当前文件（抽样）' : '当前文件') : context?.kind === 'results' ? '搜索结果' : '选中文字';
       byId('scope').textContent = context ? `分析来源：${source} · 已加入 ${context.lines.length} 行（原文第 ${context.lines[0].line}–${context.lines.at(-1).line} 行）· ${context.lines.reduce((count, row) => count + row.text.length, 0).toLocaleString()} 字符` : `本会话已关联当前日志，共 ${(tab.editor?.lineCount || tab.meta?.lineCount || 1).toLocaleString()} 行。AI 根据问题按需检索，普通聊天不读取正文。`;
-      const warning = context && (context.revision !== tab.revision ? (context.kind === 'file' ? '文件已修改，下次提问会读取最新日志。旧回复仍可按当前文件行号跳转，内容可能已有偏移。' : '文件已修改，当前问答仍基于之前的片段。请重新选取分析范围；旧引用仍可跳转，内容可能已有偏移。') : context.limited ? `片段超过单次分析范围，已截取最多 ${context.limits?.lines || 400} 行、${context.limits?.characters || 60000} 字符；截断的长行已标注，请先核对预览。` : '');
+      const warning = context && (context.revision !== tab.revision ? (context.kind === 'file' ? '文件已修改，下次提问会读取最新日志。旧回复仍可按当前文件行号跳转，内容可能已有偏移。' : '文件已修改，当前问答仍基于之前的片段。请重新选取分析范围；旧引用仍可跳转，内容可能已有偏移。') : context.limited ? `片段超过单次分析范围，已截取最多 ${context.limits?.lines || 600} 行、${context.limits?.characters || 80000} 字符；截断的长行已标注，请先核对预览。` : '');
       byId('warning').textContent = warning || ''; byId('warning').hidden = !warning;
       byId('preview').textContent = context ? context.lines.map(row => `${row.line}\t${row.text}${row.truncated ? ' …〔本行已截断〕' : ''}`).join('\n') : '';
       byId('preview-actions').hidden = !context;

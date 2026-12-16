@@ -44,6 +44,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   aiCardEnabled: false,
   aiCardTemplateId: '',
   aiCardContentKey: 'content',
+  navigationCategoryOrder: {},
 });
 
 const DEFAULT_SESSION_SETTINGS = Object.freeze({
@@ -184,8 +185,16 @@ class ExecutionStore {
   listNavigationCategories() {
     const rows = this.db.prepare(`
       SELECT id, name, parent_id AS parentId, created_at AS createdAt, updated_at AS updatedAt
-      FROM navigation_categories ORDER BY name COLLATE NOCASE
+      FROM navigation_categories
     `).all();
+    const savedSettings = this.getSettings();
+    const order = savedSettings.navigationCategoryOrder && typeof savedSettings.navigationCategoryOrder === 'object'
+      ? savedSettings.navigationCategoryOrder : {};
+    const sortSiblings = list => list.sort((a, b) => {
+      const aOrder = Number.isFinite(Number(order[a.id])) ? Number(order[a.id]) : Number.MAX_SAFE_INTEGER;
+      const bOrder = Number.isFinite(Number(order[b.id])) ? Number(order[b.id]) : Number.MAX_SAFE_INTEGER;
+      return aOrder - bOrder || a.name.localeCompare(b.name, 'zh-CN');
+    });
     const byId = new Map(rows.map((category) => [category.id, category]));
     const linkCounts = new Map();
     for (const { value } of this.db.prepare('SELECT value FROM navigation_links').all()) {
@@ -205,10 +214,10 @@ class ExecutionStore {
         childCount,
       };
     });
-    const topLevel = categories.filter((category) => !category.parentId);
+    const topLevel = sortSiblings(categories.filter((category) => !category.parentId));
     return topLevel.flatMap((category) => [
       category,
-      ...categories.filter((item) => item.parentId === category.id),
+      ...sortSiblings(categories.filter((item) => item.parentId === category.id)),
     ]);
   }
 
@@ -231,7 +240,36 @@ class ExecutionStore {
         INSERT INTO navigation_categories (id, name, parent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET name = excluded.name, parent_id = excluded.parent_id, updated_at = excluded.updated_at
       `).run(id, name, nextParentId, current?.createdAt || now, now);
+      const settings = this.getSettings();
+      const order = settings.navigationCategoryOrder && typeof settings.navigationCategoryOrder === 'object' ? { ...settings.navigationCategoryOrder } : {};
+      if (!current || current.parentId !== nextParentId) {
+        const siblings = this.db.prepare('SELECT id FROM navigation_categories WHERE parent_id = ? AND id != ?').all(nextParentId, id);
+        const missing = siblings.filter(item => !Number.isFinite(Number(order[item.id])));
+        if (missing.length) siblings.forEach((item, index) => { if (!Number.isFinite(Number(order[item.id]))) order[item.id] = index; });
+        const positions = siblings.map(item => Number(order[item.id])).filter(Number.isFinite);
+        order[id] = positions.length ? Math.max(...positions) + 1 : 0;
+      }
+      settings.navigationCategoryOrder = order;
+      this.saveSettings(settings);
       return this.listNavigationCategories().find((category) => category.id === id);
+    })();
+  }
+
+  moveNavigationCategory(id, direction) {
+    return this.db.transaction(() => {
+      const category = this.db.prepare('SELECT id, parent_id AS parentId FROM navigation_categories WHERE id = ?').get(id);
+      if (!category) throw new Error('导航分类不存在');
+      const siblings = this.listNavigationCategories().filter(item => item.parentId === category.parentId);
+      const index = siblings.findIndex(item => item.id === id);
+      const targetIndex = direction === 'up' ? index - 1 : direction === 'down' ? index + 1 : -1;
+      if (index < 0 || targetIndex < 0 || targetIndex >= siblings.length) return this.listNavigationCategories().find(item => item.id === id);
+      const settings = this.getSettings();
+      const order = settings.navigationCategoryOrder && typeof settings.navigationCategoryOrder === 'object' ? { ...settings.navigationCategoryOrder } : {};
+      const reordered = [...siblings]; [reordered[index], reordered[targetIndex]] = [reordered[targetIndex], reordered[index]];
+      reordered.forEach((item, position) => { order[item.id] = position; });
+      settings.navigationCategoryOrder = order;
+      this.saveSettings(settings);
+      return this.listNavigationCategories().find(item => item.id === id);
     })();
   }
 

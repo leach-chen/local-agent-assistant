@@ -29,14 +29,14 @@ function validateTextAnalysis(body, knowledgeBases = []) {
   if (context != null) {
     if (typeof context.name !== 'string' || context.name.length > 255 || !['selection', 'results', 'file'].includes(context.kind)) invalid('日志分析范围无效');
     if (!Number.isSafeInteger(context.revision) || context.revision < 0 || !Number.isSafeInteger(context.totalLines) || context.totalLines < 1) invalid('日志版本或行数无效');
-    if (!Array.isArray(context.lines) || !context.lines.length || context.lines.length > 400) invalid('一次分析需提供 1 到 400 行日志');
+    if (!Array.isArray(context.lines) || !context.lines.length || context.lines.length > 600) invalid('一次分析需提供 1 到 600 行日志');
     let characters = 0; let lastLine = 0;
     const lines = context.lines.map(row => {
       if (!row || !Number.isSafeInteger(row.line) || row.line <= lastLine || row.line > context.totalLines || typeof row.text !== 'string') invalid('日志行号或内容无效');
       lastLine = row.line; characters += row.text.length;
       return { line: row.line, text: row.text, matched: Boolean(row.matched), truncated: Boolean(row.truncated) };
     });
-    if (characters > 60000) invalid('分析片段超过 60000 个字符，请缩小范围');
+    if (characters > 80000) invalid('分析片段超过 80000 个字符，请缩小范围');
     snapshot = { name: context.name, kind: context.kind, revision: context.revision, totalLines: context.totalLines, limited: Boolean(context.limited), lines };
   }
   const history = body.history || [];
@@ -47,7 +47,7 @@ function validateTextAnalysis(body, knowledgeBases = []) {
     historyCharacters += turn.text.length;
     return { role: turn.role, text: turn.text };
   });
-  if (historyCharacters > 16000) invalid('历史问答过长，请重新分析');
+  if (historyCharacters > 24000) invalid('历史问答过长，请重新分析');
   if (snapshot && document && (snapshot.name !== document.name || snapshot.revision !== document.revision || snapshot.totalLines !== document.totalLines)) invalid('指定片段与关联日志版本不一致');
   return { chatId: body.chatId, document, prompt: `请根据以下 JSON 数据回答 question。只在有必要时使用只读检索工具；元信息不代表已经读取正文。context.lines 中的 line 是原始文件行号。\n${JSON.stringify({ context: snapshot, document, knowledgeBases: knowledgeBases.map(({ id, name, description }) => ({ rootId: id, name, description })), history: turns, question })}` };
 }
@@ -56,8 +56,8 @@ function textAnalysisLimits(settings, platform = process.platform) {
   // Local CLIs receive prompts as arguments. Leave room for JSON escaping,
   // questions and follow-ups within Windows' command-line length limit.
   return platform === 'win32' && settings.agentMode !== 'api'
-    ? { characters: 8000, lines: 120, historyCharacters: 4000 }
-    : { characters: 60000, lines: 400, historyCharacters: 16000 };
+    ? { characters: 16000, lines: 240, historyCharacters: 8000 }
+    : { characters: 80000, lines: 600, historyCharacters: 24000 };
 }
 
 module.exports = { TEXT_ANALYSIS_INSTRUCTIONS, validateTextAnalysis, textAnalysisLimits };

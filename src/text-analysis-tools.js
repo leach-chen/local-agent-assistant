@@ -11,9 +11,9 @@ const integer = { type: 'integer', minimum: 1 };
 const TOOLS = [
   { name: 'log_overview', description: '按需读取当前日志的有界抽样，包含首尾和异常附近行；不是全量日志。', inputSchema: schema({}) },
   { name: 'search_log', description: '在当前日志全文按字面关键词搜索，返回原始行号；startLine 可继续检索。', inputSchema: { ...schema({ query: { type: 'string', minLength: 1, maxLength: 200 }, startLine: integer }), required: ['query'] } },
-  { name: 'read_log', description: '读取当前日志某一段原始行，上限 120 行。', inputSchema: { ...schema({ startLine: integer, count: { ...integer, maximum: 120 } }), required: ['startLine'] } },
+  { name: 'read_log', description: '读取当前日志某一段原始行，上限 240 行。', inputSchema: { ...schema({ startLine: integer, count: { ...integer, maximum: 240 } }), required: ['startLine'] } },
   { name: 'search_code', description: '在一个已关联知识库内按字面关键词搜索代码或文档。返回文件、行号和引用标识；有扫描上限，可缩小 directory 范围。', inputSchema: { ...schema({ rootId: { type: 'string' }, query: { type: 'string', minLength: 1, maxLength: 200 }, directory: { type: 'string' } }), required: ['rootId', 'query'] } },
-  { name: 'read_code', description: '只读已关联知识库内某文件的一段代码，最多 120 行。禁止访问知识库外路径。', inputSchema: { ...schema({ rootId: { type: 'string' }, file: { type: 'string' }, startLine: integer, count: { ...integer, maximum: 120 } }), required: ['rootId', 'file'] } },
+  { name: 'read_code', description: '只读已关联知识库内某文件的一段代码，最多 240 行。禁止访问知识库外路径。', inputSchema: { ...schema({ rootId: { type: 'string' }, file: { type: 'string' }, startLine: integer, count: { ...integer, maximum: 240 } }), required: ['rootId', 'file'] } },
   { name: 'save_experience', description: '仅在当前用户明确要求保存、记录、沉淀经验到“问题沉淀”时调用。整理问题现象、原因、解决步骤和标签；区分已验证结论与待验证建议。一次提问最多保存一条，不能替用户确认未验证原因。', inputSchema: { ...schema({ title: { type: 'string', maxLength: 200 }, problem: { type: 'string', maxLength: 10000 }, cause: { type: 'string', maxLength: 10000 }, solution: { type: 'string', maxLength: 20000 }, tags: { type: 'array', items: { type: 'string', maxLength: 40 }, maxItems: 20 } }), required: ['title', 'problem', 'solution'] } },
   { name: 'search_experiences', description: '按需搜索本运行端“问题沉淀”中的历史排查经验，返回候选摘要。关键词命中不代表本次故障原因，必须结合当前日志验证。', inputSchema: { ...schema({ query: { type: 'string', minLength: 1, maxLength: 200 } }), required: ['query'] } },
   { name: 'read_experience', description: '读取已搜索到的问题沉淀详情，用于核对问题、原因、解决步骤。', inputSchema: { ...schema({ id: { type: 'string' } }), required: ['id'] } },
@@ -58,10 +58,10 @@ async function textFile(file) {
   } finally { await handle.close(); }
 }
 
-function boundedRows(rows, maxCharacters = 12000) {
+function boundedRows(rows, maxCharacters = 20000) {
   let characters = 0; const lines = []; let limited = false;
   for (const row of rows) {
-    if (lines.length >= 120 || characters >= maxCharacters) { limited = true; break; }
+    if (lines.length >= 240 || characters >= maxCharacters) { limited = true; break; }
     const text = row.text.slice(0, Math.min(2000, maxCharacters - characters));
     limited ||= text.length < row.text.length;
     lines.push({ ...row, text, truncated: text.length < row.text.length || Boolean(row.truncated) }); characters += text.length;
@@ -85,7 +85,7 @@ async function createAnalysisTools({ roots = [], document = null, attachments = 
     onEvidence({ kind: 'code', ...result }); return result;
   };
   async function callTool(name, args = {}) {
-    check(); if (++calls > 20 || bytes > 160000) throw new Error('本次检索已达上限，请缩小范围后继续提问');
+    check(); if (++calls > 40 || bytes > 320000) throw new Error('本次检索已达上限，请缩小范围后继续提问');
     if (name === 'read_attachment') {
       if (typeof args.attachmentId !== 'string') throw new Error('附件标识无效');
       onProgress('正在读取本次附加内容…');
@@ -118,7 +118,7 @@ async function createAnalysisTools({ roots = [], document = null, attachments = 
       if (!document) throw new Error('本次没有关联日志');
       if (name === 'search_log' && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200)) throw new Error('搜索关键词需为 1–200 个字符');
       if (args.startLine != null && (!Number.isSafeInteger(args.startLine) || args.startLine < 1)) throw new Error('起始行号无效');
-      if (args.count != null && (!Number.isSafeInteger(args.count) || args.count < 1 || args.count > 120)) throw new Error('读取行数需为 1–120');
+      if (args.count != null && (!Number.isSafeInteger(args.count) || args.count < 1 || args.count > 240)) throw new Error('读取行数需为 1–240');
       onProgress(name === 'search_log' ? `正在检索日志：${args.query}` : name === 'read_log' ? `正在读取日志第 ${args.startLine || 1} 行附近…` : '正在读取日志概览和异常附近内容…');
       result = await requestLog(name, args);
       if (!result || !Array.isArray(result.lines) || result.revision !== document.revision || result.name !== document.name || result.totalLines !== document.totalLines || result.lines.some(row => !Number.isSafeInteger(row.line) || row.line < 1 || row.line > document.totalLines || typeof row.text !== 'string')) throw new Error('日志内容或版本已变化，请重新提问');
@@ -128,7 +128,7 @@ async function createAnalysisTools({ roots = [], document = null, attachments = 
     } else if (name === 'read_code') {
       const root = rootFor(args.rootId); const scoped = await scopedPath(root, args.file);
       const start = args.startLine ?? 1; const count = args.count ?? 80;
-      if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(count) || count < 1 || count > 120) throw new Error('读取行号或行数无效');
+      if (!Number.isSafeInteger(start) || start < 1 || !Number.isSafeInteger(count) || count < 1 || count > 240) throw new Error('读取行号或行数无效');
       onProgress(`正在读取代码：${root.name}/${args.file} · 第 ${start} 行…`);
       const lines = await textFile(scoped.file); check();
       result = cite(root, args.file, lines.slice(start - 1, start - 1 + count).map((text, index) => ({ line: start + index, text })), start > 1 || start - 1 + count < lines.length);

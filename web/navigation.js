@@ -153,6 +153,23 @@ function renderManagedNavigationCategories() {
     info.append(name, count);
     const actions = document.createElement('div');
     actions.className = 'network-category-row-actions';
+    const siblings = navigationCategories.filter(item => item.parentId === category.parentId);
+    const position = siblings.findIndex(item => item.id === category.id);
+    for (const [direction, label, disabled] of [['up', '上移', position <= 0], ['down', '下移', position < 0 || position >= siblings.length - 1]]) {
+      const move = document.createElement('button');
+      move.className = 'network-category-move';
+      move.type = 'button';
+      move.textContent = direction === 'up' ? '↑' : '↓';
+      move.title = disabled ? `${label}（已到边界）` : label;
+      move.setAttribute('aria-label', `${label} ${category.name}`);
+      move.disabled = disabled;
+      move.addEventListener('click', async () => {
+        move.disabled = true;
+        try { await navigationApi(`/api/navigation-categories/${encodeURIComponent(category.id)}/move`, { method: 'POST', body: JSON.stringify({ direction }) }); await loadNavigationLinks(); }
+        catch (error) { setNavigationNotice(error.message, true); }
+      });
+      actions.append(move);
+    }
     const edit = document.createElement('button');
       edit.className = 'network-category-edit';
       edit.type = 'button';

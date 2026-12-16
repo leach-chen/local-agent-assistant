@@ -3209,6 +3209,17 @@ byId('assistant-input').addEventListener('paste', (event) => {
   event.preventDefault();
   void uploadAssistantFiles(files);
 });
+byId('assistant-input').addEventListener('paste', (event) => {
+  if (assistantTransferFiles(event.clipboardData).length) return;
+  const text = event.clipboardData?.getData('text/plain') || '';
+  const input = event.currentTarget;
+  const maxLength = Number(input.maxLength) || 8000;
+  if (!text || input.value.length + text.length <= maxLength) return;
+  event.preventDefault();
+  const file = new File([text], `pasted-content-${Date.now()}.txt`, { type: 'text/plain' });
+  void uploadAssistantFiles([file]);
+  byId('assistant-status').textContent = '粘贴内容超过输入上限，已转换为文本附件。';
+});
 const assistantComposer = byId('assistant-form');
 assistantComposer.addEventListener('dragover', (event) => {
   if (![...(event.dataTransfer?.items || [])].some((item) => item.kind === 'file')

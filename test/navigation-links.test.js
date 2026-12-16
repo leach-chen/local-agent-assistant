@@ -115,6 +115,10 @@ test('navigation categories support exactly two levels and keep links attached b
 
   const engineering = store.saveNavigationCategory({ name: '研发' });
   const products = store.saveNavigationCategory({ name: '产品' });
+  const operations = store.saveNavigationCategory({ name: '运营' });
+  assert.deepEqual(store.listNavigationCategories().filter(item => !item.parentId).map(item => item.id), [engineering.id, products.id, operations.id]);
+  store.moveNavigationCategory(operations.id, 'up');
+  assert.deepEqual(store.listNavigationCategories().filter(item => !item.parentId).map(item => item.id), [engineering.id, operations.id, products.id]);
   const frontend = store.saveNavigationCategory({ name: '前端', parentId: engineering.id });
   const productFrontend = store.saveNavigationCategory({ name: '前端', parentId: products.id });
   assert.equal(frontend.path, '研发 / 前端');
