@@ -10,6 +10,19 @@ const { ConfigStore } = require('../src/config-store');
 const { validLocalRequest } = require('../src/server');
 const { createApp } = require('./helpers/create-app');
 const { DingTalkSessions } = require('../src/dingtalk-sessions');
+const temporaryDirectories = new Set();
+const applications = new Set();
+async function closeTestServer(app) {
+  applications.add(app);
+  for (const task of app.assistantTasks.values()) task.controller.abort();
+  app.terminal.close(); app.workerBroker?.close(); await app.workerClient?.stop();
+  app.server.closeAllConnections();
+  await new Promise(resolve => app.server.close(resolve));
+}
+test.after(async () => {
+  for (const app of applications) if (app.automation.db.open) app.automation.close();
+  for (const directory of temporaryDirectories) await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 test('local request validation rejects foreign hosts and origins', () => {
   assert.equal(validLocalRequest({ headers: { host: '127.0.0.1:3210' } }), true);
@@ -19,14 +32,14 @@ test('local request validation rejects foreign hosts and origins', () => {
 
 test('message images are served only through a validated local media id', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-message-image-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  temporaryDirectories.add(directory);
   const app = createApp({
     store: new ConfigStore(directory),
     listener: { client: null, async start() {}, async stop() {} },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeTestServer(app);
     app.terminal.close();
     app.automation.close();
   });
@@ -50,7 +63,7 @@ test('received files download safely while audio and video support playback byte
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} } });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeTestServer(app);
     app.terminal.close();
     app.automation.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -81,7 +94,7 @@ test('received files download safely while audio and video support playback byte
 
 test('central and client credential profiles stay independent of the default profile', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-credential-profiles-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  temporaryDirectories.add(directory);
   const legacy = new ConfigStore(directory);
   legacy.write({ clientId: 'legacy-id', clientSecret: 'legacy-secret' });
   const central = new ConfigStore(directory, { profile: 'central' });
@@ -101,7 +114,7 @@ test('central and client credential profiles stay independent of the default pro
 
 test('HTTP app saves credentials without returning the secret and handles simulated messages', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agent-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  temporaryDirectories.add(directory);
   const store = new ConfigStore(directory);
   const fakeListener = {
     client: null,
@@ -113,7 +126,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
   };
   const app = createApp({ store, listener: fakeListener });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => app.server.close(resolve)));
+  t.after(() => closeTestServer(app));
   const address = app.server.address();
   const base = `http://127.0.0.1:${address.port}`;
 
@@ -146,7 +159,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
     'title="智能配置"', 'title="在线助手"',
   ].map((label) => pageHtml.indexOf(label));
   assert.ok(assistantMenuOrder.every((position, index) => position >= 0 && (!index || position > assistantMenuOrder[index - 1])));
-  assert.match(pageHtml, /id="smart-toolbox-nav-group"[\s\S]*?title="本地控制"[\s\S]*?title="网址导航"[\s\S]*?title="用户收藏"[\s\S]*?title="问题沉淀"[\s\S]*?title="网络请求"[\s\S]*?title="MD文档"[\s\S]*?id="toolbox-nav-group"/);
+  assert.match(pageHtml, /id="smart-toolbox-nav-group"[\s\S]*?title="本地控制"[\s\S]*?title="MD文档"[\s\S]*?title="网址导航"[\s\S]*?title="用户收藏"[\s\S]*?title="问题沉淀"[\s\S]*?title="网络请求"[\s\S]*?id="toolbox-nav-group"/);
   assert.doesNotMatch(pageHtml, /title="智能在线"/);
   assert.doesNotMatch(pageHtml, /智能在线/);
   assert.match(pageHtml, /id="assistant-conversation-collapse"/);
@@ -233,7 +246,9 @@ test('HTTP app saves credentials without returning the secret and handles simula
   assert.equal(automationScript.status, 200);
   const automationScriptText = await automationScript.text();
   assert.match(automationScriptText, /workflow-http-fields/);
-  assert.match(automationScriptText, /\[\['agent', '智能体'\], \['http', '调用HTTP接口'\], \['local', '内置本地能力'\]\]/);
+  assert.match(automationScriptText, /\['agent', '单步智能体'\]/);
+  assert.match(automationScriptText, /\['http', '调用HTTP接口'\]/);
+  assert.match(automationScriptText, /\['local', '内置本地能力'\]/);
   const networkScript = await fetch(`${base}/network.js`);
   assert.equal(networkScript.status, 200);
   const networkScriptText = await networkScript.text();
@@ -267,12 +282,12 @@ test('HTTP app saves credentials without returning the secret and handles simula
   const saved = await fetch(`${base}/api/credentials`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ clientId: 'test-id', clientSecret: 'secret-value' }),
+    body: JSON.stringify({ clientId: 'test-id', clientSecret: 'secret-value', directAccessMode: 'all' }),
   });
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).connecting, true);
   assert.equal(fakeListener.savedCredentials.clientSecret, 'secret-value');
-  assert.equal(fs.statSync(store.file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(store.file).mode & 0o777, 0o600);
 
   const testMessage = await fetch(`${base}/api/test-message`, {
     method: 'POST',
@@ -400,7 +415,7 @@ test('web assistant streaming tasks can be stopped only by their owning chat', a
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeTestServer(app);
     app.terminal.close();
     app.automation.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -422,7 +437,8 @@ test('web assistant streaming tasks can be stopped only by their owning chat', a
   });
   assert.equal((await stop('assistant-chat-other-123')).status, 404);
   assert.equal((await stop(chatId)).status, 200);
-  assert.match(await stream.text(), /event: error\ndata: \{"error":"任务已终止"\}/);
+  const stoppedEvent = (await stream.text()).split('\n\n').find(block => block.startsWith('event: error\n'));
+  assert.equal(JSON.parse(stoppedEvent.split('\ndata: ')[1]).error, '任务已终止');
   assert.equal(app.assistantTasks.size, 0);
 });
 
@@ -452,7 +468,7 @@ test('web assistant API reuses configured agent sessions and resets the current 
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeTestServer(app);
     app.terminal.close();
     app.automation.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -626,7 +642,9 @@ test('web assistant API reuses configured agent sessions and resets the current 
   assert.equal(streamed.headers.get('content-type'), 'text/event-stream; charset=utf-8');
   assert.match(streamed.headers.get('x-assistant-task-id'), /^assistant-/);
   assert.match(eventStream, /event: delta\ndata: \{"text":"逐段"\}/);
-  assert.match(eventStream, /event: progress\ndata: \{"text":"正在调用工具…"\}/);
+  const progressEvents = eventStream.split('\n\n').filter(block => block.startsWith('event: progress\n'))
+    .map(block => JSON.parse(block.split('\ndata: ')[1]));
+  assert.ok(progressEvents.some(event => event.text === '正在调用工具…' && event.step));
   assert.match(eventStream, /event: done\n/);
   const renamedProject = await fetch(`${base}/api/assistant/projects/${createdProject.id}`, {
     method: 'PATCH',
@@ -638,7 +656,7 @@ test('web assistant API reuses configured agent sessions and resets the current 
   assert.equal((await post(`/api/assistant/projects/${createdProject.id}/use`, {})).status, 200);
   const otherChat = await post('/api/assistant/chat', { chatId: otherChatId, text: '独立会话' });
   assert.equal(otherChat.status, 200);
-  assert.equal(app.automation.listScopedAgentSessions('client').length, 2);
+  assert.equal(app.automation.listScopedAgentSessions('client').length, 3, 'project and unassigned engine sessions remain isolated');
   const configurableSessions = await (await fetch(`${base}/api/automation/sessions`)).json();
   assert.deepEqual(configurableSessions, { groups: [], users: [] });
   const reset = await post('/api/assistant/reset', { chatId });
@@ -663,7 +681,7 @@ test('model API settings preserve secrets without returning them and expose a co
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeTestServer(app);
     app.terminal.close();
     app.automation.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -699,7 +717,7 @@ test('model API settings preserve secrets without returning them and expose a co
 
 test('central server status exposes its Client ID for the UI without returning the Client Secret', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-central-status-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  temporaryDirectories.add(directory);
   const app = createApp({
     mode: 'central',
     store: new ConfigStore(directory),
@@ -709,7 +727,7 @@ test('central server status exposes its Client ID for the UI without returning t
   t.after(async () => {
     app.workerBroker.close();
     app.automation.close();
-    await new Promise((resolve) => app.server.close(resolve));
+    await closeTestServer(app);
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const saved = await fetch(`${base}/api/credentials`, {
@@ -727,7 +745,7 @@ test('central server status exposes its Client ID for the UI without returning t
 
 test('HTTP app sends a message to an active DingTalk conversation without exposing its webhook', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-agent-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  temporaryDirectories.add(directory);
   const sessions = new DingTalkSessions();
   const webhook = 'https://oapi.dingtalk.com/robot/send?access_token=never-return-this';
   sessions.remember({
@@ -749,7 +767,7 @@ test('HTTP app sends a message to an active DingTalk conversation without exposi
     listener: { client: null, async start() {}, async stop() {} },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => app.server.close(resolve)));
+  t.after(() => closeTestServer(app));
   const base = `http://127.0.0.1:${app.server.address().port}`;
 
   const conversations = await (await fetch(`${base}/api/conversations`)).json();

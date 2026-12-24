@@ -1,7 +1,24 @@
 'use strict';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const APPLICATION_ID = 0x4c414131; // LAA1: first public database format.
+
+const ASSISTANT_HISTORY_SQL = `
+CREATE TABLE assistant_chats (
+  profile TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL,
+  updated_at TEXT NOT NULL, deleted_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (profile, id)
+);
+CREATE TABLE assistant_chat_messages (
+  sequence INTEGER PRIMARY KEY,
+  profile TEXT NOT NULL, chat_id TEXT NOT NULL, id TEXT NOT NULL,
+  position REAL NOT NULL, value TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+  server_owned INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (profile, chat_id, id)
+);
+CREATE INDEX assistant_chat_messages_page ON assistant_chat_messages(profile, chat_id, position, sequence);
+CREATE INDEX assistant_chats_recent ON assistant_chats(profile, deleted_at, updated_at DESC);
+`;
 
 const SCHEMA_SQL = `
 CREATE TABLE assistant_agent_groups (
@@ -224,4 +241,4 @@ CREATE INDEX smart_experiences_updated ON smart_experiences(updated_at DESC);
 CREATE INDEX smart_favorites_updated ON smart_favorites(updated_at DESC);
 `;
 
-module.exports = { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL };
+module.exports = { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL: SCHEMA_SQL + ASSISTANT_HISTORY_SQL, ASSISTANT_HISTORY_SQL };

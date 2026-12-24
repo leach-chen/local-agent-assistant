@@ -6,19 +6,21 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { ConfigStore } = require('../src/config-store');
+const { SCHEMA_VERSION } = require('../src/database-schema');
 const { createApp } = require('./helpers/create-app');
 
 test('automation HTTP API stores settings, rules, workflows, and previews routing without executing', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-automation-api-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
     listener: { client: null, async start() {}, async stop() {} },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    app.terminal.close(); await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const post = (route, body) => fetch(`${base}${route}`, {
@@ -28,7 +30,7 @@ test('automation HTTP API stores settings, rules, workflows, and previews routin
   });
 
   const initial = await (await fetch(`${base}/api/automation`)).json();
-  assert.equal(initial.schemaVersion, 28);
+  assert.equal(initial.schemaVersion, SCHEMA_VERSION);
   assert.equal(initial.settings.enabled, true);
   assert.equal(Object.hasOwn(initial.settings, 'fallbackEnabled'), false);
   assert.equal(initial.settings.replyEnabled, true);
@@ -246,7 +248,6 @@ test('automation HTTP API stores settings, rules, workflows, and previews routin
 
 test('central and client session policies stay separate in the same SQLite database', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-session-profiles-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     mode: 'central',
     store: new ConfigStore(directory),
@@ -254,8 +255,10 @@ test('central and client session policies stay separate in the same SQLite datab
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    app.terminal.close(); await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
   const response = await fetch(`http://127.0.0.1:${app.server.address().port}/api/automation/settings`, {
     method: 'POST',

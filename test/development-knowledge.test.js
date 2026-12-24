@@ -114,6 +114,7 @@ test('explicit memory activates through JSON and streaming chat without running 
     },
   });
   t.after(async () => {
+    app.terminal.close(); await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.automation.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -202,7 +203,7 @@ test('development memory output filter streams normal text and hides a split can
 
 test('project scanner reads bounded project guides and derives scripts without traversing source files', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dev-knowledge-scan-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   fs.writeFileSync(path.join(root, 'AGENTS.md'), 'Use the existing service patterns.');
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
     name: 'sample-project', description: 'Example codebase', scripts: { test: 'node --test', lint: 'eslint .' },
@@ -221,10 +222,6 @@ test('project scanner reads bounded project guides and derives scripts without t
 test('development knowledge API manages scoped notes and project chat receives multi-repository context', async (t) => {
   const dataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dev-knowledge-api-'));
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-dev-knowledge-project-'));
-  t.after(() => {
-    fs.rmSync(dataDirectory, { recursive: true, force: true });
-    fs.rmSync(workspace, { recursive: true, force: true });
-  });
   const primary = path.join(workspace, 'client');
   const secondary = path.join(workspace, 'service');
   fs.mkdirSync(primary);
@@ -244,8 +241,11 @@ test('development knowledge API manages scoped notes and project chat receives m
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    app.terminal.close(); await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.automation.close();
+    fs.rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   assert.equal((await fetch(`${base}/development-knowledge.js`)).status, 200);

@@ -348,7 +348,11 @@ function isPermissionRejection(value) {
   return /user rejected permission|permission(?: was)? (?:denied|rejected)|not permitted to use/i.test(String(value || ''));
 }
 
-function readAgentEvents(stdout) {
+function outputLimitError(maxOutputBytes) {
+  return Object.assign(new Error(`智能体回复文本超过 ${Math.ceil(maxOutputBytes / 1024)} KB，已停止本次执行`), { code: 'AGENT_OUTPUT_LIMIT' });
+}
+
+function createAgentEventReader(maxOutputBytes = Infinity) {
   let sessionId = '';
   let resultText = '';
   let structured = false;
@@ -357,17 +361,21 @@ function readAgentEvents(stdout) {
   let toolFailure = false;
   let error = '';
   const finalText = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const event = JSON.parse(line);
+  let textBytes = 0;
+  return {
+    consume(event) {
       structured = true;
+      if (!event || typeof event !== 'object') return;
       if (['error', 'turn.failed', 'response.failed', 'session.error'].includes(event.type)) {
         const detail = agentErrorMessage(event.error || event.message || event.properties?.error);
         if (detail) { error = detail; toolFailure = true; }
       }
       sessionId ||= event.thread_id || event.threadId || event.sessionID || event.sessionId || event.session_id || '';
-      if (event.type === 'result' && typeof event.result === 'string') { resultText = normalizeAgentText(event.result); if (resultText && !event.is_error) error = ''; }
+      if (event.type === 'result' && typeof event.result === 'string') {
+        const text = normalizeAgentText(event.result);
+        if (Buffer.byteLength(text) > maxOutputBytes) throw outputLimitError(maxOutputBytes);
+        resultText = text; if (resultText && !event.is_error) error = '';
+      }
       const item = event.item || event.part || {};
       const state = item.state || {};
       const failureDetail = state.error || state.output || event.error?.message || event.error || '';
@@ -384,35 +392,55 @@ function readAgentEvents(stdout) {
       else if (item.type === 'text' && typeof item.text === 'string' && event.type !== 'text-delta') text = item.text;
       else if (event.type === 'text' && typeof event.text === 'string' && !event.delta) text = event.text;
       text = normalizeAgentText(text);
-      if (text) { finalText.push(text); error = ''; }
-    } catch {}
-  }
-  return {
-    sessionId,
-    output: (resultText || finalText.join('')).trim(),
-    structured,
-    permissionDenied,
-    ...(deniedTools.size ? { deniedTools: [...deniedTools] } : {}),
-    toolFailure,
-    ...(error ? { error } : {}),
+      if (text) {
+        textBytes += Buffer.byteLength(text);
+        if (textBytes > maxOutputBytes) throw outputLimitError(maxOutputBytes);
+        finalText.push(text); error = '';
+      }
+    },
+    snapshot() {
+      return {
+        sessionId,
+        output: (resultText || finalText.join('')).trim(),
+        structured,
+        permissionDenied,
+        ...(deniedTools.size ? { deniedTools: [...deniedTools] } : {}),
+        toolFailure,
+        ...(error ? { error } : {}),
+      };
+    },
   };
 }
 
-function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {}, context = {}) {
+function readAgentEvents(stdout) {
+  const reader = createAgentEventReader();
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try { reader.consume(JSON.parse(line)); } catch {}
+  }
+  return reader.snapshot();
+}
+
+function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {}, context = {}, options = {}) {
   let buffer = '';
+  let bufferBytes = 0;
+  const maxEventBytes = options.maxEventBytes ?? 64 * 1024 * 1024;
   const decoder = new StringDecoder('utf8');
   const trace = createExecutionTraceParser(context);
   const emit = (callback, value, detail) => {
     if (typeof value !== 'string' || !value) return;
     try { callback(value, detail); } catch {}
   };
-  const processLine = (line) => {
-    if (!line.trim()) return;
+  const processLine = (line, terminated = false) => {
+    if (!line.trim()) { options.onPlainText?.(line, terminated); return; }
     let event;
     try { event = JSON.parse(line); } catch {
+      options.onPlainText?.(line, terminated);
       if (!/^\s*[\[{]/.test(line)) emit(onOutput, `${line}\n`);
       return;
     }
+    options.onEvent?.(event);
+    if (!event || typeof event !== 'object') return;
 
     let delta = '';
     if ((event.type === 'system' && event.subtype === 'init') || event.type === 'turn.started' || event.type === 'step-start') {
@@ -430,6 +458,7 @@ function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {},
     } else if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
       delta = event.delta.text || '';
     }
+    options.onDelta?.(delta);
     emit(onOutput, delta);
 
     const block = event.event?.content_block || event.content_block || event.item || event.part || {};
@@ -460,20 +489,30 @@ function createStreamingOutputParser(onOutput = () => {}, onProgress = () => {},
     if (steps.length) for (const step of steps) emit(onProgress, progress || step.title, { step, activity: true, phase: 'running' });
     else if (progress) emit(onProgress, progress, { activity: true, phase: 'running' });
   };
+  const append = fragment => {
+    bufferBytes += Buffer.byteLength(fragment);
+    if (bufferBytes > maxEventBytes) {
+      buffer = '';
+      throw Object.assign(new Error(`智能体单条执行事件超过 ${Math.ceil(maxEventBytes / 1024 / 1024)} MB，已停止本次执行`), { code: 'AGENT_EVENT_LIMIT' });
+    }
+    buffer += fragment;
+  };
   return {
     write(chunk) {
-      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      let newline = buffer.indexOf('\n');
+      const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      let start = 0; let newline = text.indexOf('\n');
       while (newline >= 0) {
-        processLine(buffer.slice(0, newline).replace(/\r$/, ''));
-        buffer = buffer.slice(newline + 1);
-        newline = buffer.indexOf('\n');
+        append(text.slice(start, newline));
+        const line = buffer.replace(/\r$/, ''); buffer = ''; bufferBytes = 0;
+        processLine(line, true);
+        start = newline + 1; newline = text.indexOf('\n', start);
       }
+      append(text.slice(start));
     },
     end() {
-      buffer += decoder.end();
+      append(decoder.end());
       if (buffer) processLine(buffer.replace(/\r$/, ''));
-      buffer = '';
+      buffer = ''; bufferBytes = 0;
     },
   };
 }
@@ -535,6 +574,7 @@ function runAgent(options) {
     cwd, sessionId = '', enabledMcps = [], mcpContext = {}, progressContext = {}, attachments = [], onOutput, onProgress, onActivity, signal,
     autoApprovePermissions = false, readOnly = false, onControl,
     timeoutMs = 60 * 60 * 1000, progressIntervalMs = 60_000, maxOutputBytes = 2 * 1024 * 1024,
+    maxTransportBytes = Math.max(128 * 1024 * 1024, maxOutputBytes), maxEventBytes = 64 * 1024 * 1024,
   } = options;
   if (providerMode === 'api') {
     emitProgress(onProgress, '正在连接模型 API…');
@@ -608,10 +648,25 @@ function runAgent(options) {
     });
     activeAgentProcesses.add(child);
     child.once('spawn', () => emitProgress(onProgress, '智能体进程已启动，正在准备工具…', { phase: 'starting' }));
-    let stdout = '';
+    const eventReader = createAgentEventReader(maxOutputBytes);
+    const plainText = [];
+    let plainTextBytes = 0;
+    let deltaBytes = 0;
     let stderr = '';
     let stdoutBytes = 0;
-    const outputParser = createStreamingOutputParser(onOutput, (text, detail) => emitProgress(onProgress, text, detail), { ...progressContext, cwd });
+    const outputParser = createStreamingOutputParser(onOutput, (text, detail) => emitProgress(onProgress, text, detail), { ...progressContext, cwd }, {
+      maxEventBytes,
+      onEvent: event => eventReader.consume(event),
+      onPlainText: (text, terminated) => {
+        plainTextBytes += Buffer.byteLength(text) + (terminated ? 1 : 0);
+        if (plainTextBytes > maxOutputBytes) throw outputLimitError(maxOutputBytes);
+        plainText.push(text);
+      },
+      onDelta: text => {
+        deltaBytes += Buffer.byteLength(text);
+        if (deltaBytes > maxOutputBytes) throw outputLimitError(maxOutputBytes);
+      },
+    });
     const maxStderrBytes = 128 * 1024;
     let settled = false;
     let timer;
@@ -655,14 +710,16 @@ function runAgent(options) {
       try { onActivity?.(); } catch {}
     };
     const collectStdout = (chunk) => {
+      if (settled || stopError) return;
       recordActivity();
       stdoutBytes += chunk.length;
-      if (stdoutBytes > maxOutputBytes) {
-        requestStop(new Error(`智能体标准输出超过 ${Math.ceil(maxOutputBytes / 1024)} KB，已停止本次执行`));
+      // Tool events may contain image data. Bound transport separately from
+      // answer text and retain only parsed results, not the full event stream.
+      if (stdoutBytes > maxTransportBytes) {
+        requestStop(Object.assign(new Error(`智能体执行数据超过 ${Math.ceil(maxTransportBytes / 1024 / 1024)} MB，已停止本次执行`), { code: 'AGENT_TRANSPORT_LIMIT' }));
         return;
       }
-      stdout += chunk.toString('utf8');
-      outputParser.write(chunk);
+      try { outputParser.write(chunk); } catch (error) { requestStop(error); }
     };
     const collectStderr = (chunk) => {
       recordActivity();
@@ -682,12 +739,12 @@ function runAgent(options) {
         finishError(stopError);
         return;
       }
+      try { outputParser.end(); } catch (error) { finishError(error); return; }
       settled = true;
       clearTimers();
       cleanup();
-      outputParser.end();
-      const events = readAgentEvents(stdout);
-      const output = events.output || (!events.structured ? stdout.trim() : '') || stderr.trim();
+      const events = eventReader.snapshot();
+      const output = events.output || (!events.structured ? plainText.join('\n').trim() : '') || stderr.trim();
       if (code !== 0 || events.error) {
         const detail = explainAgentError(events.error || output);
         reject(new Error(`${config.label}执行失败（${closeSignal || (code === 0 ? '模型返回错误' : `退出码 ${code}`)}）${detail ? `：\n${detail}` : ''}`));

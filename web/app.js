@@ -21,6 +21,7 @@ let assistantDraggedChatId = '';
 const MAX_ASSISTANT_CHATS = 50;
 let assistantProgressSaveTimer = 0;
 let assistantPageLeaving = false;
+const assistantMessageViewport = { chatId: '', visible: false, followLatest: true, observer: null };
 
 function assistantExecutionFiles(step) {
   let files = Array.isArray(step?.files) ? step.files : [];
@@ -70,7 +71,6 @@ function normalizeAssistantMessages(value) {
   if (!Array.isArray(value)) return [];
   return value.filter((message) => ['user', 'assistant', 'error'].includes(message?.role)
     && typeof message.text === 'string')
-    .slice(-200)
     .map((message) => ({
       ...message,
       createdAt: typeof message.createdAt === 'string' && Number.isFinite(Date.parse(message.createdAt))
@@ -87,7 +87,7 @@ function normalizeAssistantSkillIds(value) {
 }
 function newAssistantChat(projectId = '') {
   const now = new Date().toISOString();
-  return { id: newAssistantChatId(), title: '新对话', projectId, messages: [], draft: '', skillIds: [], createdAt: now, updatedAt: now };
+  return { id: newAssistantChatId(), title: '新对话', projectId, messages: [], draft: '', skillIds: [], createdAt: now, updatedAt: now, _historyLoaded: true };
 }
 function normalizeAssistantChat(value) {
   if (!value || !/^[A-Za-z0-9_-]{16,80}$/.test(value.id)) return null;
@@ -125,7 +125,7 @@ function loadAssistantState() {
       : [];
     if (chats.length) {
       const activeChatId = chats.some((chat) => chat.id === saved.activeChatId) ? saved.activeChatId : chats[0].id;
-      return { activeChatId, chats };
+      return { activeChatId, chats, sqliteCache: saved.sqliteCache === true, outbox: Array.isArray(saved.outbox) ? saved.outbox : [] };
     }
   } catch {}
   const chat = newAssistantChat();
@@ -139,6 +139,7 @@ let assistantAgentLabel = '智能体';
 let assistantPendingAttachments = [];
 let assistantUploadsInFlight = 0;
 const assistantRequestStates = new Map();
+let assistantHistory;
 for (const chat of assistantState.chats) if (chat.pendingResponse) {
   const pending = chat.pendingResponse;
   assistantRequestStates.set(chat.id, {
@@ -490,18 +491,26 @@ function persistAssistantState() {
       executionTrace: assistantTraceSnapshot(state, 'stopped'), createdAt: new Date(state.startedAt).toISOString() };
     else delete chat.pendingResponse;
   }
+  if (!assistantHistory?.ready) return;
+  assistantHistory.schedule();
+  cacheAssistantState();
+}
+
+function cacheAssistantState() {
+  if (!assistantHistory?.ready) return;
+  // SQLite owns complete history. This bounded copy only speeds up recovery
+  // and remembers the active conversation in this browser.
   try {
-    localStorage.setItem(ASSISTANT_STORAGE_KEY, JSON.stringify(assistantState));
-  } catch {
-    byId('assistant-status').textContent = '会话保存失败：浏览器存储空间不足，请导出备份后清理空间。';
-  }
+    const chats = assistantState.chats.map(({ messages, ...chat }) => ({ ...chat, messages: messages.slice(-20) }));
+    localStorage.setItem(ASSISTANT_STORAGE_KEY, JSON.stringify({ activeChatId: assistantState.activeChatId, sqliteCache: true, chats, outbox: assistantHistory.outbox() }));
+  } catch {} // Browser quota cannot prevent the independent database write.
 }
 
 function scheduleAssistantProgressSave() {
   if (assistantProgressSaveTimer) return;
   assistantProgressSaveTimer = setTimeout(() => { assistantProgressSaveTimer = 0; persistAssistantState(); }, 300);
 }
-window.addEventListener('pagehide', () => { assistantPageLeaving = true; persistAssistantState(); });
+window.addEventListener('pagehide', () => { assistantPageLeaving = true; persistAssistantState(); assistantHistory?.keepalive(); });
 
 function formatAssistantConversationTime(value) {
   const date = new Date(value);
@@ -523,6 +532,7 @@ function deriveAssistantChatTitle(text, attachments) {
 }
 
 function assistantInteractionBlocked() {
+  if (!assistantHistory?.ready) return true;
   if (assistantUploadsInFlight) {
     byId('assistant-status').textContent = '请等待附件上传完成。';
     return true;
@@ -559,9 +569,15 @@ function renderAssistantProjectContext() {
   const project = assistantProjectById(chat.projectId);
   const targetSelect = byId('assistant-target-select');
   if (targetSelect) {
-    const selectedTarget = chat.assistantTarget === 'project' ? 'project' : chat.assistantTarget;
-    if ([...targetSelect.options].some(option => option.value === selectedTarget)) targetSelect.value = selectedTarget;
-    else { chat.assistantTarget = 'project'; targetSelect.value = 'project'; }
+    const selectedTarget = chat.assistantTarget || 'project';
+    for (const option of targetSelect.querySelectorAll('[data-unavailable-target]')) option.remove();
+    if (![...targetSelect.options].some(option => option.value === selectedTarget)) {
+      const label = targetSelect.dataset.targetsError ? '所选智能体加载失败，请重试'
+        : targetSelect.dataset.targetsLoaded ? '所选智能体已停用或删除，请重新选择' : '正在加载所选智能体…';
+      const option = new Option(label, selectedTarget);
+      option.disabled = true; option.dataset.unavailableTarget = 'true'; targetSelect.append(option);
+    }
+    targetSelect.value = selectedTarget;
     targetSelect.disabled = assistantRequestStates.has(chat.id);
     targetSelect.title = '选择智能体或协作编排';
   }
@@ -840,6 +856,7 @@ async function deleteAssistantConversation(chat, trigger) {
   }))) return;
   trigger.disabled = true;
   try {
+    await assistantHistory.flush();
     await request('/api/assistant/reset', {
       method: 'POST',
       body: JSON.stringify({ chatId: chat.id }),
@@ -878,7 +895,7 @@ function positionAssistantMenu(menu, trigger) {
   });
 }
 
-function activateAssistantChat(chat) {
+async function activateAssistantChat(chat) {
   if (chat.id === assistantState.activeChatId || assistantInteractionBlocked()) return;
   const current = activeAssistantChat();
   current.draft = byId('assistant-input').value.slice(0, 8000);
@@ -897,6 +914,16 @@ function activateAssistantChat(chat) {
   renderAssistantSkillOptions();
   renderAssistantMessages();
   updateAssistantAttachmentControls();
+  if (!chat._historyLoaded) {
+    try {
+      await assistantHistory.load(chat);
+      restoreAssistantPendingState(chat);
+      if (assistantState.activeChatId !== chat.id) return;
+      byId('assistant-input').value = chat.draft;
+      renderAssistantMessages(); updateAssistantAttachmentControls();
+      resumeAssistantHistoryTasks(chat);
+    } catch (error) { showAssistantHistoryError(`聊天记录加载失败：${error.message}`); }
+  }
   byId('assistant-input').focus();
 }
 
@@ -972,7 +999,7 @@ function createAssistantConversationRow(chat) {
   const detail = document.createElement('small');
   detail.textContent = assistantRequestStates.has(chat.id)
     ? `${assistantRequestStates.get(chat.id)?.interactions?.some((item) => item.status === 'pending') ? '等待确认' : '正在回复'} · ${formatAssistantConversationTime(chat.updatedAt)}`
-    : `${chat.messages.length} 条消息 · ${formatAssistantConversationTime(chat.updatedAt)}`;
+    : `${Math.max(chat.messageCount || 0, chat.messages.length)} 条消息 · ${formatAssistantConversationTime(chat.updatedAt)}`;
   open.append(title, detail);
   open.addEventListener('click', () => activateAssistantChat(chat));
   const actions = document.createElement('div');
@@ -2171,7 +2198,10 @@ function updateAssistantAttachmentControls() {
   const send = byId('assistant-send');
   const stop = byId('assistant-stop');
   const requestState = assistantRequestStates.get(activeAssistantChat().id);
-  send.disabled = requestState?.stopping === true || requestState?.submittingFollowup === true || (activeBusy && !requestState?.taskId);
+  const historyLoading = !assistantHistory?.ready || activeAssistantChat()._historyLoaded === false;
+  send.disabled = historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || (activeBusy && !requestState?.taskId);
+  byId('assistant-input').disabled = historyLoading;
+  byId('assistant-new-chat').disabled = !assistantHistory?.ready;
   send.hidden = false;
   send.innerHTML = activeBusy ? '<span aria-hidden="true">＋</span>补充' : '<span aria-hidden="true">➤</span>发送';
   send.title = activeBusy ? requestState?.followupMode === 'steer' ? '将补充要求交给正在执行的智能体' : '当前轮完成后，自动按顺序处理补充内容' : '发送消息';
@@ -2182,7 +2212,7 @@ function updateAssistantAttachmentControls() {
   byId('assistant-skill-toggle').disabled = activeBusy;
   byId('assistant-project-select').disabled = activeBusy || assistantUploadsInFlight > 0;
   byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy; });
-  const unavailable = requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
+  const unavailable = historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
   byId('assistant-attach').disabled = unavailable;
   byId('assistant-file-input').disabled = unavailable;
 }
@@ -2590,7 +2620,7 @@ setInterval(() => {
 function mergeAssistantFollowup(chat, followup, taskId) {
   let message = chat.messages.find(item => item.role === 'user' && item.followupId === followup.id);
   if (!message) {
-    message = { role: 'user', text: followup.text || '', attachments: normalizeAssistantAttachments(followup.attachments),
+    message = { id: `user:${followup.id}`, role: 'user', text: followup.text || '', attachments: normalizeAssistantAttachments(followup.attachments),
       projectId: chat.projectId, followupId: followup.id, taskId, createdAt: followup.createdAt, followupStatus: followup.status, appliedTurnId: followup.appliedTurnId };
     chat.messages.push(message);
   }
@@ -2601,7 +2631,7 @@ function saveAssistantTurn(chat, result, turnId, createdAt = new Date().toISOStr
   const taskId = result.taskId || assistantRequestStates.get(chat.id)?.taskId;
   const existing = turnId && chat.messages.find(item => item.role === 'assistant' && item.taskId === taskId && item.turnId === turnId);
   if (existing) return;
-  const message = { role: 'assistant', projectId: assistantRequestStates.get(chat.id)?.projectId ?? chat.projectId,
+  const message = { id: result.messageId || `assistant:${taskId}:${turnId}`, role: 'assistant', projectId: assistantRequestStates.get(chat.id)?.projectId ?? chat.projectId,
     taskId, turnId, text: typeof result.text === 'string' ? result.text : '',
     generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles), knowledgeCandidate: result.knowledgeCandidate || null,
     standingMemory: result.standingMemory || null,
@@ -2627,15 +2657,65 @@ function syncAssistantFollowups(chatId, task) {
   for (const turn of task.turns || []) saveAssistantTurn(chat, { ...turn.result, taskId: task.id }, turn.turnId, turn.createdAt);
 }
 
-function renderAssistantMessages(pendingText) {
+function assistantMessagesNearBottom(list) {
+  return list.scrollHeight - list.clientHeight - list.scrollTop < 48;
+}
+
+function captureAssistantMessageViewport(list, chat, forceLatest = false) {
+  const visible = list.clientHeight > 0;
+  // A hidden pane cannot scroll. Its initial scrollTop is not a reading position.
+  const sameChat = assistantMessageViewport.chatId === chat.id && assistantMessageViewport.visible && visible
+    && list.dataset.historyLoading !== 'true';
+  const followLatest = forceLatest || !sameChat || assistantMessagesNearBottom(list);
+  const top = list.scrollTop;
+  const listTop = list.getBoundingClientRect().top;
+  const anchor = followLatest ? null : [...list.children].find(item => item.dataset.messageKey && item.getBoundingClientRect().bottom > listTop);
+  assistantMessageViewport.chatId = chat.id;
+  assistantMessageViewport.visible = visible;
+  assistantMessageViewport.followLatest = followLatest;
+  return { followLatest, top, anchorKey: anchor?.dataset.messageKey, anchorOffset: anchor ? anchor.getBoundingClientRect().top - listTop : 0 };
+}
+
+function restoreAssistantMessageViewport(list, viewport) {
+  if (viewport.followLatest) list.scrollTop = list.scrollHeight;
+  else {
+    list.scrollTop = viewport.top;
+    const anchor = [...list.children].find(item => item.dataset.messageKey === viewport.anchorKey);
+    if (anchor) list.scrollTop += anchor.getBoundingClientRect().top - list.getBoundingClientRect().top - viewport.anchorOffset;
+  }
+  // Markdown diagrams and attachments can finish laying out after the reply renders.
+  assistantMessageViewport.observer?.disconnect();
+  assistantMessageViewport.observer?.observe(list);
+  for (const item of list.children) assistantMessageViewport.observer?.observe(item);
+}
+
+function renderAssistantMessages(pendingText, { followLatest = false } = {}) {
   const list = byId('assistant-messages');
   const chat = activeAssistantChat();
+  const viewport = captureAssistantMessageViewport(list, chat, followLatest);
   const messages = chat.messages;
   const requestState = assistantRequestStates.get(chat.id);
   const effectivePendingText = pendingText === undefined
     ? (requestState?.streamedText ?? null)
     : pendingText;
   list.replaceChildren();
+  list.dataset.historyLoading = String(chat._historyLoaded === false);
+  if (chat._historyLoaded === false) {
+    const loading = document.createElement('p'); loading.className = 'assistant-history-loading'; loading.textContent = '正在加载聊天记录…'; list.append(loading); restoreAssistantMessageViewport(list, viewport); return;
+  }
+  if (chat._historyHasMore) {
+    const more = document.createElement('button'); more.type = 'button'; more.className = 'log-text-button assistant-history-more'; more.textContent = '加载更早消息';
+    more.addEventListener('click', async () => {
+      more.disabled = true;
+      const height = list.scrollHeight; const top = list.scrollTop;
+      try {
+        await assistantHistory.load(chat, true);
+        if (activeAssistantChat().id !== chat.id) return;
+        renderAssistantMessages(); list.scrollTop = list.scrollHeight - height + top;
+      } catch (error) { showAssistantHistoryError(`聊天记录加载失败：${error.message}`); more.disabled = false; }
+    });
+    list.append(more);
+  }
   if (!messages.length && effectivePendingText === null) {
     const empty = document.createElement('section');
     empty.className = 'assistant-empty';
@@ -2656,10 +2736,12 @@ function renderAssistantMessages(pendingText) {
     }
     empty.append(heading, capabilities);
     list.append(empty);
+    restoreAssistantMessageViewport(list, viewport);
     return;
   }
-  for (const message of messages) {
+  for (const [index, message] of messages.entries()) {
     const item = document.createElement('article');
+    item.dataset.messageKey = message.id || `message-${index}`;
     item.className = `assistant-message ${message.role === 'user' ? 'user' : (message.role === 'error' ? 'assistant error' : 'assistant')}`;
     if (message.followupId) item.dataset.followupStatus = message.followupStatus;
     const role = document.createElement('span');
@@ -2725,6 +2807,7 @@ function renderAssistantMessages(pendingText) {
   if (effectivePendingText !== null) {
     const item = document.createElement('article');
     item.className = 'assistant-message assistant pending';
+    item.dataset.messageKey = 'pending';
     const role = document.createElement('span');
     role.className = 'assistant-message-role';
     role.textContent = '在线助手';
@@ -2764,7 +2847,7 @@ function renderAssistantMessages(pendingText) {
     item.append(content);
     list.insertBefore(item, list.querySelector('[data-followup-status="queued"]'));
   }
-  list.scrollTop = list.scrollHeight;
+  restoreAssistantMessageViewport(list, viewport);
 }
 
 function recordAssistantProgress(state, text, step) {
@@ -3060,15 +3143,19 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   const running = assistantRequestStates.get(chat.id);
   if (running) { await submitAssistantFollowup(chat, running, text, attachments); return; }
   const skillIds = [...chat.skillIds];
-  chat.assistantTarget = byId('assistant-target-select').value || 'project';
-  chat.messages.push({ role: 'user', text, attachments, projectId: chat.projectId, createdAt: new Date().toISOString() });
-  chat.messages = chat.messages.slice(-200);
+  if (byId('assistant-target-select').selectedOptions[0]?.disabled) {
+    status.textContent = '请等待智能体加载完成，或重新选择可用的智能体。';
+    return;
+  }
+  chat.assistantTarget = byId('assistant-target-select').value || chat.assistantTarget || 'project';
+  const requestId = newAssistantChatId();
+  chat.messages.push({ id: `user:${requestId}`, role: 'user', requestId, text, attachments, projectId: chat.projectId, createdAt: new Date().toISOString() });
   if (chat.title === '新对话') chat.title = deriveAssistantChatTitle(text, attachments);
   chat.draft = '';
   chat.updatedAt = new Date().toISOString();
   const initialProgress = '正在处理任务…';
   assistantRequestStates.set(chat.id, {
-    projectId: chat.projectId, requestId: newAssistantChatId(),
+    projectId: chat.projectId, requestId,
     streamedText: '',
     status: initialProgress,
     progressSteps: [initialProgress],
@@ -3086,8 +3173,11 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   byId('assistant-skill-toggle').classList.remove('active');
   updateAssistantAttachmentControls();
   status.textContent = assistantRequestStates.get(chat.id).status;
-  renderAssistantMessages();
-  await executeAssistantRequest(chat, () => streamAssistantMessage(chat.id, text, attachments.map(attachment => attachment.id), skillIds, chat.projectId, chat.assistantTarget));
+  renderAssistantMessages(undefined, { followLatest: true });
+  await executeAssistantRequest(chat, async () => {
+    await assistantHistory.flush();
+    return streamAssistantMessage(chat.id, text, attachments.map(attachment => attachment.id), skillIds, chat.projectId, chat.assistantTarget);
+  });
 });
 
 async function executeAssistantRequest(chat, execute) {
@@ -3108,7 +3198,6 @@ async function executeAssistantRequest(chat, execute) {
     const replaced = assistantRequestStates.get(chat.id).replacedMessage;
     if (replaced) chat.messages = chat.messages.filter(message => message !== replaced);
     saveAssistantTurn(chat, result, result.turnId);
-    chat.messages = chat.messages.slice(-200);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
     renderAssistantConversations();
@@ -3126,10 +3215,9 @@ async function executeAssistantRequest(chat, execute) {
     for (const message of chat.messages) if (message.taskId === state?.taskId && ['queued', 'running', 'steered'].includes(message.followupStatus)) message.followupStatus = 'cancelled';
     if (state?.replacedMessage) chat.messages = chat.messages.filter(message => message !== state.replacedMessage);
     const interrupted = !state?.terminalStatus && !state?.stopping && (error.name === 'AbortError' || /network|Failed to fetch|连接.*中断/i.test(error.message));
-    chat.messages.push({ role: interrupted ? 'assistant' : 'error', projectId: state?.projectId ?? chat.projectId, taskId: state?.taskId, requestId: state?.requestId,
+    chat.messages.push({ id: `error:${state?.taskId}:${state?.currentTurnId || state?.requestId}`, role: interrupted ? 'assistant' : 'error', projectId: state?.projectId ?? chat.projectId, taskId: state?.taskId, requestId: state?.requestId,
       text: interrupted && state?.streamedText ? state.streamedText : [state?.streamedText, error.message].filter(Boolean).join('\n\n'),
       interrupted, executionTrace: assistantTraceSnapshot(state, state?.stopping ? 'stopped' : interrupted ? 'disconnected' : 'failed'), standingMemory: state?.standingMemory || null, createdAt: new Date().toISOString() });
-    chat.messages = chat.messages.slice(-200);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
     renderAssistantConversations();
@@ -3168,6 +3256,61 @@ byId('assistant-stop').addEventListener('click', async () => {
     renderAssistantMessages();
   }
 });
+
+byId('assistant-messages').addEventListener('scroll', event => {
+  const list = event.currentTarget;
+  if (list.clientHeight) assistantMessageViewport.followLatest = assistantMessagesNearBottom(list);
+}, { passive: true });
+if (window.ResizeObserver) {
+  assistantMessageViewport.observer = new ResizeObserver(() => {
+    const list = byId('assistant-messages');
+    if (assistantMessageViewport.followLatest && list.clientHeight) list.scrollTop = list.scrollHeight;
+  });
+}
+
+(() => {
+  const handle = byId('assistant-input-resizer');
+  const input = byId('assistant-input');
+  const composer = byId('assistant-form');
+  const pane = composer.parentElement;
+  const storageKey = 'local-agent-assistant-input-height-v1';
+  let height = 72;
+  try { height = Number(localStorage.getItem(storageKey)) || height; } catch {}
+  const maxHeight = () => Math.max(60, Math.min(520, window.innerHeight * 0.5,
+    (pane.clientHeight || window.innerHeight) - (composer.offsetHeight - input.offsetHeight) - 140));
+  const setHeight = value => {
+    height = Math.round(Math.max(60, Math.min(maxHeight(), value)));
+    input.style.height = `${height}px`;
+    handle.setAttribute('aria-valuemin', '60');
+    handle.setAttribute('aria-valuemax', String(Math.round(maxHeight())));
+    handle.setAttribute('aria-valuenow', String(height));
+    handle.setAttribute('aria-valuetext', `${height} 像素`);
+  };
+  const persist = () => { try { localStorage.setItem(storageKey, String(height)); } catch {} };
+  let drag = null;
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    drag = { id: event.pointerId, y: event.clientY, height: input.getBoundingClientRect().height };
+    handle.setPointerCapture(event.pointerId); composer.classList.add('resizing');
+  });
+  handle.addEventListener('pointermove', event => {
+    if (drag?.id === event.pointerId) setHeight(drag.height + drag.y - event.clientY);
+  });
+  const finish = event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null; composer.classList.remove('resizing'); persist();
+  };
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(type, finish);
+  handle.addEventListener('keydown', event => {
+    const next = { ArrowUp: height + 24, ArrowDown: height - 24, Home: 60, End: maxHeight() }[event.key];
+    if (next === undefined) return;
+    event.preventDefault(); setHeight(next); persist();
+  });
+  window.addEventListener('resize', () => setHeight(height));
+  if (window.ResizeObserver) new ResizeObserver(() => { if (pane.clientHeight) setHeight(height); }).observe(pane);
+  setHeight(height);
+})();
 
 byId('assistant-input').addEventListener('input', (event) => {
   activeAssistantChat().draft = event.currentTarget.value.slice(0, 8000);
@@ -3382,18 +3525,64 @@ byId('assistant-conversation-list').addEventListener('scroll', () => {
   assistantProjectMenuId = '';
   renderAssistantConversations();
 });
-persistAssistantState();
-byId('assistant-input').value = activeAssistantChat().draft;
+function showAssistantHistoryError(message) {
+  const status = byId('assistant-status');
+  const retry = byId('assistant-history-retry');
+  retry.hidden = !message;
+  retry.textContent = assistantHistory?.ready ? '重试保存' : '重试加载';
+  if (message || status.textContent.startsWith('聊天记录')) status.textContent = message;
+}
+
+function restoreAssistantPendingState(chat) {
+  const pending = chat.pendingResponse;
+  if (!pending || assistantRequestStates.has(chat.id)) return;
+  assistantRequestStates.set(chat.id, { requestId: pending.requestId || '', taskId: pending.taskId || '', background: true,
+    currentTurnId: pending.currentTurnId, followupMode: pending.followupMode, projectId: pending.projectId ?? chat.projectId,
+    streamedText: pending.text || '', startedAt: pending.startedAt || Date.now(), lastEventAt: Date.now(),
+    status: '正在恢复后台任务…', recovering: true, executionSteps: pending.executionTrace?.steps || [],
+    interactions: [], progressSteps: [], progressSequence: 0, traceOpen: false });
+}
+
+function resumeAssistantHistoryTasks(chat) {
+  const state = assistantRequestStates.get(chat.id);
+  if (state?.recovering && !state.historyRecoveryStarted) {
+    state.historyRecoveryStarted = true;
+    void executeAssistantRequest(chat, () => waitForAssistantBackgroundResult(chat.id));
+  } else if (!state && chat._historyLoaded) void recoverAssistantInterruptedMessage(chat);
+}
+
+assistantHistory = new window.AssistantHistoryClient({ state: assistantState, normalizeChat: normalizeAssistantChat,
+  error: showAssistantHistoryError,
+  saved: cacheAssistantState,
+  changed() {
+    assistantRequestStates.clear();
+    for (const chat of assistantState.chats) restoreAssistantPendingState(chat);
+    byId('assistant-input').value = activeAssistantChat().draft;
+    persistAssistantState(); renderAssistantConversations(); renderAssistantProjectContext();
+    renderPendingAssistantAttachments(); renderAssistantSkillOptions(); renderAssistantMessages(); updateAssistantAttachmentControls();
+    for (const chat of assistantState.chats) resumeAssistantHistoryTasks(chat);
+  },
+});
+byId('assistant-history-retry').addEventListener('click', async () => {
+  const button = byId('assistant-history-retry'); button.disabled = true;
+  try {
+    if (!assistantHistory.ready) await assistantHistory.initialize();
+    else {
+      if (activeAssistantChat()._historyLoaded === false) {
+        await assistantHistory.load(activeAssistantChat()); renderAssistantMessages(); updateAssistantAttachmentControls();
+      }
+      await assistantHistory.flush();
+    }
+  } catch (error) { showAssistantHistoryError(`聊天记录操作失败：${error.message}`); }
+  finally { button.disabled = false; }
+});
 renderAssistantConversationPanel();
 renderAssistantConversations();
 renderAssistantProjectContext();
 renderPendingAssistantAttachments();
 renderAssistantSkillOptions();
 renderAssistantMessages();
-for (const chat of assistantState.chats) if (assistantRequestStates.get(chat.id)?.recovering) {
-  void executeAssistantRequest(chat, () => waitForAssistantBackgroundResult(chat.id));
-}
-for (const chat of assistantState.chats) void recoverAssistantInterruptedMessage(chat);
+void assistantHistory.initialize();
 void refreshAssistantExtensions();
 void refreshAssistantProjects();
 
@@ -3971,7 +4160,8 @@ async function requestBackupPasswordForImport(backupTime, onSubmit) {
 
 function collectBrowserBackupStorage() {
   return {
-    [ASSISTANT_STORAGE_KEY]: JSON.stringify(assistantState),
+    [ASSISTANT_STORAGE_KEY]: JSON.stringify({ activeChatId: assistantState.activeChatId, sqliteCache: true,
+      chats: assistantState.chats.map(chat => ({ id: chat.id, ...assistantHistory.metadata(chat), messages: [] })) }),
     [ASSISTANT_PANEL_COLLAPSED_KEY]: String(assistantConversationPanelCollapsed),
     [ASSISTANT_PROJECTS_COLLAPSED_KEY]: JSON.stringify([...assistantCollapsedProjectIds]),
   };
@@ -4000,6 +4190,7 @@ async function exportDataBackup() {
     const password = await requestBackupPasswordForExport();
     if (password === null) return false;
     setDataBackupMessage('正在生成并加密完整备份…');
+    await assistantHistory.flush();
     const response = await fetch('/api/data-backup/export', { headers: { accept: 'application/json' } });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
@@ -4066,6 +4257,8 @@ byId('data-backup-file').addEventListener('change', async (event) => {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `导入失败 (${response.status})`);
+      assistantHistory.ready = false;
+      clearTimeout(assistantHistory.timer);
       restoreBrowserBackupStorage(data.browserStorage);
       return data;
     };

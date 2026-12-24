@@ -15,6 +15,65 @@ const executable = [process.env.TEXT_TOOL_BROWSER,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(file => file && fs.existsSync(file));
 
+test('local directory formats JSON content and saves through existing editor controls', { skip: !executable, timeout: 60000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-directory-json-'));
+  const root = path.join(directory, 'files'); fs.mkdirSync(root);
+  const jsonFile = path.join(root, 'config.json');
+  const json = { enabled: true, items: [1, { name: '中文' }] };
+  const original = `\ufeff${JSON.stringify(json)}\r\n`;
+  fs.writeFileSync(jsonFile, original);
+  const textFile = path.join(root, 'response.txt'); fs.writeFileSync(textFile, '[{"id":1},{"id":2}]');
+  const invalidFile = path.join(root, 'invalid.json'); fs.writeFileSync(invalidFile, '{"broken":}');
+  fs.writeFileSync(path.join(root, 'plain.txt'), 'ordinary text');
+  const app = createApp({ store: new ConfigStore(path.join(directory, 'state')), localDirectoryPicker: async () => root,
+    listener: { client: null, async start() {}, async stop() {} } });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  let browser;
+  t.after(async () => {
+    await browser?.close(); app.terminal.close(); await app.workerClient?.stop();
+    app.server.closeAllConnections(); await new Promise(resolve => app.server.close(resolve)); app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  browser = await chromium.launch({ headless: true, executablePath: executable });
+  const page = await browser.newPage(); const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${app.server.address().port}/#file-browser`);
+  const button = page.locator('#file-browser-format-json');
+  assert.equal(await button.isVisible(), false);
+  await page.locator('#file-browser-open').click();
+  const open = name => page.locator('.file-browser-entry').filter({ hasText: name }).click();
+  const editor = page.locator('.file-browser-editor');
+  await open('config.json'); await button.waitFor();
+  await page.clock.install(); await page.clock.pauseAt(new Date());
+  await button.click();
+  assert.equal(await editor.inputValue(), JSON.stringify(json, null, 2));
+  assert.equal(await editor.evaluate(element => element.selectionStart), 0);
+  assert.equal(await page.locator('#file-browser-unsaved').isVisible(), true);
+  assert.equal(await page.locator('.file-browser-entry.active .file-browser-unsaved-dot').isVisible(), true);
+  await page.clock.runFor(9999);
+  assert.equal(fs.readFileSync(jsonFile, 'utf8'), original);
+  await page.clock.runFor(1);
+  await page.waitForFunction(() => document.querySelector('#file-browser-unsaved').hidden);
+  assert.equal(fs.readFileSync(jsonFile, 'utf8'), '\ufeff' + JSON.stringify(json, null, 2).replace(/\n/g, '\r\n'));
+  await page.clock.resume();
+  await open('response.txt'); await button.waitFor(); await button.click();
+  assert.equal(await editor.inputValue(), JSON.stringify([{ id: 1 }, { id: 2 }], null, 2));
+  await page.keyboard.press('Control+s');
+  await page.waitForFunction(() => document.querySelector('#file-browser-unsaved').hidden);
+  assert.equal(fs.readFileSync(textFile, 'utf8'), await editor.inputValue());
+  await open('invalid.json'); await button.click();
+  assert.match(await page.locator('#file-browser-status').textContent(), /JSON 格式无效/);
+  assert.equal(await editor.inputValue(), '{"broken":}');
+  assert.equal(fs.readFileSync(invalidFile, 'utf8'), '{"broken":}');
+  assert.equal(await page.locator('#file-browser-unsaved').isVisible(), false);
+  await open('plain.txt'); assert.equal(await button.isVisible(), false);
+  await editor.fill('{"pasted":true}'); await button.waitFor(); await button.click();
+  assert.equal(await editor.inputValue(), '{\n  "pasted": true\n}');
+  await page.keyboard.press('Meta+s');
+  await page.waitForFunction(() => document.querySelector('#file-browser-unsaved').hidden);
+  assert.deepEqual(errors, []);
+});
+
 test('local directory save shortcuts cancel browser saving and flush text and Markdown edits', { skip: !executable, timeout: 60000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-directory-shortcuts-'));
   const root = path.join(directory, 'files'); fs.mkdirSync(root);

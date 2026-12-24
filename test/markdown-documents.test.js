@@ -8,6 +8,7 @@ const path = require('node:path');
 const { ConfigStore } = require('../src/config-store');
 const { createApp } = require('./helpers/create-app');
 const { normalizeMarkdownDocument } = require('../src/markdown-documents');
+const { SCHEMA_VERSION } = require('../src/database-schema');
 
 test('Markdown document validation requires a bounded title and allows empty content', () => {
   assert.deepEqual(normalizeMarkdownDocument({ title: '  发布说明 ', content: '# v1\n\n内容' }), {
@@ -22,16 +23,17 @@ test('Markdown document validation requires a bounded title and allows empty con
 
 test('Markdown preview API creates, lists, updates, opens, and deletes local documents', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-markdown-documents-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
     listener: { client: null, async start() {}, async stop() {} },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.terminal.close();
     app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -116,5 +118,5 @@ test('Markdown preview API creates, lists, updates, opens, and deletes local doc
   assert.equal((await fetch(`${base}/api/markdown-documents/${document.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await fetch(`${base}/api/markdown-documents/${document.id}`)).status, 404);
   assert.deepEqual((await (await fetch(`${base}/api/markdown-documents`)).json()).documents, []);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 1);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
 });

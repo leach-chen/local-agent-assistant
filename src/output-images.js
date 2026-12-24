@@ -42,7 +42,7 @@ function candidatePaths(content) {
   }
   for (const match of text.matchAll(/`((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^`\r\n]+\.(?:png|jpe?g|gif|webp|bmp))`/gi)) add(match[1]);
   for (const match of text.matchAll(/((?:file:\/\/)?\/[^\s'"`)）>,，。！？]+\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'"`)）>,，。！？])/gim)) add(match[1]);
-  for (const match of text.matchAll(/(?:^|[\s'"(（])([A-Za-z]:[\\/][^\r\n`'"<>|]+?\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'"`)）>,，。！？])/gim)) add(match[1]);
+  for (const match of text.matchAll(/(?:^|[\s'"(（：:])([A-Za-z]:[\\/][^\r\n`'"<>|]+?\.(?:png|jpe?g|gif|webp|bmp))(?=$|[\s'"`)）>,，。！？])/gim)) add(match[1]);
   return candidates;
 }
 

@@ -36,16 +36,17 @@ test('smart knowledge search retrieves Chinese keyword fragments by relevance', 
 
 test('smart favorites and experiences API create, search, update, and delete records', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-smart-knowledge-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
     listener: { client: null, async start() {}, async stop() {} },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.terminal.close();
     app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -84,5 +85,5 @@ test('smart favorites and experiences API create, search, update, and delete rec
   assert.deepEqual(experienceSearch.experiences.map((item) => item.id), [experience.id]);
   assert.equal((await fetch(`${base}/api/smart-experiences/${experience.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await fetch(`${base}/api/smart-favorites/${favorite.id}`, { method: 'DELETE' })).status, 200);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 1);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), require('../src/database-schema').SCHEMA_VERSION);
 });

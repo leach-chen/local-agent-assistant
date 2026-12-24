@@ -34,16 +34,17 @@ test('navigation category IDs and nested paths survive reopening', (t) => {
 
 test('navigation page and API create, read, update, and delete saved links', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const app = createApp({
     store: new ConfigStore(directory),
     listener: { client: null, async start() {}, async stop() {} },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
+    await app.workerClient?.stop(); app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.terminal.close();
     app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -104,14 +105,13 @@ test('navigation page and API create, read, update, and delete saved links', asy
   assert.equal((await fetch(`${base}/api/navigation-categories/${businessCategory.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await post({ name: '坏分类', url: 'https://example.test', category: 'x'.repeat(81) })).status, 400);
   assert.equal((await (await fetch(`${base}/api/navigation-links`)).json()).links.length, 0);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 1);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 2);
 });
 
 test('navigation categories support exactly two levels and keep links attached by category ID', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-navigation-hierarchy-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const store = new ExecutionStore(directory);
-  t.after(() => store.close());
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
 
   const engineering = store.saveNavigationCategory({ name: '研发' });
   const products = store.saveNavigationCategory({ name: '产品' });

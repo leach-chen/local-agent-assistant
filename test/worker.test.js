@@ -395,7 +395,8 @@ test('worker web configuration validates profile and persists it without requiri
   assert.equal(status.configured, true);
   assert.equal(status.worker.staffId, 'staff-1');
   assert.equal(status.worker.centralUrl, 'http://127.0.0.1:1');
-  assert.equal(fs.statSync(path.join(directory, 'config', 'worker.json')).mode & 0o777, 0o600);
+  assert.ok(fs.existsSync(path.join(directory, 'config', 'worker.json')));
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(directory, 'config', 'worker.json')).mode & 0o777, 0o600);
 });
 
 test('worker client can switch to direct DingTalk credentials and send to a recent conversation', async (t) => {

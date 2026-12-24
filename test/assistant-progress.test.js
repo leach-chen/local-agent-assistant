@@ -53,7 +53,7 @@ test('online assistant reports actual local rule and workflow step completion', 
   app.automation.save('rules', { name: '环境检查规则', enabled: true, matchMode: 'exact', triggers: ['运行环境检查'], action: { type: 'workflow', workflowId: workflow.id } });
   app.automation.saveSettings({ enabled: true });
   const response = await fetch(base + '/api/assistant/chat', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify({ chatId: 'assistant-workflow-123456', text: '运行环境检查' }) });
-  const stream = await response.text(); assert.match(stream, /执行本地规则：时间规则/); assert.match(stream, /工作流 环境检查 · 步骤 1/); assert.match(stream, /工作流 环境检查 · 步骤 2/);
+  const stream = await response.text(); assert.match(stream, /执行本地规则：环境检查规则/); assert.match(stream, /工作流 环境检查 · 步骤 1/); assert.match(stream, /工作流 环境检查 · 步骤 2/);
   const result = JSON.parse(stream.split('\n\n').find(block => block.startsWith('event: done')).split('\ndata: ')[1]);
   assert.equal(result.executionTrace.steps.filter(step => step.kind === 'workflow' && step.status === 'completed').length, 2);
 });

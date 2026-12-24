@@ -149,6 +149,11 @@ function parseDataBackup(buffer, store) {
   if (typeof checksum !== 'string' || checksum !== sha256(JSON.stringify(payload))) throw new Error('备份文件校验失败，文件可能已损坏或被修改');
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
+  if (currentSchemaVersion === 2 && backup.database?.schemaVersion === 1 && Array.isArray(backup.database.tables)
+    && !backup.database.tables.some(table => ['assistant_chats', 'assistant_chat_messages'].includes(table?.name))) {
+    backup.database.tables.push({ name: 'assistant_chats', rows: [] }, { name: 'assistant_chat_messages', rows: [] });
+    backup.database.schemaVersion = 2;
+  }
   if (!backup.database || backup.database.schemaVersion !== currentSchemaVersion || !Array.isArray(backup.database.tables)) {
     throw new Error(`备份数据库版本不兼容，当前需要版本 ${currentSchemaVersion}`);
   }
@@ -188,6 +193,8 @@ function parseDataBackup(buffer, store) {
     if (data.length !== file.size || sha256(data) !== file.sha256) throw new Error(`备份文件校验失败：${file.path}`);
     seenPaths.add(file.path);
   }
+  const { checksum: previousChecksum, ...normalizedPayload } = backup;
+  backup.checksum = sha256(JSON.stringify(normalizedPayload));
   return backup;
 }
 

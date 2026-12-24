@@ -155,7 +155,7 @@ test('central stop reaches the worker and frees both task registries without an 
   });
   await client.start();
   await until(() => client.state.connected);
-  assert.equal(central.workerBroker.timeoutMs, 2 * 60 * 60 * 1000);
+  assert.equal(central.workerBroker.timeoutMs, 60 * 60 * 1000);
   const message = await central.handleMessage(input({ sessionWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=test',
     sessionWebhookExpiredTime: Date.now() + 60000 }));
   await until(() => running);

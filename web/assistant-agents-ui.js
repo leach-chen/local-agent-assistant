@@ -43,14 +43,19 @@
     }
     const valid = [...select.options].some(option => option.value === value);
     select.value = valid ? value : 'project';
-    if (!valid) window.dispatchEvent(new Event('assistant-targets-updated'));
+    select.dataset.targetsLoaded = 'true';
+    delete select.dataset.targetsError;
+    window.dispatchEvent(new Event('assistant-targets-updated'));
   }
 
   window.loadAssistantTargets = async () => {
     try {
       const data = await request('/api/assistant/targets');
       renderAssistantTargetOptions(data.targets || []);
-    } catch {}
+    } catch {
+      byId('assistant-target-select').dataset.targetsError = 'true';
+      window.dispatchEvent(new Event('assistant-targets-updated'));
+    }
   };
 
   function renderCreationOptions(list) {
@@ -196,119 +201,79 @@
     empty.append(message); root.append(empty);
   }
 
-  async function loadStats(agentId) {
-    try {
-      const data = await request(`/api/assistant/agent-stats?agentId=${encodeURIComponent(agentId)}`);
-      return data.stats || {};
-    } catch {
-      return {};
+  function renderAgentDetail(root, agent) {
+    const effectiveEngine = agent.engine === 'inherit' ? resources.globalEngine || '默认' : agent.engine === 'api' ? '模型 API' : agent.engine;
+    const meta = document.createElement('div'); meta.className = 'assistant-agent-profile-meta';
+    for (const valueText of [effectiveEngine, agent.accessMode === 'read-only' ? '只读审查' : '开发权限']) {
+      const item = document.createElement('span'); item.className = 'assistant-agent-meta-item'; item.textContent = valueText; meta.append(item);
     }
+    root.append(meta);
+
+    const statsContent = document.createElement('div'); statsContent.className = 'assistant-agent-stats-content';
+    const loading = document.createElement('p'); loading.className = 'assistant-agent-stats-status'; loading.textContent = '正在加载使用统计…';
+    statsContent.append(loading);
+    appendDetailSection(root, '使用统计', statsContent, 'assistant-agent-stats-layout');
+    void renderAgentStats(statsContent, agent.id);
+
+    const profileLayout = document.createElement('div');
+    profileLayout.className = 'assistant-agent-profile-layout';
+    const instructions = document.createElement('div');
+    instructions.className = 'assistant-agent-instructions-preview assistant-agent-markdown';
+    renderMarkdown(instructions, agent.instructions || '尚未填写行为要求');
+    appendDetailSection(profileLayout, '职责说明', instructions, 'profile-instructions-section');
+    const resourcesList = document.createElement('div');
+    resourcesList.className = 'assistant-agent-resource-groups';
+    const toolIds = agent.toolIds === null ? resources.tools?.map(item => item.id) || [] : agent.toolIds;
+    const selectedTools = (resources.tools || []).filter(item => toolIds.includes(item.id)).map(item => item.name);
+    const selectedSkills = (resources.skills || []).filter(item => agent.skillIds?.includes(item.id)).map(item => item.name);
+    for (const [labelText, names] of [['可用工具', selectedTools], ['启用 Skill', selectedSkills]]) {
+      const group = document.createElement('div');
+      group.className = 'assistant-agent-resource-group';
+      const label = document.createElement('strong');
+      label.textContent = labelText;
+      const values = document.createElement('div');
+      values.className = 'assistant-agent-chip-list';
+      for (const name of names.length ? names : ['未配置']) {
+        const chip = document.createElement('span');
+        chip.className = `assistant-agent-chip${name === '未配置' ? ' muted' : ''}`;
+        chip.textContent = name;
+        values.append(chip);
+      }
+      group.append(label, values);
+      resourcesList.append(group);
+    }
+    appendDetailSection(profileLayout, '执行资源', resourcesList, 'resources-section');
+    root.append(profileLayout);
   }
 
-  function renderAgentDetail(root, agent) {
-    (async () => {
-      const stats = await loadStats(agent.id);
-      const effectiveEngine = agent.engine === 'inherit' ? resources.globalEngine || '默认' : agent.engine === 'api' ? '模型 API' : agent.engine;
-      const meta = document.createElement('div'); meta.className = 'assistant-agent-profile-meta';
-      for (const valueText of [effectiveEngine, agent.accessMode === 'read-only' ? '只读审查' : '开发权限']) {
-        const item = document.createElement('span'); item.className = 'assistant-agent-meta-item'; item.textContent = valueText; meta.append(item);
-      }
-      root.append(meta);
-
-      // 添加统计卡片区域
-      const statsLayout = document.createElement('div');
-      statsLayout.className = 'assistant-agent-stats-layout';
-
-      const statsHeading = document.createElement('h3');
-      statsHeading.textContent = '使用统计';
-      statsLayout.append(statsHeading);
-
-      const statsGrid = document.createElement('div');
-      statsGrid.className = 'assistant-agent-stats-grid';
-
-      // 总执行次数
-      const totalExecutionsCard = createStatCard(
-        'totalExecutions',
-        stats.totalExecutions ?? 0,
-        '总执行次数',
-        '本智能体在所有会话中被调用的总次数'
+  async function renderAgentStats(container, agentId) {
+    container.setAttribute('aria-busy', 'true');
+    try {
+      const { stats } = await request(`/api/assistant/agent-stats?agentId=${encodeURIComponent(agentId)}`);
+      // Every render owns its own container. A late response must never append
+      // content to the shared detail root after another role has been selected.
+      if (!container.isConnected) return;
+      const grid = document.createElement('div'); grid.className = 'assistant-agent-stats-grid';
+      grid.append(
+        createStatCard('totalExecutions', stats.totalExecutions, '调用次数', `执行中 ${stats.runningExecutions} · 已中止 ${stats.stoppedExecutions}`),
+        createStatCard('activeConversations', stats.activeConversations, '涉及会话', '调用过此智能体的会话'),
+        createStatCard('recentActivityCount', stats.recentActivityCount, '近 7 天调用', '最近七天的调用次数'),
+        createStatCard('successRate', stats.successRate == null ? '—' : `${stats.successRate}%`, '正常完成率', `完成 ${stats.successfulExecutions} · 失败 ${stats.failedExecutions}`),
       );
-      statsGrid.append(totalExecutionsCard);
-
-      // 活跃会话数
-      const activeConversationsCard = createStatCard(
-        'activeConversations',
-        stats.activeConversations ?? 0,
-        '活跃会话',
-        '有交互的独立会话数量'
-      );
-      statsGrid.append(activeConversationsCard);
-
-      // 最近活跃
-      let lastActiveDisplay = '-';
-      if (stats.lastActiveDate) {
-        const date = new Date(stats.lastActiveDate);
-        lastActiveDisplay = `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-      }
-      const lastActiveCard = createStatCard(
-        'lastActiveDate',
-        lastActiveDisplay,
-        '最近活跃',
-        '最后一次被调用的时间'
-      );
-      statsGrid.append(lastActiveCard);
-
-      // 本周活动
-      const recentActivityCard = createStatCard(
-        'recentActivityCount',
-        stats.recentActivityCount ?? 0,
-        '本周活动',
-        '过去 7 天内执行次数'
-      );
-      statsGrid.append(recentActivityCard);
-
-      // 成功率
-      const successRateCard = createStatCard(
-        'successRate',
-        stats.successRate !== null ? `${stats.successRate}%` : '-',
-        '执行成功率',
-        `成功${stats.successfulExecutions ?? 0}次 · 失败${stats.failedExecutions ?? 0}次`
-      );
-      statsGrid.append(successRateCard);
-
-      statsLayout.append(statsGrid);
-      root.append(statsLayout);
-
-      const profileLayout = document.createElement('div');
-      profileLayout.className = 'assistant-agent-profile-layout';
-      const instructions = document.createElement('div');
-      instructions.className = 'assistant-agent-instructions-preview assistant-agent-markdown';
-      renderMarkdown(instructions, agent.instructions || '尚未填写行为要求');
-      appendDetailSection(profileLayout, '职责说明', instructions, 'profile-instructions-section');
-      const resourcesList = document.createElement('div');
-      resourcesList.className = 'assistant-agent-resource-groups';
-      const toolIds = agent.toolIds === null ? resources.tools?.map(item => item.id) || [] : agent.toolIds;
-      const selectedTools = (resources.tools || []).filter(item => toolIds.includes(item.id)).map(item => item.name);
-      const selectedSkills = (resources.skills || []).filter(item => agent.skillIds?.includes(item.id)).map(item => item.name);
-      for (const [labelText, names] of [['可用工具', selectedTools], ['启用 Skill', selectedSkills]]) {
-        const group = document.createElement('div');
-        group.className = 'assistant-agent-resource-group';
-        const label = document.createElement('strong');
-        label.textContent = labelText;
-        const values = document.createElement('div');
-        values.className = 'assistant-agent-chip-list';
-        for (const name of names.length ? names : ['未配置']) {
-          const chip = document.createElement('span');
-          chip.className = `assistant-agent-chip${name === '未配置' ? ' muted' : ''}`;
-          chip.textContent = name;
-          values.append(chip);
-        }
-        group.append(label, values);
-        resourcesList.append(group);
-      }
-      appendDetailSection(profileLayout, '执行资源', resourcesList, 'resources-section');
-      root.append(profileLayout);
-    })();
+      const footer = document.createElement('div'); footer.className = 'assistant-agent-stats-footer';
+      const scope = document.createElement('span'); scope.textContent = '按当前保留的在线助手直接调用记录统计';
+      scope.title = '不包含协作编排中的成员调用；删除会话后，对应记录不再计入。正常完成表示调用正常结束，不代表任务验收通过。';
+      const lastActive = document.createElement('time'); lastActive.dataset.statType = 'lastActiveDate';
+      lastActive.textContent = stats.lastActiveDate ? `最近调用：${new Date(stats.lastActiveDate).toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}` : '尚未调用';
+      if (stats.lastActiveDate) lastActive.dateTime = stats.lastActiveDate;
+      footer.append(scope, lastActive); container.replaceChildren(grid, footer);
+    } catch (error) {
+      if (!container.isConnected) return;
+      const message = document.createElement('p'); message.className = 'assistant-agent-stats-status error'; message.textContent = `统计加载失败：${error.message}`;
+      const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'log-text-button'; retry.textContent = '重试';
+      retry.addEventListener('click', () => { retry.disabled = true; void renderAgentStats(container, agentId); });
+      message.append(retry); container.replaceChildren(message);
+    } finally { container.removeAttribute('aria-busy'); }
   }
 
   function createStatCard(dataAttr, value, title, description) {
@@ -331,7 +296,7 @@
     statDescription.className = 'assistant-agent-stat-description';
     statDescription.textContent = description;
 
-    cardContent.append(statValue, statTitle, statDescription);
+    cardContent.append(statTitle, statValue, statDescription);
     card.append(cardContent);
     return card;
   }

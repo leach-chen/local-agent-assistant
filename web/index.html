@@ -41,6 +41,7 @@
     <script src="/development-knowledge.js" defer></script>
     <script src="/assistant-agents-ui.js" defer></script>
     <script src="/assistant-file-references.js" defer></script>
+    <script src="/assistant-history.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -549,20 +550,22 @@
             <div class="assistant-chat-pane">
               <div class="assistant-messages" id="assistant-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
               <form class="assistant-composer" id="assistant-form">
+                <div class="assistant-input-resizer" id="assistant-input-resizer" role="separator" tabindex="0" aria-label="调整消息输入框高度" aria-orientation="horizontal" aria-controls="assistant-input" title="向上拖动增高输入框，也可使用上下方向键调整"></div>
                 <div class="assistant-project-context">
                   <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">未归属</option></select></label>
                   <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
                   <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
                 </div>
+                <div class="assistant-pending-attachments" id="assistant-pending-attachments" hidden></div>
                 <label class="visually-hidden" for="assistant-input">发送给在线助手的消息</label>
                 <textarea id="assistant-input" rows="3" maxlength="8000" placeholder="发消息给在线助手，可粘贴图片或添加文件…"></textarea>
-                <div class="assistant-pending-attachments" id="assistant-pending-attachments" hidden></div>
                 <input id="assistant-file-input" type="file" multiple hidden>
                 <div class="assistant-composer-footer">
                   <div class="assistant-composer-tools">
                     <button class="assistant-attach-button" id="assistant-attach" type="button" title="添加图片或文件"><span aria-hidden="true">＋</span>附件</button>
                     <button class="assistant-skill-button" id="assistant-skill-toggle" type="button" title="选择当前会话使用的 Skill"><span aria-hidden="true">◇</span><span id="assistant-skill-label">Skill</span></button>
                     <span class="assistant-status" id="assistant-status" role="status" aria-live="polite"></span>
+                    <button class="log-text-button" id="assistant-history-retry" type="button" hidden>重试保存</button>
                   </div>
                   <div class="assistant-composer-actions">
                     <button class="assistant-stop-button" id="assistant-stop" type="button" hidden><span aria-hidden="true">■</span><span>终止</span></button>
@@ -836,6 +839,7 @@
             <section class="file-browser-viewer" aria-label="文件预览">
               <header class="file-browser-viewer-header">
                 <div class="file-browser-viewer-actions">
+                  <button class="secondary-button" id="file-browser-format-json" type="button" title="将 JSON 内容格式化为两空格缩进" hidden>格式化 JSON</button>
                   <div class="file-browser-view-toggle" id="file-browser-markdown-toggle" role="group" aria-label="Markdown 查看方式" hidden>
                     <button type="button" data-file-view="both" aria-pressed="true">双栏</button>
                     <button type="button" data-file-view="editor" aria-pressed="false">编辑</button>

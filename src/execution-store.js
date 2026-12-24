@@ -7,7 +7,7 @@ const { knowledgeChoices } = require('./text-analysis-tools');
 const { normalizeAssistantAgent } = require('./assistant-agents');
 const { randomUUID } = require('node:crypto');
 const Database = require('better-sqlite3');
-const { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL } = require('./database-schema');
+const { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL, ASSISTANT_HISTORY_SQL } = require('./database-schema');
 
 const DEFAULT_BOT_AGENT_INSTRUCTIONS = [
   '你是处理钉钉机器人消息的本机任务助手，只处理本次消息明确要求的任务。',
@@ -75,6 +75,13 @@ class ExecutionStore {
     const version = this.db.pragma('user_version', { simple: true });
     const applicationId = this.db.pragma('application_id', { simple: true });
     if (version === SCHEMA_VERSION && applicationId === APPLICATION_ID) return;
+    if (version === 1 && applicationId === APPLICATION_ID) {
+      this.db.transaction(() => {
+        this.db.exec(ASSISTANT_HISTORY_SQL);
+        this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+      })();
+      return;
+    }
     const hasTables = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").get();
     if (version !== 0 || applicationId !== 0 || hasTables) {
       throw Object.assign(new Error(`数据库格式不受支持：${this.file}。首次发布版本不再兼容旧测试数据库，请使用新的数据目录（--data-dir）。`), {

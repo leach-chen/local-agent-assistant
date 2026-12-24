@@ -11,10 +11,14 @@ const { ExecutionStore } = require('../src/execution-store');
 const { createProjectMcpRuntime, projectMcpServerConfig } = require('../src/project-mcp');
 const { createMcpInvocation } = require('../src/builtin-mcp-registry');
 const { createMcpToolRuntime } = require('../src/mcp-tool-runtime');
+const temporaryDirectories = new Set();
+test.after(async () => {
+  for (const directory of temporaryDirectories) await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 function temporaryDirectory(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-mcp-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  temporaryDirectories.add(directory);
   return directory;
 }
 
@@ -203,6 +207,7 @@ test('project MCP stdio implements initialize, tool listing, and tool calls', (t
   assert.equal(responses[0].result.serverInfo.name, 'local-agent');
   const tools = responses[1].result.tools;
   assert.deepEqual(tools.map((tool) => tool.name), [
+    'local_agent_get_product_guide',
     'local_agent_get_capabilities', 'local_agent_list_automations', 'local_agent_preview_message',
     'local_agent_create_rule', 'local_agent_create_workflow',
     'local_agent_list_network_request_categories', 'local_agent_create_network_request_category',
@@ -236,7 +241,7 @@ test('project MCP manages categorized network requests, preserves secrets, and e
     response.end(JSON.stringify({ path: request.url, authorization: request.headers.authorization }));
   });
   const base = await new Promise((resolve) => upstream.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${upstream.address().port}`)));
-  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  t.after(() => { upstream.closeAllConnections(); return new Promise((resolve) => upstream.close(resolve)); });
 
   const category = runtime.callTool('local_agent_create_network_request_category', { name: '订单服务' });
   const saved = runtime.callTool('local_agent_save_network_request', {

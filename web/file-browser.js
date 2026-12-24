@@ -13,6 +13,7 @@
   const fileMeta = document.getElementById('file-browser-file-meta');
   const content = document.getElementById('file-browser-content');
   const markdownToggle = document.getElementById('file-browser-markdown-toggle');
+  const formatJsonButton = document.getElementById('file-browser-format-json');
   const refreshButton = document.getElementById('file-browser-refresh');
   const status = document.getElementById('file-browser-status');
   const operations = window.fileBrowserOperations;
@@ -27,6 +28,8 @@
   let currentEntry = null;
   let isEditing = false;
   let editorText = '';
+  let checkedJsonText = null;
+  let hasJsonContent = false;
   let editableText = false;
   let hasTextPreview = false;
   let textBom = false;
@@ -77,7 +80,31 @@
     }
     markdownToggle.hidden = !hasTextPreview || !currentFile || !['.md', '.markdown'].includes(extensionOf(currentFile.name));
     for (const button of markdownToggle.querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.fileView === activeView));
+    if (isEditing && editableText && checkedJsonText !== editorText) {
+      checkedJsonText = editorText;
+      try { JSON.parse(editorText); hasJsonContent = true; }
+      catch { hasJsonContent = false; }
+    }
+    formatJsonButton.hidden = !isEditing || !editableText || !currentFile || (!hasJsonContent && extensionOf(currentFile.name) !== '.json');
+    formatJsonButton.disabled = busy;
   }
+
+  formatJsonButton.addEventListener('click', () => {
+    const editor = content.querySelector('.file-browser-editor');
+    if (busy || !isEditing || !editableText || !editor) return;
+    try {
+      const formatted = JSON.stringify(JSON.parse(editor.value), null, 2);
+      if (editor.value !== formatted) {
+        editor.value = formatted;
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      editor.focus();
+      editor.setSelectionRange(0, 0);
+      editor.scrollTop = 0;
+      editor.scrollLeft = 0;
+      notice();
+    } catch (error) { notice(`JSON 格式无效，未修改内容：${error.message}`, true); }
+  });
 
   async function canLeaveFile() {
     if (busy) return false;

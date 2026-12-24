@@ -20,7 +20,7 @@ test('CLI and API assistants receive current local knowledge configuration, incl
     const chatId = `assistant-knowledge-${agentMode}-123456`;
     await engine.assistantChat('你关联了知识库吗', chatId, { mode: 'central', assistantInteraction: { taskId: 'test', chatId } });
     const prompt = agentMode === 'api' ? calls.at(-1).systemPrompt : calls.at(-1).prompt;
-    assert.match(prompt, /已自动关联智能体配置中的 1 个本地知识库/);
+    assert.match(prompt, /已关联当前运行端配置的 1 个本地知识库/);
     assert.ok(prompt.includes(JSON.stringify(root))); assert.match(prompt, /订单业务规则/);
     assert.match(prompt, /不要把用户收藏、问题沉淀、知识记忆或当前代码项目当成本地知识库/);
     assert.ok(!prompt.includes('DOCUMENT_CONTENT_NOT_UPLOADED'));

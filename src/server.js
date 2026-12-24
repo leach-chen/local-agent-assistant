@@ -74,6 +74,8 @@ const {
 } = require('./assistant-attachments');
 const { AssistantGeneratedFileStore } = require('./assistant-generated-files');
 const { AssistantBackgroundTasks } = require('./assistant-background-tasks');
+const { AssistantHistory } = require('./assistant-history');
+const { getAgentUsageStats } = require('./assistant-agent-stats');
 const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = require('./output-files');
 const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
 const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown-ai');
@@ -104,102 +106,6 @@ function sendJson(response, status, data) {
     'x-content-type-options': 'nosniff',
   });
   response.end(JSON.stringify(data));
-}
-
-/**
- * 获取指定智能体的使用统计数据
- * @param {string} agentId - 智能体 ID
- * @returns {object} 统计信息对象
- */
-function getAgentUsageStats(agentId) {
-  try {
-    // 获取该智能体相关的所有消息
-    const allMessages = executionStore.listMessages('assistant');
-
-    // 筛选出与该智能体相关的消息
-    const agentMessages = allMessages.filter(msg => {
-      // 检查消息中是否包含该智能体 ID
-      // 消息可能通过 assistantTarget 或 workflow 步骤引用智能体
-      return msg.assistantTarget === agentId ||
-             (msg.workflowSteps && msg.workflowSteps.some(step => step.assistantTarget === agentId));
-    });
-
-    // 计算统计数据
-    const totalExecutions = agentMessages.length;
-
-    // 按会话分组统计
-    const sessionMap = new Map();
-    for (const msg of agentMessages) {
-      const conversationKey = `${msg.conversationType}:${msg.conversation}`;
-      if (!sessionMap.has(conversationKey)) {
-        sessionMap.set(conversationKey, {
-          count: 0,
-          lastActive: msg.receivedAt || msg.createdAt || new Date().toISOString(),
-        });
-      }
-      sessionMap.get(conversationKey).count += 1;
-    }
-
-    const activeConversations = sessionMap.size;
-
-    // 最近活跃时间
-    let lastActiveDate = null;
-    let recentActivityCount = 0;
-    const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-
-    for (const msg of agentMessages) {
-      const msgDate = new Date(msg.receivedAt || msg.createdAt || 0);
-      if (msgDate > oneWeekAgo) {
-        recentActivityCount += 1;
-      }
-      if (!lastActiveDate || msgDate > new Date(lastActiveDate)) {
-        lastActiveDate = msg.receivedAt || msg.createdAt || new Date().toISOString();
-      }
-    }
-
-    // 成功率估算（基于消息结果字段）
-    let successfulExecutions = 0;
-    let failedExecutions = 0;
-
-    for (const msg of agentMessages) {
-      const result = msg.result || '';
-      if (result && typeof result === 'string') {
-        // 简单判断：如果结果包含"错误"、"失败"、"异常"等关键词，视为失败
-        if (/错误 | 失败 | 异常|error|fail|exception/i.test(result)) {
-          failedExecutions += 1;
-        } else {
-          successfulExecutions += 1;
-        }
-      }
-    }
-
-    const successRate = totalExecutions > 0
-      ? Math.round((successfulExecutions / totalExecutions) * 100)
-      : null;
-
-    return {
-      agentId,
-      totalExecutions,
-      activeConversations,
-      recentActivityCount,
-      lastActiveDate,
-      successfulExecutions,
-      failedExecutions,
-      successRate,
-    };
-  } catch (error) {
-    console.error('获取智能体统计数据失败:', error);
-    return {
-      agentId,
-      totalExecutions: 0,
-      activeConversations: 0,
-      recentActivityCount: 0,
-      lastActiveDate: null,
-      successfulExecutions: 0,
-      failedExecutions: 0,
-      successRate: null,
-    };
-  }
 }
 
 function readJson(request) {
@@ -458,6 +364,15 @@ function createApp({
   const executionEngine = new ExecutionEngine({ store: automation, responder, sessionProfile, agentRunner });
   const assistantTasks = new Map();
   const assistantBackgroundTasks = new AssistantBackgroundTasks(configStore.directory, sessionProfile);
+  const assistantHistory = new AssistantHistory(automation.db, sessionProfile);
+  for (const task of assistantBackgroundTasks.items.values()) {
+    if (task.status !== 'interrupted' || !assistantHistory.row(task.chatId) || assistantHistory.row(task.chatId).deleted_at) continue;
+    assistantHistory.saveMessage(task.chatId, { id: `error:${task.id}:${task.currentTurnId}`, role: 'error', taskId: task.id,
+      turnId: task.currentTurnId, text: [task.text, task.error].filter(Boolean).join('\n\n'), projectId: task.projectId,
+      assistantTarget: task.metadata?.assistantTarget, interrupted: true, startedAt: task.turnStartedAt || task.startedAt,
+      executionTrace: assistantBackgroundTasks.snapshot(task).executionTrace, createdAt: new Date(task.finishedAt).toISOString() }, { server: true });
+    assistantHistory.saveChat(task.chatId, { pendingResponse: null });
+  }
   let workerBroker;
   const processMessage = createMessageProcessor({
     hub: messageHub,
@@ -1600,8 +1515,13 @@ function createApp({
     if (request.method === 'GET' && url.pathname === '/api/assistant/agent-stats') {
       const agentId = url.searchParams.get('agentId');
       if (!agentId) return sendJson(response, 400, { error: '缺少 agentId 参数' });
-      const stats = getAgentUsageStats(agentId);
-      return sendJson(response, 200, { agentId, stats });
+      if (!automation.getAssistantAgent(agentId)) return sendJson(response, 404, { error: '智能体不存在' });
+      try {
+        const stats = getAgentUsageStats({ db: automation.db, profile: sessionProfile, agentId, tasks: assistantBackgroundTasks });
+        return sendJson(response, 200, { agentId, stats });
+      } catch {
+        return sendJson(response, 500, { error: '使用统计暂时不可用，请稍后重试' });
+      }
     }
     if (request.method === 'GET' && url.pathname === '/api/assistant/targets') {
       const targets = automation.listAssistantAgents().filter(agent => agent.enabled)
@@ -1913,6 +1833,30 @@ function createApp({
       catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/assistant/history') {
+      response.setHeader('cache-control', 'no-store');
+      return sendJson(response, 200, { chats: assistantHistory.list() });
+    }
+    const historyChat = /^\/api\/assistant\/history\/([A-Za-z0-9_-]{16,80})$/.exec(url.pathname);
+    if (historyChat && request.method === 'GET') {
+      response.setHeader('cache-control', 'no-store');
+      try {
+        const page = assistantHistory.page(historyChat[1], url.searchParams.get('before'), url.searchParams.get('limit'));
+        const task = assistantBackgroundTasks.get(historyChat[1]);
+        if (task?.status === 'running') page.chat.pendingResponse = { taskId: task.id, requestId: task.requestId, projectId: task.projectId,
+          currentTurnId: task.currentTurnId, background: true, startedAt: task.turnStartedAt || task.startedAt, text: task.text,
+          executionTrace: { steps: task.steps } };
+        else if (task) delete page.chat.pendingResponse;
+        return sendJson(response, 200, page);
+      } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
+    if (historyChat && request.method === 'PATCH') {
+      try {
+        const body = JSON.parse((await readBuffer(request, 8 * 1024 * 1024, '聊天记录保存请求过大')).toString('utf8'));
+        return sendJson(response, 200, assistantHistory.sync(historyChat[1], body));
+      } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/assistant/extensions') {
       const settings = automation.getSettings();
       return sendJson(response, 200, {
@@ -2200,6 +2144,12 @@ function createApp({
             : `当前代码项目尚未关联记忆项目，请在下方选择此条记忆的归属后确认：\n\n${knowledge.content}`,
           ...targetMetadata, knowledgeCandidate: knowledge, generatedFiles: [], project,
         };
+        const memoryTurnId = requestId || crypto.randomUUID();
+        assistantHistory.saveChat(chatId, assistantHistory.row(chatId) ? {} : { title: text.slice(0, 60) || '新对话', projectId });
+        assistantHistory.saveMessage(chatId, { id: `user:${memoryTurnId}`, role: 'user', text, projectId, createdAt: new Date().toISOString() }, { server: true });
+        result.turnId = memoryTurnId;
+        result.messageId = `assistant:memory:${memoryTurnId}`;
+        assistantHistory.saveMessage(chatId, { id: result.messageId, role: 'assistant', ...result, projectId, createdAt: new Date().toISOString() }, { server: true, after: [`user:${memoryTurnId}`] });
         if (String(request.headers.accept || '').includes('text/event-stream')) {
           response.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
@@ -2222,6 +2172,10 @@ function createApp({
       };
       const taskId = `assistant-${chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const taskStartedAt = Date.now();
+      assistantHistory.saveChat(chatId, { ...(assistantHistory.row(chatId) ? {} : { title: (text || attachments[0]?.filename || '新对话').slice(0, 60), projectId }),
+        updatedAt: new Date(taskStartedAt).toISOString(), pendingResponse: { taskId, requestId, projectId, background: true, startedAt: taskStartedAt, text: '' } });
+      assistantHistory.saveMessage(chatId, { id: `user:${requestId || taskId}`, role: 'user', text,
+        requestId: requestId || taskId, taskId, projectId, attachments: attachments.map(item => assistantAttachments.publicItem(item)), createdAt: new Date(taskStartedAt).toISOString() }, { server: true });
       const taskController = new AbortController();
       if (assistantBackgroundTasks.get(chatId)?.status === 'running' || (requestId && assistantBackgroundTasks.get(chatId, { requestId }))) return sendJson(response, 409, { error: '此会话已有任务，请恢复执行进度后重试' });
       const activeTask = { chatId, controller: taskController, stopped: false };
@@ -2230,6 +2184,31 @@ function createApp({
       const streaming = String(request.headers.accept || '').includes('text/event-stream');
       const sendEvent = (event, data) => {
         if (event !== 'heartbeat' && event !== 'interaction') assistantBackgroundTasks.event(chatId, event, data);
+        if (event === 'followup') assistantHistory.saveMessage(chatId, { id: `user:${data.id}`, role: 'user', text: data.text,
+          attachments: data.attachments, taskId, projectId, followupId: data.id, followupStatus: data.status, createdAt: data.createdAt }, { server: true });
+        if (['followup-update', 'turn-start', 'turn-done', 'error'].includes(event)) {
+          for (const followup of assistantBackgroundTasks.get(chatId)?.followups || []) {
+            const current = assistantHistory.getMessage(chatId, `user:${followup.id}`);
+            if (current && (current.followupStatus !== followup.status || current.appliedTurnId !== followup.appliedTurnId)) {
+              assistantHistory.saveMessage(chatId, { ...current, followupStatus: followup.status, appliedTurnId: followup.appliedTurnId }, { server: true });
+            }
+          }
+        }
+        if (event === 'turn-done') {
+          const steered = assistantBackgroundTasks.get(chatId)?.followups?.filter(item => item.appliedTurnId === data.turnId) || [];
+          assistantHistory.saveMessage(chatId, { id: `assistant:${taskId}:${data.turnId}`, role: 'assistant', ...data.result, projectId,
+            createdAt: data.createdAt }, { server: true, after: [`user:${data.turnId}`, ...steered.map(item => `user:${item.id}`)] });
+        }
+        if (event === 'done' || event === 'error') {
+          assistantHistory.saveChat(chatId, { updatedAt: new Date().toISOString(), pendingResponse: null });
+          if (event === 'error') {
+            const snapshot = assistantBackgroundTasks.get(chatId);
+            assistantHistory.saveMessage(chatId, { id: `error:${taskId}:${snapshot.currentTurnId}`, role: 'error', taskId,
+              ...targetMetadata, stopped: data.stopped === true, startedAt: snapshot.turnStartedAt || snapshot.startedAt,
+              turnId: snapshot.currentTurnId, projectId, text: [snapshot.text, data.error].filter(Boolean).join('\n\n'),
+              executionTrace: data.executionTrace, createdAt: new Date().toISOString() }, { server: true });
+          }
+        }
         if (streaming && !response.destroyed) response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
       const followups = [];
@@ -2341,7 +2320,7 @@ function createApp({
             try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
           }
           const result = {
-            ...targetMetadata, taskId, turnId, text: responseText, generatedFiles, knowledgeCandidate, standingMemory,
+            ...targetMetadata, taskId, turnId, startedAt: turnStartedAt, text: responseText, generatedFiles, knowledgeCandidate, standingMemory,
             project: project ? await assistantProjectStatus(project) : null, executionTrace: executionTrace(),
           };
           taskController.signal.throwIfAborted();
@@ -2379,6 +2358,7 @@ function createApp({
       if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效' });
       if ([...assistantTasks.values()].some(task => task.chatId === chatId)) return sendJson(response, 409, { error: '请先终止正在执行的任务再删除会话' });
       executionEngine.resetAssistantChat(chatId);
+      assistantHistory.remove(chatId);
       assistantBackgroundTasks.remove(chatId);
       automation.cancelAssistantInteractions({ chatId });
       assistantAttachments.removeChat(chatId);
@@ -2630,7 +2610,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'assistant-history.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {
