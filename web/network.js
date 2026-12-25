@@ -305,6 +305,99 @@ function clearNetworkResponse() {
   networkById('network-copy-response').disabled = true;
 }
 
+const NETWORK_PANE_HEIGHT_KEY = 'local-agent-assistant.network-request-pane-height';
+const NETWORK_PANE_MIN_HEIGHT = 112;
+const NETWORK_PANE_MAX_HEIGHT = 420;
+
+function getNetworkPaneBounds() {
+  const editor = document.querySelector('.network-editor');
+  const min = window.matchMedia?.('(max-width: 760px)').matches ? 96 : NETWORK_PANE_MIN_HEIGHT;
+  const available = editor?.clientHeight || 0;
+  const max = available > 0
+    ? Math.max(min, Math.min(NETWORK_PANE_MAX_HEIGHT, available - 240))
+    : NETWORK_PANE_MAX_HEIGHT;
+  return { min, max };
+}
+
+function setNetworkPaneHeight(height, persist = true) {
+  const editor = document.querySelector('.network-editor');
+  const resizer = networkById('network-pane-resizer');
+  if (!editor || !resizer) return;
+  const { min, max } = getNetworkPaneBounds();
+  const value = Math.round(Math.max(min, Math.min(max, Number(height) || min)));
+  editor.style.setProperty('--network-request-pane-height', `${value}px`);
+  resizer.setAttribute('aria-valuemin', String(min));
+  resizer.setAttribute('aria-valuemax', String(max));
+  resizer.setAttribute('aria-valuenow', String(value));
+  resizer.setAttribute('aria-valuetext', `${value} 像素`);
+  if (persist) {
+    try { window.localStorage.setItem(NETWORK_PANE_HEIGHT_KEY, String(value)); } catch {}
+  }
+}
+
+function initializeNetworkLayoutControls() {
+  const editor = document.querySelector('.network-editor');
+  const panes = networkById('network-request-panes');
+  const resizer = networkById('network-pane-resizer');
+  const expand = networkById('network-response-expand');
+  if (!editor || !panes || !resizer || !expand) return;
+
+  let savedHeight = '';
+  try { savedHeight = window.localStorage.getItem(NETWORK_PANE_HEIGHT_KEY) || ''; } catch {}
+  setNetworkPaneHeight(savedHeight || (window.matchMedia?.('(max-height: 800px)')?.matches ? 128 : 152), false);
+
+  let resizing = false;
+  const updateFromPointer = (event) => {
+    if (!resizing) return;
+    const rect = panes.getBoundingClientRect();
+    setNetworkPaneHeight(event.clientY - rect.top);
+  };
+  const finishResize = () => {
+    if (!resizing) return;
+    resizing = false;
+    document.body.classList.remove('network-resizing');
+    resizer.removeEventListener('pointermove', updateFromPointer);
+    resizer.removeEventListener('pointerup', finishResize);
+    resizer.removeEventListener('pointercancel', finishResize);
+  };
+  resizer.addEventListener('pointerdown', (event) => {
+    if (editor.classList.contains('network-response-expanded')) return;
+    event.preventDefault();
+    resizing = true;
+    document.body.classList.add('network-resizing');
+    resizer.setPointerCapture?.(event.pointerId);
+    resizer.addEventListener('pointermove', updateFromPointer);
+    resizer.addEventListener('pointerup', finishResize);
+    resizer.addEventListener('pointercancel', finishResize);
+  });
+  resizer.addEventListener('keydown', (event) => {
+    const { min, max } = getNetworkPaneBounds();
+    const current = Number.parseFloat(getComputedStyle(editor).getPropertyValue('--network-request-pane-height')) || min;
+    let next;
+    if (event.key === 'ArrowUp') next = current - 16;
+    else if (event.key === 'ArrowDown') next = current + 16;
+    else if (event.key === 'Home') next = min;
+    else if (event.key === 'End') next = max;
+    else return;
+    event.preventDefault();
+    setNetworkPaneHeight(next);
+  });
+
+  const setResponseExpanded = (expanded) => {
+    editor.classList.toggle('network-response-expanded', expanded);
+    expand.setAttribute('aria-pressed', String(expanded));
+    expand.setAttribute('aria-label', expanded ? '收起响应区域' : '展开响应区域');
+    expand.title = expanded ? '收起响应区域（Esc）' : '展开响应区域';
+    expand.textContent = expanded ? '↙' : '↗';
+  };
+  expand.addEventListener('click', () => setResponseExpanded(!editor.classList.contains('network-response-expanded')));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && editor.classList.contains('network-response-expanded')) setResponseExpanded(false);
+  });
+}
+
+initializeNetworkLayoutControls();
+
 function resetNetworkRequest() {
   networkState.currentId = '';
   networkById('network-request-id').value = '';
@@ -502,12 +595,50 @@ for (const tab of document.querySelectorAll('[data-response-tab]')) {
     });
   });
 }
+function activeNetworkResponseBody() {
+  return document.querySelector('[data-response-panel]:not([hidden])') || networkById('network-response-body');
+}
+
+function selectNetworkResponseBody() {
+  const body = activeNetworkResponseBody();
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(body);
+  selection.removeAllRanges(); selection.addRange(range);
+  body.focus({ preventScroll: true });
+}
+
+async function copyNetworkResponseText() {
+  const text = activeNetworkResponseBody().textContent;
+  if (!text) { setNetworkNotice('当前响应没有可复制的内容。', true); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text; textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed'; textarea.style.opacity = '0';
+    document.body.append(textarea); textarea.select();
+    try { if (!document.execCommand('copy')) throw new Error('copy failed'); }
+    catch { textarea.remove(); setNetworkNotice('复制失败，请手动选中响应内容后复制。', true); return; }
+    textarea.remove();
+  }
+  setNetworkNotice('响应内容已复制。');
+}
+
 networkById('network-copy-response').addEventListener('click', async () => {
   try {
-    await navigator.clipboard.writeText(networkById('network-response-body').textContent);
-    setNetworkNotice('响应正文已复制。');
+    await copyNetworkResponseText();
   } catch { setNetworkNotice('复制失败，请检查浏览器剪贴板权限。', true); }
 });
+for (const body of document.querySelectorAll('.network-response-body')) {
+  body.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault(); event.stopPropagation(); selectNetworkResponseBody();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && window.getSelection()?.toString()) {
+      event.preventDefault(); void copyNetworkResponseText();
+    }
+  });
+}
 for (const button of document.querySelectorAll('[data-network-close]')) {
   button.addEventListener('click', () => networkById(button.dataset.networkClose).close());
 }

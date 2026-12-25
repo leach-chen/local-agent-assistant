@@ -76,7 +76,7 @@ const { AssistantGeneratedFileStore } = require('./assistant-generated-files');
 const { AssistantBackgroundTasks } = require('./assistant-background-tasks');
 const { AssistantHistory } = require('./assistant-history');
 const { getAgentUsageStats } = require('./assistant-agent-stats');
-const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = require('./output-files');
+const { collectGeneratedOutputFiles, cleanGeneratedOutputText, collectGeneratedMarkdownDocuments } = require('./output-files');
 const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
 const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown-ai');
 const { knowledgeChoices, selectedKnowledge, createAnalysisTools, experienceRequested, isGreeting } = require('./text-analysis-tools');
@@ -517,6 +517,7 @@ function createApp({
       if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(response, 400, { error: '文件请求格式无效。' });
       if (url.pathname === '/api/local-text-files/select') return sendJson(response, 200, { files: await localTextFiles.select() });
       if (url.pathname === '/api/local-text-files/discover') return sendJson(response, 200, { locations: await localTextFiles.discover(body.files) });
+      if (url.pathname === '/api/local-text-files/open-location') return sendJson(response, 200, { file: await localTextFiles.openLocation(body.location) });
       if (url.pathname === '/api/local-text-files/read') {
         const { handle, metadata } = await localTextFiles.read(body.id);
         try {
@@ -2014,6 +2015,32 @@ function createApp({
       return sendJson(response, 200, { ...configuredAgentMetadata(settings), limits: textAnalysisLimits(settings), knowledgeBases: knowledgeChoices(settings) });
     }
 
+    if (url.pathname === '/api/text-workspace') {
+      if (request.method === 'GET') {
+        return sendJson(response, 200, {
+          documents: automation.listTextWorkspaceDocuments(),
+          session: automation.getTextWorkspaceSession(),
+        });
+      }
+      if (request.method === 'POST') {
+        try {
+          const body = await readJson(request);
+          return sendJson(response, 200, { document: automation.saveTextWorkspaceDocument(body) });
+        } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+      }
+      return sendJson(response, 405, { error: '文本工作区请求方法不支持' });
+    }
+    const textWorkspaceDocument = /^\/api\/text-workspace\/([^/]+)$/.exec(url.pathname);
+    if (request.method === 'DELETE' && textWorkspaceDocument) {
+      return sendJson(response, 200, { ok: automation.deleteTextWorkspaceDocument(decodeURIComponent(textWorkspaceDocument[1])) });
+    }
+    if (request.method === 'PUT' && url.pathname === '/api/text-workspace/session') {
+      try {
+        const body = await readJson(request);
+        return sendJson(response, 200, { session: automation.saveTextWorkspaceSession(body) });
+      } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
+
     const analysisToolReply = /^\/api\/text-analysis\/tasks\/([^/]+)\/tool-result$/.exec(url.pathname);
     if (request.method === 'POST' && analysisToolReply) {
       const body = await readJson(request);
@@ -2169,6 +2196,7 @@ function createApp({
         project,
         executionTarget,
         developmentContext: project ? '' : memoryContext.text,
+        developmentMemory: memoryContext.memory,
       };
       const taskId = `assistant-${chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const taskStartedAt = Date.now();
@@ -2304,8 +2332,7 @@ function createApp({
           await Promise.allSettled([...steering]);
           taskController.signal.throwIfAborted();
           const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
-          const responseText = proposal.text;
-          previousOutput = responseText;
+          let responseText = proposal.text;
           const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, turn.text, project, proposal.candidate, taskId);
           const generatedFiles = collectGeneratedOutputFiles(responseText, {
             directory: configStore.directory,
@@ -2315,6 +2342,8 @@ function createApp({
           }).flatMap(file => {
             try { return [assistantGeneratedFiles.register(chatId, file)]; } catch { return []; }
           });
+          responseText = cleanGeneratedOutputText(responseText, generatedFiles);
+          previousOutput = responseText;
           for (const document of collectGeneratedMarkdownDocuments(responseText, id => automation.getMarkdownDocument(id))) {
             if (generatedFiles.length >= 12) break;
             try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}

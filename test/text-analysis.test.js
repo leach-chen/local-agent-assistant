@@ -57,7 +57,8 @@ test('analysis streams through configured CLI/API without assistant rules or wor
     const first = await post('/api/text-analysis/chat', sample());
     assert.equal(first.status, 200); assert.match(await first.text(), /event: delta[\s\S]+event: done/);
     assert.equal(calls.length, 1); assert.equal(calls[0].model, 'configured-model');
-    assert.deepEqual(calls[0].enabledMcps, ['__text_analysis', '__assistant_interaction']); assert.equal(calls[0].autoApprovePermissions, false);
+    assert.deepEqual(calls[0].enabledMcps, ['local-agent', 'playwright', '__text_analysis', '__assistant_interaction']); assert.equal(calls[0].autoApprovePermissions, false);
+    assert.deepEqual(calls[0].mcpContext.customMcps, []);
     assert.match(calls[0].prompt, /不要运行命令/); assert.match(calls[0].prompt, /"line":42/); assert.equal(calls[0].sessionId, '');
     app.automation.saveSettings({ agentMode: 'api', apiModel: 'api-model' });
     const second = await post('/api/text-analysis/chat', { ...sample(), history: [{ role: 'assistant', text: '此前结论' }], question: '如何验证？' });

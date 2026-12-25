@@ -40,6 +40,15 @@ test('standing rules use a separate budget and do not compete for six query matc
   assert.match(prepareDevelopmentContext(null, [communication], { query: '今天中午吃什么' }).text, /默认用中文回复/);
 });
 
+test('development context reports retrieval and standing memory counts for execution progress', () => {
+  const scan = { project: { id: 'code', memoryProjectId: 'memory' }, repositories: [] };
+  const result = prepareDevelopmentContext(scan, [
+    note('standing-rule'),
+    note('retrieved-experience', { usageMode: 'retrieval', title: '登录经验', content: '登录失败时检查令牌和返回码' }),
+  ], { query: '登录失败' });
+  assert.deepEqual(result.memory, { relevantCount: 1, fixedCount: 0, standingCount: 1 });
+});
+
 test('standing rules isolate scope and preserve operators when deduplicating and grouping', () => {
   const items = [note('global'), note('repeat', { content: '  必须遵循规范 global  ' }),
     note('plus', { content: '公式为 a+b' }), note('minus', { content: '公式为 a-b' }),

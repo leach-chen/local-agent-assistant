@@ -1,6 +1,6 @@
 'use strict';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const APPLICATION_ID = 0x4c414131; // LAA1: first public database format.
 
 const ASSISTANT_HISTORY_SQL = `
@@ -168,6 +168,21 @@ CREATE TABLE scoped_agent_sessions (
   PRIMARY KEY (profile, conversation_key)
 );
 
+CREATE TABLE text_workspace_documents (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  location_json TEXT NOT NULL DEFAULT '{}',
+  state_json TEXT NOT NULL DEFAULT '{}',
+  ai_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE text_workspace_meta (
+  id TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE session_preferences (
   profile TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -235,6 +250,9 @@ CREATE INDEX scoped_agent_sessions_group
 
 CREATE INDEX scoped_agent_sessions_updated_at
   ON scoped_agent_sessions(profile, updated_at DESC);
+
+CREATE INDEX text_workspace_documents_updated
+  ON text_workspace_documents(updated_at DESC);
 
 CREATE INDEX smart_experiences_updated ON smart_experiences(updated_at DESC);
 

@@ -78,6 +78,30 @@ class ExecutionStore {
     if (version === 1 && applicationId === APPLICATION_ID) {
       this.db.transaction(() => {
         this.db.exec(ASSISTANT_HISTORY_SQL);
+        this.db.exec(`
+          CREATE TABLE text_workspace_documents (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, location_json TEXT NOT NULL DEFAULT '{}',
+            state_json TEXT NOT NULL DEFAULT '{}', ai_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+          );
+          CREATE TABLE text_workspace_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE INDEX text_workspace_documents_updated ON text_workspace_documents(updated_at DESC);
+        `);
+        this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+      })();
+      return;
+    }
+    if (version === 2 && applicationId === APPLICATION_ID) {
+      this.db.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE text_workspace_documents (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, location_json TEXT NOT NULL DEFAULT '{}',
+            state_json TEXT NOT NULL DEFAULT '{}', ai_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+          );
+          CREATE TABLE text_workspace_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE INDEX text_workspace_documents_updated ON text_workspace_documents(updated_at DESC);
+        `);
         this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
       })();
       return;
@@ -937,6 +961,62 @@ class ExecutionStore {
 
   clearMessages(scope) {
     return this.db.prepare('DELETE FROM messages WHERE scope = ?').run(scope).changes;
+  }
+
+  listTextWorkspaceDocuments() {
+    return this.db.prepare(`
+      SELECT id, name, location_json, state_json, ai_json, created_at AS createdAt, updated_at AS updatedAt
+      FROM text_workspace_documents ORDER BY updated_at DESC, created_at ASC
+    `).all().map(row => ({
+      id: row.id,
+      name: row.name,
+      location: JSON.parse(row.location_json || '{}'),
+      ...JSON.parse(row.state_json || '{}'),
+      ai: JSON.parse(row.ai_json || 'null'),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    }));
+  }
+
+  saveTextWorkspaceDocument(document) {
+    const id = String(document?.id || '').trim();
+    const name = String(document?.name || '').trim();
+    if (!id || id.length > 120 || !name || name.length > 255) throw new Error('文本工作区记录无效');
+    const now = new Date().toISOString();
+    const current = this.db.prepare('SELECT created_at FROM text_workspace_documents WHERE id = ?').get(id);
+    const location = document.location && typeof document.location === 'object' ? document.location : {};
+    const state = document.state && typeof document.state === 'object' ? document.state : {};
+    const ai = document.ai && typeof document.ai === 'object' ? document.ai : null;
+    const value = {
+      id, name, location, ...state, ai,
+      createdAt: current?.created_at || now, updatedAt: now,
+    };
+    if (JSON.stringify(value).length > 3 * 1024 * 1024) throw new Error('文本工具记录过大');
+    this.db.prepare(`
+      INSERT INTO text_workspace_documents(id,name,location_json,state_json,ai_json,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, location_json=excluded.location_json,
+        state_json=excluded.state_json, ai_json=excluded.ai_json, updated_at=excluded.updated_at
+    `).run(id, name, JSON.stringify(location), JSON.stringify(state), JSON.stringify(ai), value.createdAt, now);
+    return value;
+  }
+
+  deleteTextWorkspaceDocument(id) {
+    return this.db.prepare('DELETE FROM text_workspace_documents WHERE id = ?').run(String(id || '')).changes > 0;
+  }
+
+  getTextWorkspaceSession() {
+    const row = this.db.prepare('SELECT value FROM text_workspace_meta WHERE id = ?').get('session');
+    try { return row ? JSON.parse(row.value) : {}; } catch { return {}; }
+  }
+
+  saveTextWorkspaceSession(value) {
+    const session = value && typeof value === 'object' ? value : {};
+    this.db.prepare(`
+      INSERT INTO text_workspace_meta(id,value) VALUES('session',?)
+      ON CONFLICT(id) DO UPDATE SET value=excluded.value
+    `).run(JSON.stringify(session));
+    return session;
   }
 
   listMessageMediaIds() {

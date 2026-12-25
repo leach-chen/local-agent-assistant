@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-label="日落山湖风景图">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#172554"/>
+      <stop offset="0.42" stop-color="#7c3f76"/>
+      <stop offset="0.78" stop-color="#f97355"/>
+      <stop offset="1" stop-color="#ffd37a"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f39b72"/>
+      <stop offset="0.35" stop-color="#b45d76"/>
+      <stop offset="1" stop-color="#163d59"/>
+    </linearGradient>
+    <linearGradient id="mountainBack" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3f3c68"/>
+      <stop offset="1" stop-color="#1f2948"/>
+    </linearGradient>
+    <linearGradient id="mountainFront" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#19283f"/>
+      <stop offset="1" stop-color="#0b182c"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#sky)"/>
+  <circle cx="800" cy="430" r="112" fill="#ffd78a" opacity="0.5" filter="url(#glow)"/>
+  <circle cx="800" cy="430" r="78" fill="#ffe7a7"/>
+  <g fill="none" stroke="#ffdca0" stroke-width="8" stroke-linecap="round" opacity="0.45">
+    <path d="M160 280 C310 210 420 260 545 220"/>
+    <path d="M1080 240 C1210 190 1330 220 1450 170"/>
+    <path d="M190 340 C320 300 410 320 500 290"/>
+  </g>
+  <path d="M0 585 L190 430 L330 545 L520 310 L735 535 L930 350 L1110 515 L1320 300 L1600 570 L1600 700 L0 700 Z" fill="url(#mountainBack)"/>
+  <path d="M0 640 L180 500 L300 595 L520 390 L690 590 L880 475 L1050 600 L1300 405 L1600 625 L1600 740 L0 740 Z" fill="#293451" opacity="0.92"/>
+  <path d="M0 670 L220 540 L390 650 L610 440 L810 640 L1030 500 L1190 645 L1420 470 L1600 620 L1600 770 L0 770 Z" fill="url(#mountainFront)"/>
+  <path d="M520 390 L560 440 L610 440 L690 590 L610 520 L560 535 L510 475 L470 505 Z" fill="#d8c9ca" opacity="0.6"/>
+  <path d="M1298 405 L1340 475 L1390 475 L1420 520 L1350 490 L1300 540 L1260 500 Z" fill="#d8c9ca" opacity="0.55"/>
+  <path d="M0 690 Q330 650 650 700 T1200 690 T1600 700 L1600 1000 L0 1000 Z" fill="url(#water)"/>
+  <path d="M0 758 Q300 720 600 760 T1200 760 T1600 748" fill="none" stroke="#f6b07f" stroke-width="18" opacity="0.35"/>
+  <path d="M0 820 Q330 785 650 825 T1260 820 T1600 815" fill="none" stroke="#f3a378" stroke-width="9" opacity="0.38"/>
+  <path d="M0 900 Q300 860 620 900 T1220 895 T1600 890" fill="none" stroke="#7eb0bd" stroke-width="7" opacity="0.32"/>
+  <path d="M730 700 L870 700 L940 1000 L650 1000 Z" fill="#ffd48c" opacity="0.18"/>
+  <g fill="#091424">
+    <path d="M130 1000 L150 820 L175 780 L200 820 L220 1000 Z"/>
+    <path d="M90 870 L175 735 L260 870 Z"/>
+    <path d="M95 920 L175 790 L255 920 Z"/>
+    <path d="M1320 1000 L1348 805 L1375 755 L1400 805 L1424 1000 Z"/>
+    <path d="M1280 850 L1375 700 L1470 850 Z"/>
+    <path d="M1265 920 L1375 755 L1485 920 Z"/>
+  </g>
+  <g fill="#17263d" opacity="0.8">
+    <ellipse cx="350" cy="850" rx="70" ry="12"/>
+    <ellipse cx="1080" cy="890" rx="90" ry="14"/>
+  </g>
+</svg>

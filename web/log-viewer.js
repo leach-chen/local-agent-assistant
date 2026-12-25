@@ -124,6 +124,7 @@
   function persistTab(tab) {
     if (tab.closed || !tab.ready) return tab.persistQueue;
     clearTimeout(tab.persistTimer);
+    tab.persistTimer = null;
     capturePosition(tab);
     const revision = tab.revision;
     const content = snapshotFile(tab);
@@ -156,7 +157,12 @@
   function schedulePersist(tab, delay = 450) {
     if (restoringWorkspace || tab.closed) return;
     tab.persistPending = true; if (tab === active) saveState();
-    clearTimeout(tab.persistTimer); tab.persistTimer = setTimeout(() => void persistTab(tab), delay);
+    // Keep the first pending timer instead of resetting it on every keystroke
+    // or streaming delta. Continuous AI output must still be written regularly.
+    if (!tab.persistTimer || delay <= 0) {
+      clearTimeout(tab.persistTimer);
+      tab.persistTimer = setTimeout(() => { tab.persistTimer = null; void persistTab(tab); }, Math.max(0, delay));
+    }
     scheduleSession();
   }
 
@@ -257,21 +263,46 @@
     finally { tab.saving = false; if (tab === active) { saveState(); updateControls(); } }
   }
 
+  async function restoreWorkspaceFile(record) {
+    let handle = record.handle;
+    if (!handle && record.nativeTextFile && window.LocalTextFiles) {
+      handle = window.LocalTextFiles.fromRecord({ ...record.nativeTextFile, location: record.location });
+    }
+    if (record.dirty && record.blob) return { file: new File([record.blob], record.name, { lastModified: record.base?.lastModified || Date.now() }), handle, hasSource: false };
+    if (!handle && record.location?.rootPath && window.LocalTextFiles && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+      try {
+        const response = await fetch('/api/local-text-files/open-location', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ location: record.location }),
+        });
+        if (response.ok) {
+          const { file } = await response.json();
+          handle = window.LocalTextFiles.fromRecord(file);
+          record.location = file.location || record.location;
+        }
+      } catch {}
+    }
+    if (handle?.getFile) {
+      try { return { file: await handle.getFile(), handle, hasSource: true }; } catch {}
+    }
+    if (record.blob) return { file: new File([record.blob], record.name, { lastModified: record.base?.lastModified || Date.now() }), handle, hasSource: false };
+    return null;
+  }
+
   async function restoreWorkspace() {
     try {
       const { documents, session } = await window.TextWorkspace.load();
       const order = [...(session.order || []), ...documents.map(record => record.id).filter(id => !(session.order || []).includes(id))];
       for (const id of order.slice(0, 8)) {
-        const record = documents.find(item => item.id === id); if (!record?.blob) continue;
-        if (record.nativeTextFile) record.handle = window.LocalTextFiles.fromRecord({ ...record.nativeTextFile, location: record.location });
-        let file = new File([record.blob], record.name, { lastModified: record.base?.lastModified || Date.now() });
+        const record = documents.find(item => item.id === id); if (!record) continue;
+        const restored = await restoreWorkspaceFile(record); if (!restored) continue;
+        const { file, handle } = restored;
         let baseline = record.base; let readable = false; let revision = Number.isSafeInteger(record.revision) ? record.revision : 0;
-        if (!record.dirty && record.handle?.queryPermission && await record.handle.queryPermission({ mode: 'read' }) === 'granted') {
-          try { file = await record.handle.getFile(); baseline = { size: file.size, lastModified: file.lastModified, version: file.localVersion }; record.encoding = record.saveEncoding; readable = true; if (baseline.size !== record.base?.size || baseline.lastModified !== record.base?.lastModified || baseline.version !== record.base?.version) revision += 1; }
+        if (!record.dirty && handle?.queryPermission && await handle.queryPermission({ mode: 'read' }) === 'granted') {
+          try { baseline = { size: file.size, lastModified: file.lastModified, version: file.localVersion }; record.encoding = record.saveEncoding; readable = true; if (baseline.size !== record.base?.size || baseline.lastModified !== record.base?.lastModified || baseline.version !== record.base?.version) revision += 1; }
           catch {} // Retain the cached document if its original file is unavailable.
         }
-        const tab = createTab(file, record.handle);
-        Object.assign(tab, { storageId: record.id, revision, location: record.location || null, isDraft: record.isDraft, dirty: record.dirty, ai: record.ai || null, savedSnapshot: record.savedBlob || null, base: baseline, saveEncoding: record.saveEncoding || record.encoding,
+        const tab = createTab(file, handle);
+        Object.assign(tab, { storageId: record.id, revision, location: record.location || null, isDraft: record.isDraft, dirty: Boolean(record.dirty && restored.hasSource === false), ai: record.ai || null, savedSnapshot: record.savedBlob || null, base: baseline, saveEncoding: record.saveEncoding || record.encoding,
           eol: record.eol || '\n', bom: Boolean(record.bom), selectedLine: record.selectedLine || 1, sourceAnchor: record.sourceAnchor || 0, resultAnchor: record.resultAnchor || 0, editorPosition: record.editorPosition, resultsOpen: Boolean(record.resultsOpen),
           settings: { ...tab.settings, ...record.settings, encoding: record.encoding || 'auto' }, resultsHeight: record.resultsHeight || '' });
         tab.follow = Boolean(record.follow && readable && !record.dirty);

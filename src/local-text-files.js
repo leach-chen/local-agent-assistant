@@ -66,6 +66,19 @@ class LocalTextFiles {
     return entries;
   }
 
+  async openLocation(location) {
+    const described = await describeLocalFile(path.join(location?.rootPath || '', ...(location?.relativePath || [])));
+    const record = [...this.files.values()].find(item => item.path === described.path) || { id: crypto.randomUUID(), path: described.path };
+    this.files.set(record.id, record);
+    await fsp.mkdir(path.dirname(this.file), { recursive: true });
+    const temporary = `${this.file}.${crypto.randomUUID()}.tmp`;
+    try {
+      await fsp.writeFile(temporary, JSON.stringify([...this.files.values()]), { mode: 0o600, flag: 'wx' });
+      await fsp.rename(temporary, this.file);
+    } finally { await fsp.rm(temporary, { force: true }); }
+    return { id: record.id, ...described, location: { rootPath: described.rootPath, relativePath: described.relativePath, kind: described.kind } };
+  }
+
   async resolve(id) {
     const record = this.files.get(id);
     if (!record) throw Object.assign(new Error('文件记录已失效，请重新打开文件。'), { statusCode: 404 });

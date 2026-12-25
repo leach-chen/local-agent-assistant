@@ -885,7 +885,7 @@
               </form>
               <label class="network-description-field" for="network-description">接口备注</label>
               <textarea class="network-description" id="network-description" maxlength="2000" placeholder="说明接口用途、业务含义、参数约定或适用场景；智能体会参考此备注选择和调用接口。"></textarea>
-              <nav class="network-tabs" role="tablist" aria-label="请求配置">
+              <nav class="network-tabs network-request-tabs" role="tablist" aria-label="请求配置">
                 <button class="network-tab active" type="button" role="tab" aria-selected="true" data-network-tab="params">参数</button>
                 <button class="network-tab" type="button" role="tab" aria-selected="false" data-network-tab="headers">请求头</button>
                 <button class="network-tab" type="button" role="tab" aria-selected="false" data-network-tab="body">正文</button>
@@ -895,14 +895,15 @@
                 <label class="network-pane" data-network-panel="headers" hidden><span>请求头（JSON）</span><textarea id="network-headers" spellcheck="false" placeholder="{\n  &quot;Authorization&quot;: &quot;Bearer your-token&quot;,\n  &quot;Content-Type&quot;: &quot;application/json&quot;\n}"></textarea></label>
                 <label class="network-pane" data-network-panel="body" hidden><span>原始请求正文</span><textarea id="network-body" spellcheck="false" placeholder="输入 JSON 或其他请求正文；GET/HEAD 不支持正文"></textarea></label>
               </div>
+              <div class="network-pane-resizer" id="network-pane-resizer" role="separator" aria-orientation="horizontal" aria-label="调整请求配置和响应区域高度" aria-valuemin="112" aria-valuemax="420" tabindex="0" title="拖动调整请求配置和响应区域高度"><span aria-hidden="true"></span></div>
               <section class="network-response" aria-label="响应结果">
-                <div class="network-response-heading"><h2>响应</h2><div class="network-response-meta"><span id="network-response-status">尚未发送请求</span><span id="network-response-duration"></span><button class="icon-button" id="network-copy-response" type="button" title="复制响应正文" aria-label="复制响应正文" disabled>▢</button></div></div>
+                <div class="network-response-heading"><h2>响应</h2><div class="network-response-meta"><span id="network-response-status">尚未发送请求</span><span id="network-response-duration"></span><button class="icon-button" id="network-response-expand" type="button" title="展开响应区域" aria-label="展开响应区域" aria-pressed="false">↗</button><button class="icon-button" id="network-copy-response" type="button" title="复制响应正文" aria-label="复制响应正文" disabled>▢</button></div></div>
                 <nav class="network-tabs response-tabs" role="tablist" aria-label="响应内容">
                   <button class="network-tab active" type="button" role="tab" aria-selected="true" data-response-tab="body">正文</button>
                   <button class="network-tab" type="button" role="tab" aria-selected="false" data-response-tab="headers">响应头</button>
                 </nav>
-                <pre class="network-response-body" id="network-response-body" data-response-panel="body"></pre>
-                <pre class="network-response-body" id="network-response-headers" data-response-panel="headers" hidden></pre>
+                <pre class="network-response-body" id="network-response-body" data-response-panel="body" tabindex="0" aria-label="响应正文"></pre>
+                <pre class="network-response-body" id="network-response-headers" data-response-panel="headers" hidden tabindex="0" aria-label="响应头"></pre>
               </section>
             </div>
           </div>

@@ -114,6 +114,22 @@ function collectGeneratedOutputFiles(content, {
   return files;
 }
 
+function cleanGeneratedOutputText(content, files = []) {
+  let text = String(content || '');
+  for (const file of files) {
+    if (!String(file?.mimeType || '').startsWith('image/') || typeof file.path !== 'string') continue;
+    const escaped = file.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const target = `(?:file:\\/\\/)?${escaped}`;
+    text = text
+      .replace(new RegExp(`!\\[[^\\]]*\\]\\(\\s*<?${target}>?(?:\\s+["'][^"']*["'])?\\s*\\)`, 'gi'), '')
+      .replace(new RegExp(`\\[([^\\]]+)\\]\\(\\s*<?${target}>?\\s*\\)`, 'gi'), '$1')
+      .replace(new RegExp(target, 'gi'), '');
+  }
+  text = text.replace(/^\s*(?:文件路径|本地路径|生成文件路径)\s*[：:]\s*(?:SVG|PNG|JPG|JPEG|GIF|WEBP|BMP)?\s*$/gim, '');
+  const cleaned = text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return cleaned || (files.some(file => String(file?.mimeType || '').startsWith('image/')) ? '图片已生成。' : cleaned);
+}
+
 function collectGeneratedMarkdownDocuments(content, getDocument) {
   if (typeof getDocument !== 'function') return [];
   const documents = [];
@@ -128,6 +144,7 @@ function collectGeneratedMarkdownDocuments(content, getDocument) {
 
 module.exports = {
   collectGeneratedOutputFiles,
+  cleanGeneratedOutputText,
   collectGeneratedMarkdownDocuments,
   previewableMimeType,
 };

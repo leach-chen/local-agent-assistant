@@ -1170,6 +1170,30 @@ test('missing local agent sessions are cleared and recreated once', async (t) =>
   assert.equal(fixture.store.getScopedAgentSession('client', conversationKey, 'tddc', 'provider/model'), 'replacement-session');
 });
 
+test('web assistant exposes matched development memory in its execution progress', async (t) => {
+  const fixture = temporaryStore(t);
+  fixture.store.saveSettings({ enabled: true, agent: 'claude', model: 'provider/model' });
+  const progress = [];
+  const engine = new ExecutionEngine({
+    store: fixture.store,
+    agentRunner: async () => ({ output: '已完成', sessionId: 'memory-progress-session' }),
+  });
+
+  await engine.runAgent(fixture.store.getSettings(), '处理登录问题', { text: '处理登录问题' }, {
+    channel: 'assistant',
+    developmentMemory: { relevantCount: 2, fixedCount: 0, standingCount: 1 },
+  }, { onProgress: message => progress.push(message) });
+
+  assert.deepEqual(progress, ['已命中 2 条知识记忆，正在结合相关经验']);
+
+  progress.length = 0;
+  await engine.runAgent(fixture.store.getSettings(), '普通问题', { text: '普通问题' }, {
+    channel: 'assistant',
+    developmentMemory: { relevantCount: 0, fixedCount: 0, standingCount: 0 },
+  }, { onProgress: message => progress.push(message) });
+  assert.deepEqual(progress, []);
+});
+
 test('non-session agent failures are not retried', async (t) => {
   const fixture = temporaryStore(t);
   fixture.store.saveSettings({ enabled: true, agent: 'tddc', model: 'provider/model' });

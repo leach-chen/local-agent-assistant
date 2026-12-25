@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { collectGeneratedOutputFiles, collectGeneratedMarkdownDocuments } = require('../src/output-files');
+const { collectGeneratedOutputFiles, cleanGeneratedOutputText, collectGeneratedMarkdownDocuments } = require('../src/output-files');
 const { AssistantGeneratedFileStore } = require('../src/assistant-generated-files');
 
 test('generated output files are recent, bounded, and inside an allowed execution root', (t) => {
@@ -30,6 +30,12 @@ test('generated output files are recent, bounded, and inside an allowed executio
   assert.deepEqual(collectGeneratedOutputFiles(`\`${markdownPath}\``, {
     roots: [directory], sinceMs: startedAt, excludedPaths: [markdownPath],
   }), []);
+});
+
+test('generated image paths are removed from assistant text for inline delivery', () => {
+  const image = { path: 'D:\\workspace\\sunset-landscape.svg', mimeType: 'image/svg+xml' };
+  const text = cleanGeneratedOutputText(`已生成图片。\n\n文件路径： SVG ${image.path}\n[打开图片](${image.path})`, [image]);
+  assert.equal(text, '已生成图片。\n\n打开图片');
 });
 
 test('generated file registration persists metadata without copying or deleting the original', (t) => {

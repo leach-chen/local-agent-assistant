@@ -150,8 +150,8 @@ function memoryExcerpt(content, terms, maxLength) {
   return `${prefix}${content.slice(start, start + maxLength - prefix.length - 1)}…`;
 }
 
-function buildDevelopmentMemoryContext(knowledge, options) {
-  const { fixed, relevant, terms } = selectDevelopmentKnowledge(knowledge, options);
+function buildDevelopmentMemoryContext(knowledge, options, selection = selectDevelopmentKnowledge(knowledge, options)) {
+  const { fixed, relevant, terms } = selection;
   if (!fixed.length && !relevant.length) return '';
   let result = '已确认的知识记忆（仅在适用范围内使用，相关经验需核对当前问题）：';
   for (const [label, items] of [['常用沟通偏好', fixed], ['当前问题相关记忆', relevant]]) {
@@ -259,7 +259,8 @@ function prepareDevelopmentContext(scan, knowledge = [], { query = '' } = {}) {
   const { text: standingText, ...standing } = prepareStandingKnowledge(knowledge, options);
   if (standingText) sections.push(standingText);
   if (standing.warning) sections.push(`上下文限制提示：${standing.warning}不得声称已应用未携带的规范。`);
-  const memory = buildDevelopmentMemoryContext(knowledge, options);
+  const memorySelection = selectDevelopmentKnowledge(knowledge, options);
+  const memory = buildDevelopmentMemoryContext(knowledge, options, memorySelection);
   // Reserve the memory budget before repository documentation can exhaust it.
   if (memory) sections.push(memory);
   for (const repository of scan?.repositories || []) {
@@ -275,7 +276,18 @@ function prepareDevelopmentContext(scan, knowledge = [], { query = '' } = {}) {
       ...sourceLines,
     ].filter(Boolean).join('\n'));
   }
-  return { text: sections.join('\n\n').slice(0, 24_000), standing };
+  return {
+    text: sections.join('\n\n').slice(0, 24_000),
+    standing,
+    memory: {
+      // Retrieval matches are the memories relevant to this question. Fixed
+      // communication preferences are tracked separately because they are
+      // loaded independently of the query.
+      relevantCount: memorySelection.relevant.length,
+      fixedCount: memorySelection.fixed.length,
+      standingCount: standing.includedCount,
+    },
+  };
 }
 
 function buildDevelopmentContext(scan, knowledge = [], options = {}) {

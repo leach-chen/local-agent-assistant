@@ -2162,6 +2162,29 @@ function createAssistantGeneratedFiles(files, chatId, message = {}) {
   return container;
 }
 
+function createAssistantGeneratedImages(files, chatId) {
+  const images = normalizeAssistantGeneratedFiles(files).filter(file => file.mimeType.startsWith('image/'));
+  if (!images.length) return null;
+  const container = document.createElement('div');
+  container.className = 'assistant-generated-images';
+  for (const file of images) {
+    const figure = document.createElement('figure');
+    figure.className = 'assistant-generated-image';
+    const image = document.createElement('img');
+    image.src = assistantGeneratedFileUrl(file, chatId);
+    image.alt = file.filename;
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    image.title = `预览 ${file.filename}`;
+    image.addEventListener('click', () => openAssistantGeneratedPreview(file, chatId));
+    const caption = document.createElement('figcaption');
+    caption.textContent = file.filename;
+    figure.append(image, caption);
+    container.append(figure);
+  }
+  return container;
+}
+
 async function attachGeneratedFileToChat(file, chatId, button) {
   if (activeAssistantChat().id !== chatId) {
     byId('assistant-status').textContent = '请先切换到生成此文件的对话。';
@@ -2793,7 +2816,11 @@ function renderAssistantMessages(pendingText, { followLatest = false } = {}) {
     appendStandingMemoryWarning(item, message.standingMemory);
     if (message.text) item.append(content);
     if (message.attachments?.length) item.append(createAssistantMessageAttachments(message.attachments, chat.id));
-    if (message.generatedFiles?.length) item.append(createAssistantGeneratedFiles(message.generatedFiles, chat.id, message));
+    if (message.generatedFiles?.length) {
+      const images = createAssistantGeneratedImages(message.generatedFiles, chat.id);
+      if (images) item.append(images);
+      item.append(createAssistantGeneratedFiles(message.generatedFiles, chat.id, message));
+    }
     if (message.role === 'assistant' && message.knowledgeCandidate?.id && window.mountDevelopmentMemoryConfirmation) {
       const memory = document.createElement('div');
       item.append(memory);

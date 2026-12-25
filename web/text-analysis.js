@@ -211,7 +211,7 @@
           if (type === 'done') { answer.text = payload.text || answer.text; window.AiTaskUI?.merge(answer, payload.executionTrace?.steps); answer.finishedAt = payload.finishedAt || Date.now(); completed = true; data.status = '分析完成，可继续提问。'; }
           if (type === 'error') throw new Error(payload.error || '分析失败');
           if (answer.text.length > 60000) { answer.text = answer.text.slice(0, 60000); throw new Error('回复超过显示上限，请缩小分析范围后重试。'); }
-          if (tab === getActive() && !refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; update(); }, 90);
+          if (!refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = null; save(tab); if (tab === getActive()) update(); }, 90);
         };
         while (true) {
           const { value, done } = await reader.read(); buffer += decoder.decode(value, { stream: !done });

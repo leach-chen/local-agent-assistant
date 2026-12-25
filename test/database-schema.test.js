@@ -23,7 +23,7 @@ test('a fresh database creates the complete first public schema and reopens with
   assert.equal(first.db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
   assert.equal(first.db.pragma('application_id', { simple: true }), APPLICATION_ID);
   const tables = first.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
-  assert.equal(tables.length, 24);
+  assert.equal(tables.length, 26);
   assert.ok(tables.includes('assistant_agent_groups'));
   assert.ok(tables.includes('scoped_agent_sessions'));
   assert.ok(!tables.includes('agent_sessions'));
@@ -65,7 +65,7 @@ test('backup import accepts the public schema and rejects old schema and format 
     const current = JSON.parse(createDataBackup({ store, directory: root }));
     assert.equal(current.version, 1);
     assert.equal(current.database.schemaVersion, SCHEMA_VERSION);
-    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 24);
+    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 26);
     for (const schemaVersion of [30, 31, 32, 33]) {
       const backup = structuredClone(current);
       backup.database.schemaVersion = schemaVersion;
