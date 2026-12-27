@@ -3077,3 +3077,76 @@ body.assistant-tool-resizing, body.assistant-tool-resizing * { cursor: ew-resize
 }
 
 @media(max-width:760px) { .markdown-toolbar-actions { grid-column:1 / -1; grid-row:1; } .markdown-content-toolbar .markdown-status { grid-column:1 / -1; grid-row:3; } }
+
+/* Conversation development plans */
+#plan-strip, #plan-dialog {
+  --plan-accent: var(--theme-text-teal, #08786f);
+  --plan-line: var(--theme-border, #dce5e3);
+  --plan-muted: var(--theme-text-secondary, #647679);
+  --plan-fill: var(--theme-surface-muted, #f5f8f8);
+  color: var(--theme-text, #263b3c);
+  border: 1px solid var(--plan-line);
+  background: var(--theme-surface, white);
+}
+#plan-strip { display: grid; flex: none; width: min(900px, calc(100% - 20px)); margin: 0 auto 9px; grid-template-columns: minmax(0,1fr) auto; gap: 5px; border-radius: 7px; padding: 6px 10px; }
+#plan-strip button, #plan-tabs button, #plan-dialog .plan-row button { border: 0; border-radius: 5px; padding: 4px 6px; background: transparent; color: var(--plan-accent); font-size: 11px; }
+#plan-open { display: flex; align-items: center; gap: 12px; text-align: left; }
+#plan-open strong { max-width: 45%; flex: none; }
+#plan-open span, #plan-open strong, #plan-heading, .plan-goal summary, .plan-step small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#plan-open span, #plan-dialog small { color: var(--plan-muted); font-size: 11px; }
+#plan-strip progress { grid-column: 1/-1; width: 100%; height: 3px; accent-color: var(--plan-accent); border: 0; }
+#plan-strip progress::-webkit-progress-bar { background: var(--plan-line); }
+#plan-strip progress::-webkit-progress-value { background: var(--plan-accent); }
+#plan-dialog { width: min(680px, calc(100vw - 28px)); max-height: min(86dvh,780px); padding: 0; border-radius: 12px; box-shadow: 0 18px 66px #172a2a38; font-size: 13px; }
+#plan-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+#plan-dialog::backdrop { background: #16272a55; }
+#plan-dialog header > div { min-width: 0; }
+#plan-dialog header, #plan-actions, #plan-tabs { flex: none; }
+#plan-tabs:not(:empty), #plan-actions { display: flex; align-items: center; gap: 6px; padding: 9px 16px; flex-wrap: wrap; }
+#plan-tabs:not(:empty) { border-bottom: 1px solid var(--plan-line); }
+#plan-tabs button, #plan-dialog .plan-row button { font-size: 12px; padding: 6px 9px; }
+#plan-tabs button { color: var(--plan-muted); }
+#plan-tabs button:last-child { margin-left: auto; }
+#plan-strip button:hover, #plan-tabs button:is(:hover,[aria-pressed=true]), #plan-dialog .plan-row button:hover { background: var(--theme-tint-teal, #e7f5f2); color: var(--plan-accent); }
+#plan-body { overflow: auto; min-height: 0; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+#plan-body > * { flex: none; }
+#plan-body p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 12px; line-height: 1.65; }
+#plan-body :is(input:not([type=checkbox]),textarea,select) { width: 100%; min-width: 0; font: inherit; font-size: 12px; border: 1px solid var(--plan-line); border-radius: 5px; background: var(--theme-surface, white); color: inherit; padding: 8px; }
+#plan-body textarea { resize: vertical; min-height: 48px; line-height: 1.55; }
+#plan-body #plan-mode { width: 140px; flex: none; }
+#plan-body select { appearance: auto; cursor: pointer; }
+#plan-body:not([data-mode=checkpoint]) .plan-edit-step label { display: none; }
+#plan-body .plan-edit-step input[type=checkbox] { accent-color: var(--plan-accent); }
+.plan-row { display: flex; gap: 7px; align-items: center; }
+.plan-row label { display: flex; align-items: center; gap: 4px; font-size: 11px; white-space: nowrap; }
+.plan-row b, .plan-step b { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--plan-accent); }
+.plan-edit-step, .plan-record { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; border: 1px solid var(--plan-line); border-radius: 8px; padding: 10px; }
+.plan-edit-step + .plan-edit-step { margin-top: 10px; }
+.plan-edit-step.moving { opacity: .5; }
+.plan-grip { cursor: grab; }
+.plan-note { border-radius: 6px; padding: 9px 12px; background: var(--plan-fill); color: var(--plan-muted); }
+.plan-step { border: 1px solid var(--plan-line); border-radius: 7px; padding: 0 12px; }
+.plan-step summary { display: flex; gap: 10px; align-items: center; padding: 12px 0; cursor: pointer; }
+.plan-step summary strong { flex: 1; font-size: 12px; overflow-wrap: anywhere; }
+.plan-step summary small { max-width: 33%; }
+.plan-step summary span { color: var(--plan-muted); font-size: 11px; }
+.plan-step summary::after { content: '⌄'; color: var(--plan-muted); }
+.plan-step[open] summary::after { transform: rotate(180deg); }
+.plan-step[open] { padding-bottom: 12px; }
+.plan-step[data-state=running], .plan-step[data-state=review] { border-color: var(--plan-accent); }
+.plan-step:is([data-state=completed],[data-state=running],[data-state=review]) summary span { color: var(--plan-accent); }
+.plan-step[data-state=failed] summary span, #plan-error { color: var(--theme-text-red,#b14343); }
+.plan-step > small { display: block; margin: 8px 0 3px; }
+.plan-goal summary { cursor: pointer; color: var(--plan-muted); }
+.plan-goal[open] { max-height: 150px; overflow: auto; }
+#plan-interactions { max-height: 30vh; overflow: auto; }
+#plan-error { margin: 4px 16px 10px; font-size: 12px; }
+#plan-actions { justify-content: flex-end; border-top: 1px solid var(--plan-line); }
+#plan-actions button { min-height: 32px; }
+#plan-dialog[aria-busy] footer { opacity: .6; }
+@media (max-width: 540px) {
+  #plan-body { padding: 10px; }
+  .plan-row { gap: 3px; }
+  #plan-dialog .plan-row button { padding: 6px 4px; }
+  .plan-step summary small { display: none; }
+}

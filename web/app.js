@@ -128,6 +128,9 @@ function normalizeAssistantSkillIds(value) {
 function projectChatTarget(projectId) {
   return (projectId && assistantProjectById(projectId)?.defaultAssistantTarget) || 'project';
 }
+function assistantChatBusy(id) {
+  return assistantRequestStates.has(id) || Boolean(window.assistantPlans?.running(id));
+}
 function isEmptyAssistantChat(chat) {
   return chat._historyLoaded !== false && !chat.messageCount && !chat.messages.length && !chat.draft;
 }
@@ -621,6 +624,7 @@ function persistAssistantCollapsedProjects() {
 
 function renderAssistantProjectContext() {
   const chat = activeAssistantChat();
+  window.assistantPlans?.activate(chat);
   const select = byId('assistant-project-select');
   const knownProjectIds = new Set(assistantProjects.map((project) => project.id));
   if (assistantProjectsLoaded && chat.projectId && !knownProjectIds.has(chat.projectId)) {
@@ -631,7 +635,7 @@ function renderAssistantProjectContext() {
   for (const project of assistantProjects) select.append(new Option(project.name, project.id));
   select.append(new Option('未归属', ''));
   select.value = chat.projectId || '';
-  select.disabled = assistantRequestStates.has(chat.id) || assistantUploadsInFlight > 0;
+  select.disabled = assistantChatBusy(chat.id) || assistantUploadsInFlight > 0;
   select.title = select.disabled ? '任务执行或附件上传期间暂不可更改归属' : '选择当前会话所属项目或未归属';
   const project = assistantProjectById(chat.projectId);
   const targetSelect = byId('assistant-target-select');
@@ -645,7 +649,7 @@ function renderAssistantProjectContext() {
       option.disabled = true; option.dataset.unavailableTarget = 'true'; targetSelect.append(option);
     }
     targetSelect.value = selectedTarget;
-    targetSelect.disabled = assistantRequestStates.has(chat.id);
+    targetSelect.disabled = assistantChatBusy(chat.id);
     targetSelect.title = '选择智能体或协作编排';
   }
   renderAssistantProjectBranch(project);
@@ -825,7 +829,7 @@ async function pickAssistantProjectDirectory() {
 }
 
 async function deleteAssistantProject(project) {
-  if (assistantState.chats.some((chat) => chat.projectId === project.id && assistantRequestStates.has(chat.id))) {
+  if (assistantState.chats.some((chat) => chat.projectId === project.id && assistantChatBusy(chat.id))) {
     byId('assistant-status').textContent = '该项目下有会话正在回复，请完成后再删除项目。';
     return;
   }
@@ -882,7 +886,7 @@ function renderAssistantSkillOptions() {
     list.append(empty);
     return;
   }
-  const busy = assistantRequestStates.has(chat.id);
+  const busy = assistantChatBusy(chat.id);
   for (const skill of assistantAvailableSkills) {
     const label = document.createElement('label');
     label.className = 'assistant-skill-option';
@@ -1673,7 +1677,7 @@ function renderAssistantCommandList(query = '') {
 }
 
 async function deleteAssistantConversation(chat, trigger) {
-  if (assistantRequestStates.has(chat.id)) {
+  if (assistantChatBusy(chat.id)) {
     byId('assistant-status').textContent = '请等待该会话回复完成后再删除。';
     return;
   }
@@ -1757,10 +1761,11 @@ async function activateAssistantChat(chat) {
 function createAssistantConversationRow(chat) {
   const row = document.createElement('div');
   const request = assistantRequestStates.get(chat.id);
-  row.className = `assistant-conversation-row${chat.id === assistantState.activeChatId ? ' active' : ''}${request ? ' executing' : ''}`;
+  const planBadge = window.assistantPlans?.badge(chat.id);
+  row.className = `assistant-conversation-row${chat.id === assistantState.activeChatId ? ' active' : ''}${request || planBadge ? ' executing' : ''}`;
   row.setAttribute('role', 'listitem');
   row.dataset.chatId = chat.id;
-  row.draggable = chat.id !== assistantRenamingChatId && !assistantRequestStates.has(chat.id);
+  row.draggable = chat.id !== assistantRenamingChatId && !assistantChatBusy(chat.id);
   row.addEventListener('dragstart', event => {
     if (!row.draggable || event.target.closest('.assistant-conversation-actions') || !event.dataTransfer) { event.preventDefault(); return; }
     assistantDraggedChatId = chat.id;
@@ -1827,10 +1832,10 @@ function createAssistantConversationRow(chat) {
   const titleLine = document.createElement('span');
   titleLine.className = 'assistant-conversation-title-line';
   titleLine.append(title);
-  if (request) {
+  if (request || planBadge) {
     const state = document.createElement('span');
     state.className = 'assistant-conversation-running';
-    state.textContent = request.interactions?.some(item => item.status === 'pending') ? '等待确认' : '执行中';
+    state.textContent = planBadge || (request.interactions?.some(item => item.status === 'pending') ? '等待确认' : '执行中');
     state.setAttribute('aria-label', state.textContent);
     titleLine.append(state);
   }
@@ -1889,7 +1894,7 @@ function clearAssistantChatDrag() {
 }
 
 function moveAssistantChat(chat, projectId) {
-  if (assistantRequestStates.has(chat.id) || (chat.id === assistantState.activeChatId && assistantUploadsInFlight)) {
+  if (assistantChatBusy(chat.id) || (chat.id === assistantState.activeChatId && assistantUploadsInFlight)) {
     byId('assistant-status').textContent = '任务执行或附件上传期间暂不可更改会话归属。';
     renderAssistantProjectContext(); return;
   }
@@ -3072,10 +3077,17 @@ function updateAssistantAttachmentControls() {
   stop.hidden = !activeBusy;
   stop.disabled = !requestState?.taskId || requestState?.stopping === true;
   stop.querySelector('span:last-child').textContent = requestState?.stopping ? '正在终止' : '终止';
-  byId('assistant-skill-toggle').disabled = activeBusy;
-  byId('assistant-project-select').disabled = activeBusy || assistantUploadsInFlight > 0;
-  byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy; });
-  const unavailable = historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
+  const planBusy = window.assistantPlans?.running(activeAssistantChat().id);
+  if (planBusy) {
+    send.innerHTML = '<span aria-hidden="true">＋</span>补充';
+    send.title = '本步结束后暂停，按补充要求调整剩余步骤';
+    byId('assistant-input').placeholder = '补充计划要求，本步结束后暂停并调整后续步骤…';
+  }
+  byId('plan-button').disabled = historyLoading;
+  byId('assistant-skill-toggle').disabled = activeBusy || planBusy;
+  byId('assistant-project-select').disabled = activeBusy || planBusy || assistantUploadsInFlight > 0;
+  byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy || planBusy; });
+  const unavailable = planBusy || historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
   byId('assistant-attach').disabled = unavailable;
   byId('assistant-file-input').disabled = unavailable;
 }
@@ -3254,7 +3266,7 @@ async function pollAssistantInteractions(chatId) {
   finally { state.interactionPollInFlight = false; }
 }
 
-function createAssistantInteractionCard(chatId, interaction) {
+function createAssistantInteractionCard(chatId, interaction, respond = respondAssistantInteraction) {
   const card = document.createElement('section');
   card.className = 'assistant-interaction-card';
   const heading = document.createElement('div');
@@ -3284,7 +3296,7 @@ function createAssistantInteractionCard(chatId, interaction) {
       button.append(description);
     }
     if (interaction.choiceId === choice.id) button.classList.add('selected');
-    button.addEventListener('click', () => void respondAssistantInteraction(chatId, interaction, choice));
+    button.addEventListener('click', () => void respond(chatId, interaction, choice));
     choices.append(button);
   }
   const custom = document.createElement('div');
@@ -3311,7 +3323,7 @@ function createAssistantInteractionCard(chatId, interaction) {
     interaction.error = '';
     customSubmit.disabled = !customInput.value.trim();
   });
-  customSubmit.addEventListener('click', () => void respondAssistantInteraction(
+  customSubmit.addEventListener('click', () => void respond(
     chatId,
     interaction,
     { id: '__custom__', label: '自定义方案' },
@@ -4013,6 +4025,11 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   const chat = activeAssistantChat();
   const attachments = assistantPendingAttachments.map((attachment) => ({ ...attachment }));
   const running = assistantRequestStates.get(chat.id);
+  if (window.assistantPlans?.running(chat.id)) {
+    if (attachments.length) { status.textContent = '计划补充仅支持文字，请暂停计划后再发送附件。'; return; }
+    await window.assistantPlans.supplement(text);
+    return;
+  }
   if (running) { await submitAssistantFollowup(chat, running, text, attachments); return; }
   const skillIds = [...chat.skillIds];
   if (byId('assistant-target-select').selectedOptions[0]?.disabled) {
@@ -4257,7 +4274,7 @@ async function createNewAssistantChat(projectId = activeAssistantChat().projectI
   if (assistantInteractionBlocked()) return;
   const current = activeAssistantChat();
   current.draft = byId('assistant-input').value.slice(0, 8000);
-  if (isEmptyAssistantChat(current)) {
+  if (isEmptyAssistantChat(current) && !window.assistantPlans?.has(current.id)) {
     current.projectId = projectId;
     current.assistantTarget = projectChatTarget(projectId);
     persistAssistantState();
@@ -4329,7 +4346,10 @@ byId('assistant-task-panel-collapse').addEventListener('click', () => {
   localStorage.setItem('assistant-task-panel-collapsed', assistantTaskPanelCollapsed ? '1' : '0');
   renderAssistantWorkbench();
 });
-byId('assistant-task-summary-button').addEventListener('click', renderAssistantTaskDetails);
+byId('assistant-task-summary-button').addEventListener('click', () => {
+  if (window.assistantPlans?.badge(activeAssistantChat().id)) window.assistantPlans.open();
+  else renderAssistantTaskDetails();
+});
 byId('assistant-task-details-close').addEventListener('click', () => byId('assistant-task-details-dialog').close());
 byId('assistant-workbench-project').addEventListener('click', () => {
   const project = assistantProjectById(activeAssistantChat().projectId);
@@ -4381,7 +4401,7 @@ byId('assistant-target-select').addEventListener('change', async event => {
   const chat = activeAssistantChat();
   const nextTarget = event.currentTarget.value || 'project';
   const previousTarget = chat.assistantTarget || 'project';
-  if (assistantRequestStates.has(chat.id)) { renderAssistantProjectContext(); return; }
+  if (assistantChatBusy(chat.id)) { renderAssistantProjectContext(); return; }
   if (nextTarget === previousTarget) return;
   if (chat.messages.length) {
     const nextLabel = event.currentTarget.selectedOptions[0]?.textContent?.trim() || '通用助手';

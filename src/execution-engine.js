@@ -168,7 +168,7 @@ class ExecutionEngine {
       const settings = executionTarget ? executionTarget.steps[0].settings : this.store.getSettings();
       const profile = executionTarget?.steps[0].profile;
       skillIds = [...new Set([...(profile?.skillIds || []), ...skillIds])].filter(id => (settings.customSkills || []).some(skill => skill.id === id));
-      if (settings.enabled && !executionTarget) {
+      if (settings.enabled && !executionTarget && !runtimeContext?.planStep) {
         const matches = findMatches(text, this.store.list('rules'));
         if (matches.length > 1) {
           return `这条消息同时匹配多条本地规则（${matches.map((rule) => rule.name).join('、')}），请调整触发词后重试。`;

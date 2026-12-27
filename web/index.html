@@ -48,6 +48,7 @@
     <script src="/assistant-history.js" defer></script>
     <script src="/project-runner.js" defer></script>
     <script src="/app.js" defer></script>
+    <script src="/assistant-plans.js" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -595,6 +596,11 @@
               </aside>
               <div class="assistant-chat-pane">
                 <div class="assistant-messages" id="assistant-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+                <section id="plan-strip" aria-label="开发计划进度" hidden>
+                  <button type="button" id="plan-open"><strong></strong><span></span></button>
+                  <button type="button" id="plan-quick"></button>
+                  <progress></progress>
+                </section>
                 <form class="assistant-composer" id="assistant-form">
                   <div class="assistant-input-resizer" id="assistant-input-resizer" role="separator" tabindex="0" aria-label="调整消息输入框高度" aria-orientation="horizontal" aria-controls="assistant-input" title="向上拖动增高输入框，也可使用上下方向键调整"></div>
                   <div class="assistant-project-context">
@@ -610,6 +616,7 @@
                     <div class="assistant-composer-tools">
                       <button class="assistant-attach-button" id="assistant-attach" type="button" title="添加图片或文件"><span aria-hidden="true">＋</span>附件</button>
                       <button class="assistant-skill-button" id="assistant-skill-toggle" type="button" title="选择当前会话使用的 Skill"><span aria-hidden="true">◇</span><span id="assistant-skill-label">Skill</span></button>
+                      <button class="assistant-skill-button" id="plan-button" type="button" title="创建或查看本次会话的开发计划"><span aria-hidden="true">☷</span>计划</button>
                       <span class="assistant-status" id="assistant-status" role="status" aria-live="polite"></span>
                       <button class="log-text-button" id="assistant-history-retry" type="button" hidden>重试保存</button>
                     </div>
@@ -688,6 +695,17 @@
               <div class="assistant-command-list" id="assistant-command-list"></div>
               <small class="assistant-command-shortcut"><kbd>↑</kbd><kbd>↓</kbd>选择 <kbd>Enter</kbd>打开 <kbd>Esc</kbd>关闭</small>
             </form>
+          </dialog>
+          <dialog id="plan-dialog" aria-labelledby="plan-heading">
+            <header class="assistant-task-details-header">
+              <div><h2 id="plan-heading">开发计划</h2><p id="plan-subtitle"></p></div>
+              <button id="plan-close" type="button" class="dialog-close" aria-label="关闭开发计划">×</button>
+            </header>
+            <nav id="plan-tabs" aria-label="计划详情"></nav>
+            <div id="plan-interactions"></div>
+            <div id="plan-body"></div>
+            <p id="plan-error" role="alert" hidden></p>
+            <footer id="plan-actions"></footer>
           </dialog>
           <dialog class="assistant-task-details-dialog" id="assistant-task-details-dialog" aria-labelledby="assistant-task-details-title">
             <div class="assistant-task-details-layout">

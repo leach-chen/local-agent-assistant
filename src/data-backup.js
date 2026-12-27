@@ -150,16 +150,17 @@ function parseDataBackup(buffer, store) {
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
   const database = backup.database;
-  if (currentSchemaVersion === 6 && [1, 2, 3, 4, 5].includes(database?.schemaVersion) && Array.isArray(database.tables)) {
+  if (currentSchemaVersion === 7 && [1, 2, 3, 4, 5, 6].includes(database?.schemaVersion) && Array.isArray(database.tables)) {
     const addTable = name => {
       if (!database.tables.some(table => table?.name === name)) database.tables.push({ name, rows: [] });
     };
     if (database.schemaVersion === 1) ['assistant_chats', 'assistant_chat_messages'].forEach(addTable);
+    addTable('assistant_plans');
     if (database.schemaVersion <= 2) ['text_workspace_documents', 'text_workspace_meta'].forEach(addTable);
     const projects = database.tables.find(table => table?.name === 'assistant_projects');
     if (Array.isArray(projects?.rows)) for (const row of projects.rows) {
       if (!isPlainObject(row)) continue;
-      row.default_assistant_target = 'project';
+      if (database.schemaVersion < 6) row.default_assistant_target = 'project';
       if (!Object.hasOwn(row, 'run_command')) continue;
       if (typeof row.run_command !== 'string') throw new Error('备份中的运行命令无效');
       row.run_configs_json = JSON.stringify(row.run_command ? [{ name: '运行项目', command: row.run_command }] : []);

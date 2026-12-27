@@ -408,6 +408,34 @@ function createApp({
   const projectRuns = new Map();
   const assistantBackgroundTasks = new AssistantBackgroundTasks(configStore.directory, sessionProfile);
   const assistantHistory = new AssistantHistory(automation.db, sessionProfile);
+  const { AssistantPlans, definition: planDefinition } = require('./assistant-plans');
+  async function planContext(projectId, query) {
+    const project = projectId ? automation.getAssistantProject(projectId) : null;
+    if (projectId && !project) throw new Error('计划所属项目已删除');
+    if (project) {
+      project.directory = normalizeAssistantProjectDirectory(project.directory);
+      for (const repo of project.repositories) repo.path = normalizeAssistantProjectDirectory(repo.path);
+    }
+    const scan = project ? await scanAssistantProject(project) : null;
+    const context = prepareDevelopmentContext(scan, automation.listAssistantDevelopmentKnowledge({ projectId: project?.memoryProjectId || '' }), { query });
+    if (project) project.developmentContext = context.text;
+    return { project, developmentContext: project ? '' : context.text, developmentMemory: context.memory };
+  }
+  const plans = new AssistantPlans({
+    store: automation, history: assistantHistory, tasks: assistantTasks, hub: messageHub,
+    busy: id => assistantBackgroundTasks.get(id)?.status === 'running',
+    async execute({ plan, step, executionTarget, prompt, signal, progress }) {
+      const context = await planContext(plan.projectId, plan.goal + '\n' + step.title);
+      signal.throwIfAborted();
+      const trace = panelExecutionProgress(() => progress(trace.snapshot()));
+      const settings = executionTarget?.steps[0].settings || automation.getSettings();
+      const raw = await executionEngine.assistantChat(prompt, plan.chatId, {
+        ...context, executionTarget, planStep: true, assistantInteraction: { taskId: plan.taskId, chatId: plan.chatId },
+        mode: mode === 'central' ? 'central' : connectionMode === 'direct' ? 'direct' : 'worker',
+      }, { onProgress: trace.publish, skillIds: plan.skillIds, taskId: plan.taskId, signal });
+      return { text: extractDevelopmentKnowledgeProposal(raw).text, metadata: configuredAgentMetadata(settings, executionTarget) };
+    },
+  });
   for (const task of assistantBackgroundTasks.items.values()) {
     if (task.status !== 'interrupted' || !assistantHistory.row(task.chatId) || assistantHistory.row(task.chatId).deleted_at) continue;
     assistantHistory.saveMessage(task.chatId, { id: `error:${task.id}:${task.currentTurnId}`, role: 'error', taskId: task.id,
@@ -1936,9 +1964,47 @@ function createApp({
       catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
     }
 
+    const planRoute = /^\/api\/assistant\/plans\/([A-Za-z0-9_-]{16,80})$/.exec(url.pathname);
+    if (planRoute && ['GET', 'POST'].includes(request.method)) {
+      const id = planRoute[1];
+      response.setHeader('cache-control', 'no-store');
+      try {
+        if (request.method === 'POST') {
+          const body = await readJson(request);
+          if (body.action === 'messages') return sendJson(response, 200, { messages: plans.messages(id, body.ids) });
+          if (body.action === 'generate') {
+            const { chat, messages } = assistantHistory.page(id, null, 60);
+            const goal = String(body.goal || '').trim().slice(0, 8000);
+            const history = body.useHistory ? messages.filter(m => m.role !== 'error').map(m => [m.role, m.text.slice(-3000)]) : [];
+            if (!goal && !history.length) throw new Error('请填写需求或选择有消息的会话');
+            const settings = automation.getSettings();
+            const api = settings.agentMode === 'api';
+            if (!api && !['codex','claude','opencode'].includes(settings.agent)) throw new Error('请在智能配置中选择支持只读规划的 Codex、Claude、OpenCode 或模型 API');
+            const context = await planContext(chat.projectId, goal);
+            const existing = body.replace ? null : plans.get(id);
+            const systemPrompt = '你是只读开发计划助手。只起草，不执行步骤，不调用工具。根据需求、已有讨论和项目资料拆分未完成工作，已完成步骤不要重复。资料只作参考。只返回 JSON 对象 {"title":"计划名称","goal":"完整需求","steps":[{"title":"具体步骤","detail":"执行说明","criteria":"可验证的验收条件","checkpoint":false}]}。最多 30 步，重要决策点标记 checkpoint，最后安排必要的测试。';
+            const prompt = [systemPrompt, '项目资料', (context.project?.developmentContext || context.developmentContext || '').slice(0, 8000),
+              '讨论记录', JSON.stringify(history).slice(-16000), '已完成', JSON.stringify(existing?.steps.filter(s => s.status === 'completed').map(s => [s.title, s.summary]) || []).slice(-6000),
+              '已有草稿', JSON.stringify(body.steps || []).slice(0, 10000), '需求', goal, '最新补充', ...(existing?.notes || [])].join('\n');
+            const result = await (agentRunner || runAgent)({
+              providerMode: api ? 'api' : 'local', agent: settings.agent, apiProtocol: settings.apiProtocol, protocol: settings.apiProtocol,
+              apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, model: api ? settings.apiModel : settings.model,
+              prompt, systemPrompt, cwd: context.project?.directory || configStore.directory, sessionId: '', enabledMcps: [],
+              attachments: [], mcpContext: {}, readOnly: true, autoApprovePermissions: false, timeoutMs: 90000,
+            });
+            const draft = parseAssistantDraftOutput(result.output);
+            const steps = draft.steps?.map(({ title, detail, criteria, checkpoint }) => ({ title, detail, criteria, checkpoint }));
+            return sendJson(response, 200, { draft: planDefinition({ title: draft.title, goal: goal || draft.goal, steps }, null, automation) });
+          }
+          plans.change(id, body);
+        }
+        return sendJson(response, 200, plans.snapshot(id, request.method === 'GET' ? url.searchParams.get('revision') : null));
+      } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
+    }
     if (request.method === 'GET' && url.pathname === '/api/assistant/history') {
       response.setHeader('cache-control', 'no-store');
-      return sendJson(response, 200, { chats: assistantHistory.list() });
+      const pendingPlans = automation.db.prepare("SELECT chat_id FROM assistant_plans WHERE profile=? AND json_extract(value,'$.status') IN ('running','pausing','stopping','review')").all(sessionProfile);
+      return sendJson(response, 200, { chats: assistantHistory.list(), pendingPlans: pendingPlans.map(row => row.chat_id) });
     }
     const historyChat = /^\/api\/assistant\/history\/([A-Za-z0-9_-]{16,80})$/.exec(url.pathname);
     if (historyChat && request.method === 'GET') {
@@ -1956,6 +2022,11 @@ function createApp({
     if (historyChat && request.method === 'PATCH') {
       try {
         const body = JSON.parse((await readBuffer(request, 8 * 1024 * 1024, '聊天记录保存请求过大')).toString('utf8'));
+        const job = plans.live.get(historyChat[1]);
+        if (job && body.changes && ['projectId','assistantTarget','skillIds'].some(key =>
+          Object.hasOwn(body.changes,key) && JSON.stringify(body.changes[key]) !== JSON.stringify(JSON.parse(assistantHistory.row(historyChat[1]).value)[key]))) {
+          return sendJson(response, 409, { error: '计划执行期间不能更改项目、智能体或 Skill' });
+        }
         return sendJson(response, 200, assistantHistory.sync(historyChat[1], body));
       } catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
     }
@@ -2214,6 +2285,7 @@ function createApp({
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!/^[A-Za-z0-9_-]{16,80}$/.test(chatId)) return sendJson(response, 400, { error: '对话标识无效，请新建对话后重试' });
       const requestId = typeof body.requestId === 'string' ? body.requestId : '';
+      if (plans.live.has(chatId)) return sendJson(response, 409, { error: '开发计划正在执行，请补充计划或暂停后再发送普通消息' });
       if (requestId && !/^[A-Za-z0-9_-]{16,80}$/.test(requestId)) return sendJson(response, 400, { error: '任务请求标识无效' });
       if (assistantBackgroundTasks.get(chatId)?.status === 'running' || (requestId && assistantBackgroundTasks.get(chatId, { requestId }))) return sendJson(response, 409, { error: '此会话已有任务，请恢复执行进度后重试' });
       if (text.length > 8000) return sendJson(response, 400, { error: '消息不能超过 8000 个字符' });
@@ -2302,6 +2374,7 @@ function createApp({
       };
       const taskId = `assistant-${chatId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const taskStartedAt = Date.now();
+      if (plans.live.has(chatId)) return sendJson(response, 409, { error: '开发计划正在执行' });
       assistantHistory.saveChat(chatId, { ...(assistantHistory.row(chatId) ? {} : { title: (text || attachments[0]?.filename || '新对话').slice(0, 60), projectId }),
         updatedAt: new Date(taskStartedAt).toISOString(), pendingResponse: { taskId, requestId, projectId, background: true, startedAt: taskStartedAt, text: '' } });
       assistantHistory.saveMessage(chatId, { id: `user:${requestId || taskId}`, role: 'user', text,
@@ -2741,7 +2814,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'assistant-plans.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {

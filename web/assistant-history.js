@@ -57,7 +57,7 @@
             }
           } catch (error) { if (error.status !== 410) throw error; }
         }
-        const { chats } = await this.api(endpoint());
+        const { chats, pendingPlans } = await this.api(endpoint());
         if (chats.length) this.state.chats = chats.map(chat => ({ ...this.normalizeChat(chat), messageCount: chat.messageCount, _historyLoaded: false }));
         else {
           this.state.chats = [this.state.chats.find(chat => !chat.messages.length) || this.normalizeChat({ ...this.state.chats[0], messages: [], draft: '', title: '新对话' })];
@@ -70,6 +70,7 @@
         this.state.sqliteCache = true;
         this.state.outbox = [];
         this.ready = true; this.error(''); this.changed(); this.schedule();
+        window.assistantPlans?.resume(pendingPlans || []);
       } catch (error) { this.error(`聊天记录加载失败：${error.message}。请重试，浏览器原记录已保留。`); }
     }
 
@@ -87,6 +88,20 @@
         this.remember(chat);
       })().finally(() => this.loading.delete(chat.id));
       this.loading.set(chat.id, operation); return operation;
+    }
+
+    mergePlanMessages(chat, messages) {
+      const baseline = this.baselines.get(chat.id);
+      if (!baseline || !chat._historyLoaded) return;
+      const known = new Set(chat.messages.map(m => m.id));
+      for (const message of messages) {
+        if (known.has(message.id)) continue;
+        baseline.messages.set(message.id, signature(message));
+        chat.messages.push(message);
+        chat.messageCount = (chat.messageCount || 0) + 1;
+        if (chat.updatedAt < message.createdAt) chat.updatedAt = message.createdAt;
+      }
+      chat.messages.sort((a,b) => (a._historyPosition ?? Infinity) - (b._historyPosition ?? Infinity));
     }
 
     schedule() {

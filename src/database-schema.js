@@ -1,6 +1,10 @@
 'use strict';
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
+const PLAN_SQL = `CREATE TABLE IF NOT EXISTS assistant_plans (
+  profile TEXT NOT NULL, chat_id TEXT NOT NULL, value TEXT NOT NULL,
+  PRIMARY KEY (profile, chat_id)
+);`;
 const APPLICATION_ID = 0x4c414131; // LAA1: first public database format.
 
 const ASSISTANT_HISTORY_SQL = `
@@ -260,4 +264,4 @@ CREATE INDEX smart_experiences_updated ON smart_experiences(updated_at DESC);
 CREATE INDEX smart_favorites_updated ON smart_favorites(updated_at DESC);
 `;
 
-module.exports = { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL: SCHEMA_SQL + ASSISTANT_HISTORY_SQL, ASSISTANT_HISTORY_SQL };
+module.exports = { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL: SCHEMA_SQL + ASSISTANT_HISTORY_SQL + PLAN_SQL, ASSISTANT_HISTORY_SQL, PLAN_SQL };

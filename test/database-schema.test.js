@@ -23,7 +23,7 @@ test('a fresh database creates the complete first public schema and reopens with
   assert.equal(first.db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
   assert.equal(first.db.pragma('application_id', { simple: true }), APPLICATION_ID);
   const tables = first.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
-  assert.equal(tables.length, 26);
+  assert.equal(tables.length, 27);
   assert.ok(tables.includes('assistant_agent_groups'));
   assert.ok(tables.includes('scoped_agent_sessions'));
   assert.ok(!tables.includes('agent_sessions'));
@@ -65,7 +65,7 @@ test('backup import accepts the public schema and rejects old schema and format 
     const current = JSON.parse(createDataBackup({ store, directory: root }));
     assert.equal(current.version, 1);
     assert.equal(current.database.schemaVersion, SCHEMA_VERSION);
-    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 26);
+    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 27);
     for (const schemaVersion of [30, 31, 32, 33]) {
       const backup = structuredClone(current);
       backup.database.schemaVersion = schemaVersion;
@@ -126,5 +126,24 @@ test('version four projects retain their command after database and backup upgra
     assert.deepEqual(store.getAssistantProject(project.id).runConfigs, configs);
     const table = parseDataBackup(backup, store).database.tables.find(item => item.name === 'assistant_projects');
     assert.deepEqual(JSON.parse(table.rows[0].run_configs_json), configs);
+  } finally { store.close(); }
+});
+
+test('version six keeps the project default target when adding plans to database and backup', t => {
+  const root = directory(t);
+  const old = new ExecutionStore(root);
+  const agent = old.saveAssistantAgent({ name: '测试', instructions: '检查项目' });
+  const project = old.saveAssistantProject({ name: 'demo', directory: root, defaultAssistantTarget: agent.id });
+  old.db.exec('DROP TABLE assistant_plans');
+  old.db.pragma('user_version = 6');
+  const backup = createDataBackup({ store: old, directory: root });
+  old.close();
+  const store = new ExecutionStore(root);
+  try {
+    assert.equal(store.getAssistantProject(project.id).defaultAssistantTarget, agent.id);
+    assert.deepEqual(store.db.prepare('SELECT * FROM assistant_plans').all(), []);
+    const { tables } = parseDataBackup(backup, store).database;
+    assert.deepEqual(tables.find(item => item.name === 'assistant_plans').rows, []);
+    assert.equal(tables.find(item => item.name === 'assistant_projects').rows[0].default_assistant_target, agent.id);
   } finally { store.close(); }
 });

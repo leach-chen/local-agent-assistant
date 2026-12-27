@@ -7,7 +7,7 @@ const { knowledgeChoices } = require('./text-analysis-tools');
 const { normalizeAssistantAgent } = require('./assistant-agents');
 const { randomUUID } = require('node:crypto');
 const Database = require('better-sqlite3');
-const { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL, ASSISTANT_HISTORY_SQL } = require('./database-schema');
+const { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL, ASSISTANT_HISTORY_SQL, PLAN_SQL } = require('./database-schema');
 
 const DEFAULT_BOT_AGENT_INSTRUCTIONS = [
   '你是处理钉钉机器人消息的本机任务助手，只处理本次消息明确要求的任务。',
@@ -84,6 +84,7 @@ class ExecutionStore {
     if (version >= 1 && version < SCHEMA_VERSION && applicationId === APPLICATION_ID) {
       this.db.transaction(() => {
         if (version === 1) this.db.exec(ASSISTANT_HISTORY_SQL);
+        this.db.exec(PLAN_SQL);
         if (version <= 2) this.db.exec(`
           CREATE TABLE IF NOT EXISTS text_workspace_documents (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, location_json TEXT NOT NULL DEFAULT '{}',
