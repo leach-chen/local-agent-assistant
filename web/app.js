@@ -1,6 +1,12 @@
 'use strict';
 
 const byId = (id) => document.getElementById(id);
+const embeddedToolName = window.embeddedTool;
+if (embeddedToolName) {
+  document.documentElement.classList.add('embedded-tool');
+  document.documentElement.classList.toggle('tool-expanded', window.frameElement?.dataset.expanded === 'true');
+  if (!window.location.hash) window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${embeddedToolName}`);
+}
 const credentialForm = byId('credentials-form');
 const testForm = byId('test-form');
 let renderedMessageIds = '';
@@ -21,7 +27,41 @@ let assistantDraggedChatId = '';
 const MAX_ASSISTANT_CHATS = 50;
 let assistantProgressSaveTimer = 0;
 let assistantPageLeaving = false;
+let assistantTaskPanelCollapsed = localStorage.getItem('assistant-task-panel-collapsed') === '1';
 const assistantMessageViewport = { chatId: '', visible: false, followLatest: true, observer: null };
+
+const ASSISTANT_COMMANDS = [
+  { icon: '⚙', title: '智能配置', detail: '配置模型、机器人和智能体', href: '#console', tool: 'console', group: '助手管理', shortcut: 'C' },
+  { icon: '◇', title: '智能体配置', detail: '创建智能体与协作编排', href: '#assistant-agents', tool: 'assistant-agents', group: '助手管理', shortcut: 'A' },
+  { icon: '⌕', title: '知识记忆', detail: '管理开发规则与项目经验', href: '#development-knowledge', tool: 'development-knowledge', group: '助手管理', shortcut: 'K' },
+  { icon: '⌘', title: '本地控制', detail: '在当前页面打开本地控制', href: '#automation', tool: 'automation', group: '智能工具箱', shortcut: 'L' },
+  { icon: '≡', title: '文本工具', detail: '在当前页面打开文本工具和日志分析', href: '#logs', tool: 'logs', group: '智能工具箱', shortcut: 'T' },
+  { icon: 'M↓', title: 'MD文档', detail: '在当前页面打开 Markdown 文档工具', href: '#markdown', tool: 'markdown', group: '智能工具箱', shortcut: 'M' },
+  { icon: '⌖', title: '网址导航', detail: '在当前页面管理网址导航', href: '#navigation', tool: 'navigation', group: '智能工具箱', shortcut: 'G' },
+  { icon: '☆', title: '用户收藏', detail: '在当前页面查看收藏内容', href: '#favorites', tool: 'favorites', group: '智能工具箱', shortcut: 'U' },
+  { icon: '▤', title: '问题沉淀', detail: '在当前页面查看经验和问题记录', href: '#experiences', tool: 'experiences', group: '智能工具箱', shortcut: 'E' },
+  { icon: '↗', title: '网络请求', detail: '在当前页面调试接口响应', href: '#network', tool: 'network', group: '智能工具箱', shortcut: 'N' },
+  { icon: '>_', title: '本机终端', detail: '在当前页面打开本机终端', href: '#terminal', tool: 'terminal', group: '本地工具箱', shortcut: 'R' },
+  { icon: '▱', title: '本机目录', detail: '在当前页面打开本机目录', href: '#file-browser', tool: 'file-browser', group: '本地工具箱', shortcut: 'F' },
+  { icon: '{ }', title: 'JSON格式化', detail: '在当前页面格式化 JSON 内容', href: '#json', tool: 'json', group: '本地工具箱', shortcut: 'J' },
+  { icon: '▦', title: '二维码生成', detail: '在当前页面生成并预览二维码', href: '#qrcode', tool: 'qrcode', group: '本地工具箱', shortcut: 'Q' },
+  { icon: '◷', title: '时间戳转换', detail: '在当前页面转换时间戳', href: '#timestamp', tool: 'timestamp', group: '本地工具箱', shortcut: 'D' },
+  { icon: '▤', title: 'Android日志', detail: '实时查看 adb logcat 并过滤应用日志', href: '#android-logcat', tool: 'android-logcat', group: '本地工具箱', shortcut: 'A' },
+  { icon: '▣', title: '手机投屏', detail: '选择 Android 设备并在工作台内查看画面', href: '#android-mirroring', tool: 'android-mirroring', group: '本地工具箱', shortcut: 'S' },
+];
+
+const ASSISTANT_TOOL_GROUPS = new Map();
+for (const command of ASSISTANT_COMMANDS) {
+  if (!ASSISTANT_TOOL_GROUPS.has(command.group)) ASSISTANT_TOOL_GROUPS.set(command.group, []);
+  ASSISTANT_TOOL_GROUPS.get(command.group).push(command);
+}
+
+const ASSISTANT_TOOL_LABELS = {
+  automation: '本地控制', terminal: '本机终端', qrcode: '二维码生成', logs: '文本工具', markdown: 'MD文档', network: '网络请求', 'file-browser': '本机目录',
+  json: 'JSON格式化', timestamp: '时间戳转换', 'android-logcat': 'Android日志', 'android-mirroring': '手机投屏', navigation: '网址导航', favorites: '用户收藏', experiences: '问题沉淀',
+  console: '智能配置', 'assistant-agents': '智能体配置', 'development-knowledge': '知识记忆',
+};
+let initialProjectContext;
 
 function assistantExecutionFiles(step) {
   let files = Array.isArray(step?.files) ? step.files : [];
@@ -85,9 +125,15 @@ function normalizeAssistantSkillIds(value) {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id)))].slice(0, 10);
 }
+function projectChatTarget(projectId) {
+  return (projectId && assistantProjectById(projectId)?.defaultAssistantTarget) || 'project';
+}
+function isEmptyAssistantChat(chat) {
+  return chat._historyLoaded !== false && !chat.messageCount && !chat.messages.length && !chat.draft;
+}
 function newAssistantChat(projectId = '') {
   const now = new Date().toISOString();
-  return { id: newAssistantChatId(), title: '新对话', projectId, messages: [], draft: '', skillIds: [], createdAt: now, updatedAt: now, _historyLoaded: true };
+  return { id: newAssistantChatId(), title: '新对话', projectId, assistantTarget: projectChatTarget(projectId), messages: [], draft: '', skillIds: [], createdAt: now, updatedAt: now, _historyLoaded: true };
 }
 function normalizeAssistantChat(value) {
   if (!value || !/^[A-Za-z0-9_-]{16,80}$/.test(value.id)) return null;
@@ -131,11 +177,10 @@ function loadAssistantState() {
   const chat = newAssistantChat();
   return { activeChatId: chat.id, chats: [chat] };
 }
-const assistantState = loadAssistantState();
+const assistantState = embeddedToolName ? { activeChatId: '', chats: [] } : loadAssistantState();
 void fetch('/api/storage-paths').then(response => response.ok ? response.json() : Promise.reject()).then(data => {
   if (byId('app-storage-root')) byId('app-storage-root').textContent = data.paths.root;
 }).catch(() => { if (byId('app-storage-root')) byId('app-storage-root').textContent = '目录读取失败，请刷新重试。'; });
-let assistantAgentLabel = '智能体';
 let assistantPendingAttachments = [];
 let assistantUploadsInFlight = 0;
 const assistantRequestStates = new Map();
@@ -155,6 +200,7 @@ let assistantAvailableSkills = [];
 let assistantExtensionsLoaded = false;
 let assistantProjects = [];
 let assistantProjectsLoaded = false;
+const projectRunner = createProjectRunner({ request, editProject: openAssistantProjectDialog });
 const assistantProjectStatusRequests = new Set();
 let assistantConversationMenuChatId = '';
 let assistantProjectMenuId = '';
@@ -223,6 +269,8 @@ async function refreshUpdateStatus(force = false, { background = false, notify =
     const copyButton = byId('copy-update-command');
     sidebarUpdate.classList.toggle('update-available', update.updateAvailable);
     copyButton.hidden = !update.updateAvailable;
+    const assistantCopyButton = byId('assistant-copy-update');
+    if (assistantCopyButton) assistantCopyButton.hidden = !update.updateAvailable;
     if (update.state === 'unpublished') {
       status.textContent = `当前版本 v${update.currentVersion} · npm 上尚未发布`;
     } else if (update.state === 'ready' && update.updateAvailable) {
@@ -239,6 +287,8 @@ async function refreshUpdateStatus(force = false, { background = false, notify =
   } catch (error) {
     status.textContent = `检查失败：${error.message}`;
   } finally {
+    const assistantUpdateStatus = byId('assistant-update-status');
+    if (assistantUpdateStatus) assistantUpdateStatus.textContent = status.textContent;
     if (!background) button.disabled = false;
   }
 }
@@ -247,22 +297,39 @@ function setIndicator(id, state) {
   byId(id).className = `status-indicator ${state}`;
 }
 
+// Both layouts use the same inline SVG so the eyes inherit the shared animation.
+document.querySelector('.assistant-workbench-brand').prepend(document.querySelector('.sidebar .brand-mark').cloneNode(true));
+
 function renderConnectionStatus(connected) {
   const dot = byId('brand-connection-dot');
   const label = byId('brand-connection-label');
   dot.classList.toggle('connected', Boolean(connected));
   label.textContent = connected ? '机器人已连接' : '机器人未连接';
   dot.title = connected ? '机器人已连接' : '机器人未连接';
+  const assistantStatus = byId('assistant-connection-status');
+  if (assistantStatus) {
+    assistantStatus.title = label.textContent;
+    const assistantDot = assistantStatus.querySelector('.brand-connection-dot');
+    assistantDot?.classList.toggle('connected', Boolean(connected));
+    byId('assistant-connection-label').textContent = label.textContent;
+  }
+  const systemDot = byId('assistant-system-connection-dot');
+  const systemLabel = byId('assistant-system-connection-label');
+  if (systemDot) systemDot.classList.toggle('connected', Boolean(connected));
+  if (systemLabel) systemLabel.textContent = connected ? '机器人已连接' : '机器人未连接';
 }
 
 function renderTaskStatus(count) {
   const activeTaskCount = Math.max(0, Number(count) || 0);
   const running = activeTaskCount > 0;
   document.querySelector('.app-shell').classList.toggle('task-running', running);
-  byId('brand-status-label').hidden = !running;
-  byId('brand-status-label').textContent = running ? '任务执行中' : '';
-  byId('brand-status-label').title = running ? `${activeTaskCount} 项任务正在执行` : '';
+  for (const label of [byId('brand-status-label'), byId('assistant-brand-task')]) {
+    label.hidden = !running;
+    label.textContent = running ? '任务执行中' : '';
+    label.title = running ? `${activeTaskCount} 项任务正在执行` : '';
+  }
   byId('brand-connection-label').hidden = running;
+  byId('assistant-connection-label').hidden = running;
   byId('listen-status-value').classList.toggle('task-active', running);
   if (running) {
     byId('listen-label').textContent = activeTaskCount === 1 ? '正在执行任务' : `正在执行 ${activeTaskCount} 项任务`;
@@ -581,28 +648,35 @@ function renderAssistantProjectContext() {
     targetSelect.disabled = assistantRequestStates.has(chat.id);
     targetSelect.title = '选择智能体或协作编排';
   }
-  const branch = byId('assistant-project-branch');
-  branch.hidden = !project;
-  branch.querySelector('span:last-child').textContent = project
-    ? (project.branch || (project.isGitRepository === false ? '非 Git 仓库' : '正在读取分支'))
-    : '';
-  branch.title = project?.branch || '';
+  renderAssistantProjectBranch(project);
+  renderAssistantWorkbench();
 }
 window.addEventListener('assistant-targets-updated', () => renderAssistantProjectContext());
 
-async function refreshAssistantProjectStatus(projectId) {
-  if (!projectId || assistantProjectStatusRequests.has(projectId)) return;
-  const current = assistantProjectById(projectId);
-  if (!current || current.isGitRepository !== undefined) return;
-  assistantProjectStatusRequests.add(projectId);
+function renderAssistantProjectBranch(project) {
+  const branch = byId('assistant-project-branch');
+  const name = project?.branch || '';
+  branch.hidden = !name;
+  branch.querySelector('span:last-child').textContent = name;
+  branch.title = name;
+  if (project && project.branch === undefined) void refreshAssistantProjectStatus(project);
+}
+
+async function refreshAssistantProjectStatus({ id, directory }) {
+  const key = JSON.stringify([id, directory]);
+  if (assistantProjectStatusRequests.has(key)) return;
+  assistantProjectStatusRequests.add(key);
+  let name = '';
   try {
-    const data = await request(`/api/assistant/projects/${encodeURIComponent(projectId)}/status`);
-    const index = assistantProjects.findIndex((project) => project.id === projectId);
-    if (index < 0) return;
-    assistantProjects[index] = { ...assistantProjects[index], ...data.project };
-    if (activeAssistantChat().projectId === projectId) renderAssistantProjectContext();
+    const { project } = await request(`/api/assistant/projects/${encodeURIComponent(id)}/status`, { signal: AbortSignal.timeout(10000) });
+    if (project.directory === directory && project.isGitRepository) name = project.branch || '';
   } catch {}
-  finally { assistantProjectStatusRequests.delete(projectId); }
+  finally { assistantProjectStatusRequests.delete(key); }
+  // A list refresh may replace the project object while Git is still running.
+  const current = assistantProjectById(id);
+  if (!current || current.directory !== directory) return;
+  current.branch = name;
+  if (activeAssistantChat().projectId === id) renderAssistantProjectBranch(current);
 }
 
 async function refreshAssistantProjects() {
@@ -615,7 +689,6 @@ async function refreshAssistantProjects() {
   }
   renderAssistantProjectContext();
   renderAssistantConversations();
-  void refreshAssistantProjectStatus(activeAssistantChat().projectId);
 }
 
 async function openAssistantProjectDialog(project = null) {
@@ -623,6 +696,7 @@ async function openAssistantProjectDialog(project = null) {
   byId('assistant-project-dialog-title').textContent = project ? '编辑项目' : '创建项目';
   byId('assistant-project-id').value = project?.id || '';
   byId('assistant-project-name').value = project?.name || '';
+  projectRunner.fillEditor(project);
   assistantProjectRepositoryPaths = (project?.repositories?.length
     ? project.repositories.map((repository) => repository.path)
     : project?.directory ? [project.directory] : []);
@@ -632,6 +706,9 @@ async function openAssistantProjectDialog(project = null) {
   const loadId = `${Date.now()}-${Math.random()}`;
   dialog.dataset.memoryLoad = loadId;
   const memorySelect = byId('assistant-project-memory');
+  const defaultTarget = byId('assistant-project-default-target');
+  defaultTarget.replaceChildren(new Option('正在读取智能体…', ''));
+  defaultTarget.disabled = true;
   const knowledgeMode = byId('assistant-project-knowledge-mode');
   knowledgeMode.value = project ? project.knowledgeBaseIds == null ? 'all' : project.knowledgeBaseIds.length ? 'selected' : 'none' : 'none';
   knowledgeMode.disabled = true;
@@ -644,10 +721,16 @@ async function openAssistantProjectDialog(project = null) {
   dialog.showModal();
   requestAnimationFrame(() => byId('assistant-project-name').focus());
   try {
-    const [data, knowledge] = await Promise.all([
-      request('/api/assistant/memory-projects'), request('/api/assistant/knowledge-bases'),
+    const [data, knowledge, targets] = await Promise.all([
+      request('/api/assistant/memory-projects'), request('/api/assistant/knowledge-bases'), window.loadAssistantTargets(),
     ]);
     if (dialog.dataset.memoryLoad !== loadId || !dialog.open) return;
+    if (targets) {
+      window.fillAssistantTargets(defaultTarget, targets, project?.defaultAssistantTarget);
+      defaultTarget.disabled = false;
+    } else {
+      defaultTarget.replaceChildren(new Option('智能体加载失败，保留原设置', project?.defaultAssistantTarget || 'project'));
+    }
     memorySelect.replaceChildren(new Option('仅使用全局记忆', ''));
     for (const entry of data.projects) memorySelect.append(new Option(entry.name, entry.id));
     memorySelect.value = project?.memoryProjectId || '';
@@ -838,11 +921,755 @@ async function refreshAssistantExtensions() {
 function renderAssistantConversationPanel() {
   const workspace = document.querySelector('.assistant-workspace');
   const button = byId('assistant-conversation-collapse');
-  workspace.classList.toggle('assistant-conversations-collapsed', assistantConversationPanelCollapsed);
-  button.textContent = assistantConversationPanelCollapsed ? '›' : '‹';
-  button.title = assistantConversationPanelCollapsed ? '展开会话列表' : '收起会话列表';
+  const collapsed = assistantConversationPanelCollapsed;
+  workspace.classList.toggle('assistant-conversations-collapsed', collapsed);
+  button.textContent = collapsed ? '›' : '‹';
+  button.title = collapsed ? '展开会话列表' : '收起会话列表';
   button.setAttribute('aria-label', button.title);
-  button.setAttribute('aria-expanded', String(!assistantConversationPanelCollapsed));
+  button.setAttribute('aria-expanded', String(!collapsed));
+}
+
+function attachWorkbenchLayout() {
+  const main = document.querySelector('.assistant-workbench-main');
+  const more = byId('workbench-more');
+  const secondary = byId('workbench-secondary');
+  const closeMenu = () => {
+    if (more.getAttribute('aria-expanded') === 'true') more.setAttribute('aria-expanded', 'false');
+  };
+  more.onclick = () => more.setAttribute('aria-expanded', String(more.getAttribute('aria-expanded') !== 'true'));
+  secondary.addEventListener('click', closeMenu);
+  main.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && more.getAttribute('aria-expanded') === 'true') {
+      closeMenu();
+      more.focus();
+    }
+  });
+  const dismiss = event => {
+    if (!more.contains(event.target) && !secondary.contains(event.target)) closeMenu();
+  };
+  document.addEventListener('pointerdown', dismiss);
+  document.addEventListener('focusin', dismiss);
+  window.addEventListener('blur', closeMenu);
+  window.addEventListener('resize', closeMenu);
+}
+
+function renderAssistantWorkbench() {
+  const chat = activeAssistantChat();
+  const project = assistantProjectById(chat.projectId);
+  const projectButton = byId('assistant-workbench-project');
+  projectButton.disabled = !project;
+  projectButton.textContent = project?.name || '未归属';
+  projectButton.title = project ? '编辑项目 · ' + project.name : '未归属';
+  const title = byId('assistant-task-title');
+  title.textContent = title.title = chat.title || '新对话';
+  projectRunner.sync(project);
+  renderAssistantToolIndex();
+  const workspaceElement = document.querySelector('.assistant-workspace');
+  workspaceElement?.classList.toggle('assistant-task-panel-collapsed', assistantTaskPanelCollapsed);
+  const panelButton = byId('assistant-task-panel-collapse');
+  if (panelButton) {
+    panelButton.textContent = assistantTaskPanelCollapsed ? '‹' : '›';
+    panelButton.setAttribute('aria-expanded', String(!assistantTaskPanelCollapsed));
+    panelButton.title = assistantTaskPanelCollapsed ? '展开工具箱' : '收起工具箱';
+    panelButton.setAttribute('aria-label', panelButton.title);
+  }
+}
+
+function assistantTaskSnapshot(chat, latestAssistant, request) {
+  const trace = latestAssistant?.executionTrace || null;
+  const steps = request?.executionSteps || trace?.steps || [];
+  const files = new Map();
+  for (const step of steps) {
+    if (step.status === 'failed') continue;
+    for (const file of assistantExecutionFiles(step)) {
+      if (file.action !== 'read' && file.path) files.set(file.path, { ...file, status: step.status || 'completed' });
+    }
+  }
+  for (const file of latestAssistant?.generatedFiles || []) {
+    if (file.path) files.set(file.path, { path: file.path, line: 1, action: 'add', status: 'completed', generated: true, generatedFile: file });
+  }
+  const elapsedMs = request ? Math.max(0, Date.now() - request.startedAt) : Number(trace?.elapsedMs) || 0;
+  const status = request ? '执行中' : !latestAssistant ? '空闲'
+    : latestAssistant.role === 'error' || trace?.outcome === 'failed' ? '失败'
+    : ['stopped', 'disconnected'].includes(trace?.outcome) ? '已终止' : '已完成';
+  return { chat, request, latestAssistant, trace, steps, files: [...files.values()], elapsedMs, status };
+}
+
+function createAssistantTaskMeta(label, value) {
+  const item = document.createElement('div'); item.className = 'assistant-task-details-meta-item';
+  const caption = document.createElement('small'); caption.textContent = label;
+  const content = document.createElement('strong'); content.textContent = value || '—'; content.title = value || '';
+  item.append(caption, content); return item;
+}
+
+function renderAssistantTaskDetails() {
+  const dialog = byId('assistant-task-details-dialog');
+  const body = byId('assistant-task-details-body');
+  const title = byId('assistant-task-details-title');
+  const subtitle = byId('assistant-task-details-subtitle');
+  if (!dialog || !body) return;
+  const chat = activeAssistantChat();
+  const request = assistantRequestStates.get(chat.id);
+  const turns = [];
+  let question = '';
+  for (const message of chat.messages) {
+    if (message.role === 'user') question = message.text;
+    else if (message.role === 'assistant' || message.role === 'error') turns.push({ question, message });
+  }
+  if (request) turns.push({ question, request });
+  const picker = byId('assistant-task-turn');
+  picker.hidden = turns.length < 2;
+  picker.replaceChildren();
+  turns.forEach(({ question, request }, i) => {
+    const text = (question || '附件消息').trim().slice(0, 60);
+    picker.prepend(new Option((request ? '执行中' : '第 ' + (i + 1) + ' 轮') + ' · ' + text, i));
+  });
+  picker.selectedIndex = 0;
+  function showTurn() {
+    const turn = turns[picker.value];
+    renderAssistantTaskTurn(body, assistantTaskSnapshot(chat, turn?.message, turn?.request));
+    body.scrollTop = 0;
+  }
+  picker.onchange = showTurn;
+  title.textContent = '任务详情';
+  subtitle.textContent = chat.title || '当前在线助手会话';
+  showTurn();
+  if (!dialog.open) dialog.showModal();
+}
+
+function renderAssistantTaskTurn(body, snapshot) {
+  const project = assistantProjectById(snapshot.chat.projectId);
+  body.replaceChildren();
+  const meta = document.createElement('div'); meta.className = 'assistant-task-details-meta';
+  meta.append(
+    createAssistantTaskMeta('状态', snapshot.status),
+    createAssistantTaskMeta('运行时长', assistantDuration(snapshot.elapsedMs)),
+    createAssistantTaskMeta('项目', project?.name || '未归属'),
+    createAssistantTaskMeta('改动文件', snapshot.files.length + ' 个'),
+    createAssistantTaskMeta('消息', `${snapshot.chat.messages?.length || 0} 条`),
+    createAssistantTaskMeta('执行步骤', `${snapshot.steps.length} 步`),
+  );
+  body.append(meta);
+  const autoSection = document.createElement('section'); autoSection.className = 'assistant-task-details-section';
+  const autoTitle = document.createElement('strong'); autoTitle.textContent = '任务摘要'; autoSection.append(autoTitle);
+  const auto = document.createElement('p'); auto.className = 'assistant-task-details-summary';
+  const fileCount = snapshot.files.length;
+  auto.textContent = snapshot.status === '空闲' ? '当前会话还没有任务。' : snapshot.request
+    ? `任务正在执行，已记录 ${snapshot.steps.length} 个执行步骤${fileCount ? `，涉及 ${fileCount} 个文件改动` : ''}。`
+    : `任务${snapshot.status === '失败' ? '执行失败' : snapshot.status === '已终止' ? '已终止' : '已完成'}，共记录 ${snapshot.steps.length} 个执行步骤${fileCount ? `，涉及 ${fileCount} 个文件改动` : ''}，运行 ${assistantDuration(snapshot.elapsedMs)}。`;
+  autoSection.append(auto); body.append(autoSection);
+  const resultSection = document.createElement('section'); resultSection.className = 'assistant-task-details-section';
+  const resultTitle = document.createElement('strong'); resultTitle.textContent = '执行与验证结果'; resultSection.append(resultTitle);
+  const result = document.createElement('p'); result.className = 'assistant-task-details-summary';
+  const resultText = snapshot.latestAssistant?.text?.trim() || (snapshot.request ? '任务正在执行，结果尚未生成。' : '当前会话还没有可展示的执行结果。');
+  result.textContent = resultText.length > 6000 ? `${resultText.slice(0, 6000)}\n\n（结果较长，聊天消息中可查看完整内容）` : resultText;
+  resultSection.append(result); body.append(resultSection);
+  const stepsSection = document.createElement('section'); stepsSection.className = 'assistant-task-details-section';
+  const stepsTitle = document.createElement('strong'); stepsTitle.textContent = `执行步骤 · ${snapshot.steps.length}`; stepsSection.append(stepsTitle);
+  const list = document.createElement('ol'); list.className = 'assistant-task-details-steps';
+  for (const step of snapshot.steps) {
+    const row = document.createElement('li'); row.className = 'assistant-task-details-step';
+    const state = document.createElement('span'); state.className = 'assistant-task-details-step-state'; state.textContent = ({ running: '进行中', completed: '完成', failed: '失败', waiting: '等待', info: '记录', ended: '结束' })[step.status] || '记录';
+    const stepTitle = document.createElement('span'); stepTitle.className = 'assistant-task-details-step-title'; stepTitle.textContent = step.title;
+    row.append(state, stepTitle);
+    if (step.finishedAt && step.startedAt) { const time = document.createElement('small'); time.className = 'assistant-task-details-step-time'; time.textContent = assistantDuration(step.finishedAt - step.startedAt); row.append(time); }
+    list.append(row);
+  }
+  if (!snapshot.steps.length) { const empty = document.createElement('p'); empty.className = 'assistant-task-details-empty'; empty.textContent = '暂无执行步骤。'; stepsSection.append(empty); }
+  else stepsSection.append(list);
+  body.append(stepsSection);
+  const filesSection = document.createElement('section'); filesSection.className = 'assistant-task-details-section';
+  const filesTitle = document.createElement('strong'); filesTitle.textContent = `改动文件 · ${snapshot.files.length}`; filesSection.append(filesTitle);
+  const fileList = document.createElement('ul'); fileList.className = 'assistant-task-details-files';
+  for (const file of snapshot.files) {
+    const row = document.createElement('li'); row.className = 'assistant-task-details-file';
+    const action = document.createElement('span'); action.className = 'assistant-task-details-file-action'; action.textContent = ({ add: '新增', update: '修改', delete: '删除', rename: '重命名' })[file.action] || '改动';
+    row.append(action, assistantFileReferenceButton(file, snapshot.chat)); fileList.append(row);
+  }
+  if (!snapshot.files.length) { const empty = document.createElement('p'); empty.className = 'assistant-task-details-empty'; empty.textContent = '当前任务没有记录到文件改动。'; filesSection.append(empty); }
+  else filesSection.append(fileList);
+  body.insertBefore(filesSection, resultSection);
+}
+
+function assistantProjectWorkingDirectory() {
+  const project = assistantProjectById(activeAssistantChat()?.projectId);
+  return project?.directory || project?.repositories?.[0]?.path || '';
+}
+
+function createAssistantToolTabs() {
+  const tabs = byId('assistant-tool-tabs');
+  let group;
+  for (const command of ASSISTANT_COMMANDS) {
+    if (!command.tool) continue;
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.setAttribute('role', 'tab');
+    tab.dataset.tool = command.tool;
+    if (group && command.group !== group) tab.classList.add('tool-group-start');
+    group = command.group;
+    tab.textContent = command.title;
+    tab.title = command.detail;
+    tab.addEventListener('click', () => command.tool && openAssistantToolDrawer(command.tool));
+    tabs.append(tab);
+  }
+  tabs.addEventListener('wheel', event => {
+    if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || tabs.scrollWidth <= tabs.clientWidth) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? tabs.clientWidth : 1;
+    tabs.scrollLeft += event.deltaY * unit;
+  }, { passive: false });
+  const revealSelected = () => tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  new ResizeObserver(revealSelected).observe(tabs);
+  return tool => {
+    for (const tab of tabs.children) tab.setAttribute('aria-selected', String(tab.dataset.tool === tool));
+    revealSelected();
+  };
+}
+
+function createAssistantToolDrawer() {
+  const drawer = byId('assistant-tool-drawer');
+  const renderAssistantToolTabs = createAssistantToolTabs();
+  const stage = byId('assistant-tool-stage');
+  const menu = byId('assistant-tool-menu');
+  const add = byId('assistant-tool-add');
+  const layout = byId('assistant-tool-layout');
+  const expand = byId('assistant-tool-expand');
+  const restore = byId('assistant-tool-restore');
+  const collapse = byId('assistant-tool-close');
+  const modifier = /mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? '⌘ ' : 'Ctrl + ';
+  const shortcut = modifier + 'J';
+  byId('assistant-drawer-shortcut').textContent = shortcut;
+  byId('assistant-search-shortcut').textContent = modifier + 'K';
+  collapse.title += '（' + shortcut + '）';
+  for (const button of [collapse, restore]) button.setAttribute('aria-keyshortcuts', 'Control+J Meta+J');
+  const back = byId('assistant-tool-return');
+  const pin = byId('assistant-tool-pin');
+  const cache = new Map();
+  let panes = [], savedSplit;
+  const limit = 4;
+  let active, zoomed, menuAnchor, revision = 0;
+  let expanded = false;
+  let direction = window.innerWidth < 760 ? 'rows' : 'columns';
+
+  function label(button, title) {
+    button.title = title;
+    button.setAttribute('aria-label', title);
+  }
+
+  function hideMenu() {
+    menu.hidden = true;
+    menuAnchor?.setAttribute('aria-expanded', 'false');
+    menuAnchor = null;
+  }
+
+  function showMenu(anchor, content) {
+    const same = menuAnchor === anchor;
+    hideMenu();
+    if (same) return;
+    menuAnchor = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    menu.replaceChildren(content);
+    menu.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    const bounds = drawer.getBoundingClientRect();
+    menu.style.left = Math.max(6, Math.min(rect.left - bounds.left, bounds.width - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(6, Math.min(rect.bottom - bounds.top + 5, bounds.height - menu.offsetHeight - 8)) + 'px';
+    menu.scrollTop = 0;
+    menu.querySelector('button:enabled')?.focus({ preventScroll: true });
+  }
+
+  function showTools(anchor, replace) {
+    const groups = document.createElement('div');
+    groups.className = 'tool-picker';
+    for (const [group, commands] of ASSISTANT_TOOL_GROUPS) {
+      const column = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = group;
+      column.append(title);
+      for (const item of commands) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = item.title;
+        button.dataset.tool = item.tool;
+        button.disabled = panes.some(pane => pane.key === keyFor(item.tool));
+        button.title = button.disabled ? '已打开' : item.detail;
+        button.onclick = () => {
+          hideMenu();
+          void open(item.tool, replace ? 'switch' : 'add');
+        };
+        column.append(button);
+      }
+      groups.append(column);
+    }
+    showMenu(anchor, groups);
+  }
+
+  add.onclick = () => showTools(add);
+  layout.onclick = () => {
+    const list = document.createElement('div');
+    list.className = 'tool-layout-options';
+    for (const [value, title] of [['columns', '左右分屏'], ['rows', '上下分屏']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.direction = value;
+      button.setAttribute('aria-pressed', String(direction === value));
+      button.append(layout.firstElementChild.cloneNode(true), title);
+      button.onclick = () => {
+        direction = value;
+        zoomed = null;
+        hideMenu();
+        render();
+        if (panes.length === 1) showTools(add);
+      };
+      list.append(button);
+    }
+    showMenu(layout, list);
+  };
+  document.addEventListener('pointerdown', event => {
+    if (menuAnchor && !menu.contains(event.target) && !menuAnchor.contains(event.target)) hideMenu();
+  });
+  drawer.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && menuAnchor) {
+      menuAnchor.focus();
+      hideMenu();
+    }
+  });
+  window.addEventListener('resize', hideMenu);
+
+  function select(pane) {
+    active = pane;
+    drawer.dataset.tool = pane.tool;
+    byId('assistant-tool-title').textContent = pane.frame.title;
+    for (const item of panes) item.element.classList.toggle('active', pane === item);
+    renderAssistantToolTabs(pane.tool);
+  }
+
+  function updatePin(button, pane) {
+    button.setAttribute('aria-pressed', String(pane.pinned));
+    label(button, (pane.pinned ? '取消固定' : '固定') + pane.frame.title);
+  }
+
+  function togglePin(pane) {
+    pane.pinned = !pane.pinned;
+    updatePin(pane.pin, pane);
+    updatePin(pin, pane);
+  }
+
+  function keyFor(tool) {
+    const cwd = tool === 'terminal' && assistantProjectWorkingDirectory();
+    return cwd ? tool + ':' + cwd : tool;
+  }
+
+  function attachMoveHandle(pane, handle) {
+    label(handle, '拖动交换位置 · ' + pane.frame.title);
+    const swap = target => {
+      const from = panes.indexOf(pane), to = panes.indexOf(target);
+      if (from < 0 || to < 0 || from === to) return;
+      [panes[from], panes[to]] = [target, pane];
+      active = pane;
+      render();
+    };
+    const targetAt = event => {
+      const element = document.elementFromPoint(event.clientX, event.clientY)?.closest('.tool-pane');
+      return panes.find(item => item !== pane && item.element === element);
+    };
+    let drag;
+    function finish() {
+      stage.classList.remove('swapping');
+      pane.element.classList.remove('swap-source');
+      drag?.target?.element.classList.remove('swap-target');
+      drag = null;
+    }
+    handle.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    };
+    handle.onpointermove = event => {
+      if (drag?.id !== event.pointerId) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+      drag.moved = true;
+      stage.classList.add('swapping');
+      pane.element.classList.add('swap-source');
+      const next = targetAt(event);
+      if (drag.target === next) return;
+      drag.target?.element.classList.remove('swap-target');
+      drag.target = next;
+      next?.element.classList.add('swap-target');
+    };
+    handle.onpointerup = event => {
+      if (drag?.id !== event.pointerId) return;
+      const target = drag.moved && targetAt(event);
+      finish();
+      if (target) swap(target);
+    };
+    handle.onlostpointercapture = handle.onpointercancel = finish;
+    handle.onkeydown = event => {
+      if (event.key === 'Escape') finish();
+      if (!['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      const step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1;
+      swap(panes[panes.indexOf(pane) + step]);
+    };
+  }
+
+  // Keep each iframe in its original parent. Moving an iframe reloads its document and connections.
+  function createPane(tool, key) {
+    const element = byId('assistant-tool-pane').content.firstElementChild.cloneNode(true);
+    const frame = element.querySelector('iframe');
+    const action = name => element.querySelector('[data-action="' + name + '"]');
+    const pane = { key, tool, frame, element, pin: action('pin'), zoom: action('zoom'), pinned: false };
+    const url = new URL(window.location.pathname, window.location.origin);
+    url.hash = tool;
+    url.searchParams.set('embedded', '1');
+    url.searchParams.set('tool', tool);
+    if (tool === 'terminal' && key !== tool) url.searchParams.set('cwd', assistantProjectWorkingDirectory());
+    if (tool === 'android-mirroring') frame.id = 'assistant-mirroring-frame';
+    element.dataset.tool = frame.dataset.tool = tool;
+    frame.title = ASSISTANT_TOOL_LABELS[tool];
+    element.setAttribute('aria-label', frame.title);
+    attachMoveHandle(pane, action('move'));
+    action('switch').querySelector('strong').textContent = frame.title;
+    label(action('switch'), '切换工具 · ' + frame.title);
+    action('switch').onclick = () => {
+      select(pane);
+      showTools(action('switch'), true);
+    };
+    pane.pin.append(pin.firstElementChild.cloneNode(true));
+    pane.pin.onclick = () => togglePin(pane);
+    pane.zoom.onclick = () => {
+      active = pane;
+      zoomed = zoomed ? null : pane;
+      render();
+    };
+    label(action('close'), '关闭分屏 · ' + frame.title);
+    action('close').onclick = () => {
+      revision++;
+      panes.splice(panes.indexOf(pane), 1);
+      pane.pinned = false;
+      zoomed = null;
+      if (active === pane) active = panes[0];
+      render();
+    };
+    frame.addEventListener('load', () => {
+      frame.contentDocument?.addEventListener('keydown', toggleDrawerShortcut, true);
+      frame.contentDocument?.addEventListener('pointerdown', () => {
+        hideMenu();
+        if (active !== pane && panes.includes(pane)) select(pane);
+      }, true);
+    });
+    frame.src = url.href;
+    stage.append(element);
+    cache.set(key, pane);
+    return pane;
+  }
+
+  function render() {
+    const multi = panes.length > 1;
+    const visible = zoomed ? [zoomed] : panes;
+    drawer.hidden = false;
+    restore.hidden = true;
+    back.hidden = !savedSplit;
+    drawer.classList.toggle('expanded', expanded);
+    drawer.classList.toggle('multi', multi);
+    drawer.classList.toggle('wide-split', multi && (panes.length > 2 || direction === 'columns'));
+    stage.dataset.count = visible.length;
+    stage.dataset.direction = direction;
+    layout.dataset.direction = direction;
+    add.disabled = panes.length === limit;
+    label(add, add.disabled ? '最多同时打开四个工具' : '添加工具到分屏');
+    pin.hidden = multi;
+    updatePin(pin, active);
+    expand.setAttribute('aria-pressed', String(expanded));
+    label(expand, expanded ? '还原侧边工具' : '全屏打开工具');
+    for (const pane of cache.values()) {
+      const index = visible.indexOf(pane);
+      pane.element.hidden = pane.frame.hidden = index < 0;
+      if (index < 0) continue;
+      pane.element.dataset.slot = index;
+      pane.element.querySelector('[data-action="move"]').hidden = Boolean(zoomed);
+      const compact = expanded || multi;
+      pane.frame.dataset.expanded = String(compact);
+      pane.frame.contentDocument?.documentElement?.classList.toggle('tool-expanded', compact);
+      if (!multi) pane.expanded = expanded;
+      updatePin(pane.pin, pane);
+      pane.zoom.setAttribute('aria-pressed', String(Boolean(zoomed)));
+      label(pane.zoom, zoomed ? '还原分屏' : '单独放大' + pane.frame.title);
+      pane.element.querySelector('[data-action="switch"]').disabled = pane.pinned;
+    }
+    select(active);
+  }
+
+  // A tool opened from the workbench should not replace a pane in a hidden split.
+  function saveSplit() {
+    savedSplit = {
+      panes, active, zoomed, expanded, direction,
+      pinned: panes.map(pane => pane.pinned),
+      sizes: ['--assistant-tool-drawer-width', '--split-drawer-width', '--split-x', '--split-y'].map(name => {
+        const element = name.endsWith('width') ? drawer : stage;
+        return { element, name, value: element.style.getPropertyValue(name) };
+      }),
+    };
+    back.title = '返回分屏 · ' + panes.map(pane => pane.frame.title).join('、');
+    panes = [];
+    active = zoomed = null;
+    expanded = false;
+  }
+
+  function loadSplit() {
+    ({ panes, active, zoomed, expanded, direction } = savedSplit);
+    panes.forEach((pane, i) => { pane.pinned = savedSplit.pinned[i]; });
+    for (const { element, name, value } of savedSplit.sizes) element.style.setProperty(name, value);
+    savedSplit = null;
+  }
+
+  async function open(tool, mode = 'switch') {
+    if (!Object.hasOwn(ASSISTANT_TOOL_LABELS, tool)) return;
+    const token = ++revision;
+    if (tool === 'terminal' && initialProjectContext) {
+      await initialProjectContext;
+      if (token !== revision) return;
+    }
+    hideMenu();
+    const key = keyFor(tool);
+    if (drawer.hidden && panes.length > 1 && !panes.some(pane => pane.key === key)) saveSplit();
+    if (mode === 'switch' && savedSplit?.panes.some(pane => pane.key === key)) loadSplit();
+    const existing = panes.find(pane => pane.key === key);
+    if (existing) {
+      if (existing !== zoomed) zoomed = null;
+      active = existing;
+    } else {
+      const target = mode === 'add' ? null : active?.pinned ? panes.find(pane => !pane.pinned) : active;
+      if (!target && panes.length >= limit) {
+        render();
+        const notice = document.createElement('p');
+        notice.textContent = '已固定四个工具，请先取消固定或关闭一个分屏。';
+        showMenu(layout, notice);
+        return;
+      }
+      const pane = cache.get(key) || createPane(tool, key);
+      if (target) panes[panes.indexOf(target)] = pane;
+      else panes.push(pane);
+      if (panes.length === 1) expanded = pane.expanded ?? (drawer.hidden ? false : expanded);
+      active = pane;
+      zoomed = null;
+    }
+    render();
+  }
+
+  function close() {
+    revision++;
+    hideMenu();
+    drawer.hidden = true;
+    for (const pane of panes) pane.frame.hidden = true;
+    if (!panes.length) return;
+    if (savedSplit && panes.length === 1) loadSplit();
+    const caption = panes.length > 1 ? '展开分屏' : '展开工具';
+    restore.querySelector('span').textContent = caption;
+    restore.setAttribute('aria-label', caption);
+    restore.title = caption + ' · ' + panes.map(pane => pane.frame.title).join('、') + '（' + shortcut + '）';
+    restore.hidden = false;
+  }
+
+  function toggleDrawerShortcut(event) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.isComposing || event.key.toLowerCase() !== 'j') return;
+    if (!panes.length || !drawer.closest('.assistant-mode') || document.querySelector('dialog[open]') || event.currentTarget.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (drawer.hidden) restore.click();
+    else {
+      close();
+      restore.focus({ preventScroll: true });
+    }
+  }
+  if (!embeddedToolName) document.addEventListener('keydown', toggleDrawerShortcut, true);
+
+  restore.onclick = back.onclick = () => {
+    revision++;
+    hideMenu();
+    if (!drawer.hidden && savedSplit) loadSplit();
+    render();
+    collapse.focus({ preventScroll: true });
+  };
+  pin.onclick = () => togglePin(active);
+  expand.onclick = () => { expanded = !expanded; render(); };
+  collapse.onclick = close;
+  for (const handle of stage.querySelectorAll('.tool-divider')) attachToolDivider(stage, handle);
+  return { open, close };
+}
+
+function attachToolDivider(stage, handle) {
+  const vertical = handle.getAttribute('aria-orientation') === 'vertical';
+  const property = vertical ? '--split-x' : '--split-y';
+  function set(value) {
+    const size = vertical ? stage.clientWidth : stage.clientHeight;
+    const min = size ? Math.min(45, 100 * (vertical ? 200 : 135) / size) : 15;
+    const ratio = Math.min(100 - min, Math.max(min, value));
+    stage.style.setProperty(property, ratio + '%');
+    handle.setAttribute('aria-valuenow', Math.round(ratio));
+  }
+  handle.hidden = false;
+  handle.setAttribute('aria-valuenow', '50');
+  handle.title = '拖动调整分屏，双击均分';
+  handle.onpointerdown = event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    stage.classList.add('dragging');
+  };
+  handle.onpointermove = event => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    const rect = stage.getBoundingClientRect();
+    set(100 * (vertical ? (event.clientX - rect.left) / rect.width : (event.clientY - rect.top) / rect.height));
+  };
+  handle.onlostpointercapture = () => stage.classList.remove('dragging');
+  handle.ondblclick = () => set(50);
+  handle.onkeydown = event => {
+    const delta = (vertical ? { ArrowLeft: -3, ArrowRight: 3 } : { ArrowUp: -3, ArrowDown: 3 })[event.key];
+    if (delta) { event.preventDefault(); set((parseFloat(stage.style.getPropertyValue(property)) || 50) + delta); }
+  };
+}
+
+function openAssistantToolDrawer(tool) {
+  return assistantTools.open(tool);
+}
+
+function attachAssistantToolDrawerResizer() {
+  const panel = byId('assistant-tool-drawer');
+  const handle = byId('assistant-tool-resizer');
+  if (!panel || !handle) return;
+  const storageKey = 'assistant-tool-drawer-width';
+  const limits = () => ({ min: 360 });
+  let width = Number(localStorage.getItem(storageKey)) || Math.max(360, Math.min(560, window.innerWidth * 0.4));
+  const setWidth = value => {
+    const range = limits();
+    width = Math.max(range.min, Number(value) || range.min);
+    const property = panel.classList.contains('wide-split') ? '--split-drawer-width' : '--assistant-tool-drawer-width';
+    panel.style.setProperty(property, `${Math.round(width)}px`);
+    handle.setAttribute('aria-valuemin', String(Math.round(range.min)));
+    handle.removeAttribute('aria-valuemax');
+    handle.setAttribute('aria-valuenow', String(Math.round(width)));
+    handle.setAttribute('aria-valuetext', `${Math.round(width)} 像素`);
+  };
+  const persist = () => {
+    if (panel.classList.contains('wide-split')) return;
+    try { localStorage.setItem(storageKey, String(Math.round(width))); } catch {}
+  };
+  setWidth(width);
+  let drag = null;
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || panel.classList.contains('expanded')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    drag = { x: event.clientX, width: panel.getBoundingClientRect().width || width, pointerId: event.pointerId };
+    handle.setPointerCapture?.(event.pointerId);
+    panel.classList.add('ai-panel-resizing');
+    document.body.classList.add('assistant-tool-resizing');
+  });
+  handle.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    event.preventDefault();
+    setWidth(drag.width + drag.x - event.clientX);
+  });
+  const stopDrag = event => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag = null;
+    panel.classList.remove('ai-panel-resizing');
+    document.body.classList.remove('assistant-tool-resizing');
+    persist();
+  };
+  handle.addEventListener('pointerup', stopDrag);
+  handle.addEventListener('pointercancel', stopDrag);
+  handle.addEventListener('lostpointercapture', event => { if (drag) stopDrag(event); });
+  handle.addEventListener('keydown', event => {
+    width = panel.getBoundingClientRect().width;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); setWidth(width + 24); persist(); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); setWidth(width - 24); persist(); }
+    else if (event.key === 'Home') { event.preventDefault(); setWidth(limits().min); persist(); }
+  });
+  const headerSpace = document.querySelector('.workbench-header-space');
+  new ResizeObserver(([entry]) => {
+    const drawerWidth = entry.borderBoxSize[0].inlineSize;
+    headerSpace.style.setProperty('--drawer-space', drawerWidth + 'px');
+    if (!drawerWidth) return;
+    handle.setAttribute('aria-valuenow', String(Math.round(drawerWidth)));
+    handle.setAttribute('aria-valuetext', Math.round(drawerWidth) + ' 像素');
+  }).observe(panel, { box: 'border-box' });
+}
+
+function renderAssistantToolIndex() {
+  const list = byId('assistant-all-tools');
+  if (!list) return;
+  list.hidden = false;
+  if (list.childElementCount) return;
+  for (const [group, commands] of ASSISTANT_TOOL_GROUPS) {
+    const section = document.createElement('details');
+    const key = 'assistant-tool-group-collapsed:' + group;
+    section.open = localStorage.getItem(key) !== '1';
+    section.addEventListener('toggle', () => {
+      try {
+        if (section.open) localStorage.removeItem(key);
+        else localStorage.setItem(key, '1');
+      } catch {}
+    });
+    const heading = document.createElement('summary');
+    heading.className = 'assistant-all-tools-heading';
+    heading.textContent = group;
+    const items = document.createElement('div');
+    section.append(heading, items);
+    list.append(section);
+    for (const command of commands) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      if (command.tool === 'android-mirroring') button.id = 'assistant-mirroring-entry';
+      if (command.tool === 'android-logcat') button.id = 'assistant-logcat-entry';
+      const icon = document.createElement('span'); icon.textContent = command.icon;
+      const copy = document.createElement('span');
+      const title = document.createElement('strong'); title.textContent = command.title;
+      const detail = document.createElement('small'); detail.textContent = command.detail;
+      copy.append(title, detail);
+      button.append(icon, copy);
+      button.addEventListener('click', () => {
+        if (command.tool) openAssistantToolDrawer(command.tool);
+        else window.location.hash = command.href;
+      });
+      items.append(button);
+    }
+  }
+}
+
+function renderAssistantCommandList(query = '') {
+  const list = byId('assistant-command-list');
+  if (!list) return;
+  const normalized = String(query || '').trim().toLocaleLowerCase();
+  const commands = ASSISTANT_COMMANDS.filter(command => !normalized
+    || `${command.title} ${command.detail}`.toLocaleLowerCase().includes(normalized));
+  list.replaceChildren();
+  if (!commands.length) {
+    const empty = document.createElement('p');
+    empty.className = 'assistant-command-empty';
+    empty.textContent = '没有找到匹配的操作';
+    list.append(empty);
+    return;
+  }
+  for (const command of commands) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'assistant-command-option';
+    const icon = document.createElement('span'); icon.textContent = command.icon;
+    const copy = document.createElement('span');
+    const title = document.createElement('strong'); title.textContent = command.title;
+    const detail = document.createElement('small'); detail.textContent = command.detail;
+    copy.append(title, detail);
+    const shortcut = document.createElement('kbd'); shortcut.textContent = command.shortcut;
+    button.append(icon, copy, shortcut);
+    button.addEventListener('click', () => {
+      byId('assistant-command-palette')?.close();
+      if (command.tool) openAssistantToolDrawer(command.tool);
+      else window.location.hash = command.href;
+    });
+    list.append(button);
+  }
 }
 
 async function deleteAssistantConversation(chat, trigger) {
@@ -929,7 +1756,8 @@ async function activateAssistantChat(chat) {
 
 function createAssistantConversationRow(chat) {
   const row = document.createElement('div');
-  row.className = `assistant-conversation-row${chat.id === assistantState.activeChatId ? ' active' : ''}`;
+  const request = assistantRequestStates.get(chat.id);
+  row.className = `assistant-conversation-row${chat.id === assistantState.activeChatId ? ' active' : ''}${request ? ' executing' : ''}`;
   row.setAttribute('role', 'listitem');
   row.dataset.chatId = chat.id;
   row.draggable = chat.id !== assistantRenamingChatId && !assistantRequestStates.has(chat.id);
@@ -996,11 +1824,21 @@ function createAssistantConversationRow(chat) {
   open.setAttribute('aria-current', chat.id === assistantState.activeChatId ? 'true' : 'false');
   const title = document.createElement('strong');
   title.textContent = chat.title;
+  const titleLine = document.createElement('span');
+  titleLine.className = 'assistant-conversation-title-line';
+  titleLine.append(title);
+  if (request) {
+    const state = document.createElement('span');
+    state.className = 'assistant-conversation-running';
+    state.textContent = request.interactions?.some(item => item.status === 'pending') ? '等待确认' : '执行中';
+    state.setAttribute('aria-label', state.textContent);
+    titleLine.append(state);
+  }
   const detail = document.createElement('small');
-  detail.textContent = assistantRequestStates.has(chat.id)
-    ? `${assistantRequestStates.get(chat.id)?.interactions?.some((item) => item.status === 'pending') ? '等待确认' : '正在回复'} · ${formatAssistantConversationTime(chat.updatedAt)}`
+  detail.textContent = request
+    ? `${request.interactions?.some((item) => item.status === 'pending') ? '等待确认' : '正在回复'} · ${formatAssistantConversationTime(chat.updatedAt)}`
     : `${Math.max(chat.messageCount || 0, chat.messages.length)} 条消息 · ${formatAssistantConversationTime(chat.updatedAt)}`;
-  open.append(title, detail);
+  open.append(titleLine, detail);
   open.addEventListener('click', () => activateAssistantChat(chat));
   const actions = document.createElement('div');
   actions.className = 'assistant-conversation-actions';
@@ -1058,11 +1896,13 @@ function moveAssistantChat(chat, projectId) {
   if (projectId && !assistantProjectById(projectId)) return;
   if (chat.projectId === projectId) return;
   chat.projectId = projectId;
+  if (isEmptyAssistantChat(chat)) {
+    chat.assistantTarget = projectChatTarget(projectId);
+  }
   chat.updatedAt = new Date().toISOString();
   assistantCollapsedProjectIds.delete(projectId || UNASSIGNED_ASSISTANT_PROJECT_ID);
   persistAssistantCollapsedProjects(); persistAssistantState();
   renderAssistantConversations(); renderAssistantProjectContext();
-  if (projectId) void refreshAssistantProjectStatus(projectId);
 }
 
 function renderAssistantConversations() {
@@ -2715,6 +3555,7 @@ function restoreAssistantMessageViewport(list, viewport) {
 function renderAssistantMessages(pendingText, { followLatest = false } = {}) {
   const list = byId('assistant-messages');
   const chat = activeAssistantChat();
+  renderAssistantWorkbench();
   const viewport = captureAssistantMessageViewport(list, chat, followLatest);
   const messages = chat.messages;
   const requestState = assistantRequestStates.get(chat.id);
@@ -2934,8 +3775,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
     if (!data.length) return;
     const payload = JSON.parse(data.join('\n'));
     if (eventName === 'start') {
-      assistantAgentLabel = `${payload.agentLabel || payload.agent}${payload.model ? ` · ${payload.model}` : ' · CLI 默认模型'}`;
-      byId('assistant-agent-label').textContent = assistantAgentLabel;
+      showAssistantAgentLabel(payload);
       if (payload.project) {
         const index = assistantProjects.findIndex((project) => project.id === payload.project.id);
         if (index >= 0) assistantProjects[index] = payload.project;
@@ -3103,15 +3943,20 @@ async function recoverAssistantInterruptedMessage(chat) {
   } catch {}
 }
 
+function showAssistantAgentLabel({ agentLabel, agent, model }) {
+  const label = byId('assistant-agent-label');
+  const modelName = model || (agent === 'api' ? '' : 'CLI 默认模型');
+  label.textContent = label.title = [agentLabel || agent, modelName].filter(Boolean).join(' · ');
+}
+
 async function refreshAssistantAgentLabel() {
   try {
     const data = await request('/api/assistant/runtime');
     document.querySelector('.app-shell').classList.toggle('agent-configured', data.agentConfigured === true);
-    assistantAgentLabel = data.model ? `${data.agentLabel} · ${data.model}`
-      : data.agent === 'api' ? data.agentLabel : `${data.agentLabel} · CLI 默认模型`;
-    byId('assistant-agent-label').textContent = assistantAgentLabel;
+    showAssistantAgentLabel(data);
   } catch (error) {
-    byId('assistant-agent-label').textContent = `读取配置失败：${error.message}`;
+    const label = byId('assistant-agent-label');
+    label.textContent = label.title = `读取配置失败：${error.message}`;
   }
 }
 
@@ -3228,8 +4073,7 @@ async function executeAssistantRequest(chat, execute) {
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
     renderAssistantConversations();
-    assistantAgentLabel = `${result.agentLabel || result.agent}${result.model ? ` · ${result.model}` : ' · CLI 默认模型'}`;
-    byId('assistant-agent-label').textContent = assistantAgentLabel;
+    showAssistantAgentLabel(result);
     void refreshAssistantProjects();
     if (assistantState.activeChatId === chat.id) {
       status.textContent = result.knowledgeCandidate
@@ -3304,7 +4148,7 @@ if (window.ResizeObserver) {
   let height = 72;
   try { height = Number(localStorage.getItem(storageKey)) || height; } catch {}
   const maxHeight = () => Math.max(60, Math.min(520, window.innerHeight * 0.5,
-    (pane.clientHeight || window.innerHeight) - (composer.offsetHeight - input.offsetHeight) - 140));
+    (pane.clientHeight || window.innerHeight) - byId('assistant-project-run-panel').offsetHeight - (composer.offsetHeight - input.offsetHeight) - 140));
   const setHeight = value => {
     height = Math.round(Math.max(60, Math.min(maxHeight(), value)));
     input.style.height = `${height}px`;
@@ -3408,12 +4252,14 @@ assistantComposer.addEventListener('drop', (event) => {
   void uploadAssistantFiles(files);
 });
 
-function createNewAssistantChat(projectId = activeAssistantChat().projectId || '') {
+async function createNewAssistantChat(projectId = activeAssistantChat().projectId || '') {
+  if (projectId && !assistantProjectsLoaded && initialProjectContext) await initialProjectContext;
   if (assistantInteractionBlocked()) return;
   const current = activeAssistantChat();
   current.draft = byId('assistant-input').value.slice(0, 8000);
-  if (!current.messages.length && !current.draft) {
+  if (isEmptyAssistantChat(current)) {
     current.projectId = projectId;
+    current.assistantTarget = projectChatTarget(projectId);
     persistAssistantState();
     renderAssistantConversations();
     renderAssistantProjectContext();
@@ -3444,6 +4290,88 @@ function createNewAssistantChat(projectId = activeAssistantChat().projectId || '
 }
 
 byId('assistant-new-chat').addEventListener('click', () => createNewAssistantChat());
+const assistantSystemDialog = byId('assistant-system-dialog');
+const assistantThemeSelect = byId('assistant-theme-select');
+byId('assistant-exit-workbench').addEventListener('click', () => {
+  const themeSelect = byId('theme-select');
+  if (themeSelect && assistantThemeSelect) assistantThemeSelect.value = themeSelect.value;
+  assistantSystemDialog.showModal();
+});
+byId('assistant-system-close').addEventListener('click', () => assistantSystemDialog.close());
+assistantThemeSelect.addEventListener('change', event => {
+  const themeSelect = byId('theme-select');
+  if (!themeSelect) return;
+  themeSelect.value = event.currentTarget.value;
+  themeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+});
+byId('assistant-check-update').addEventListener('click', event => {
+  event.currentTarget.disabled = true;
+  void refreshUpdateStatus(true, { background: false, notify: false }).finally(() => { event.currentTarget.disabled = false; });
+});
+byId('assistant-copy-update').addEventListener('click', async event => {
+  if (!updateCommand) return;
+  try {
+    await navigator.clipboard.writeText(updateCommand);
+    event.currentTarget.textContent = '已复制';
+    window.setTimeout(() => { event.currentTarget.textContent = '复制升级命令'; }, 1200);
+  } catch { byId('assistant-update-status').textContent = '复制失败，请手动复制升级命令'; }
+});
+byId('assistant-switch-layout').addEventListener('click', () => {
+  assistantSystemDialog.close();
+  assistantTools.close();
+  window.location.hash = '#console';
+});
+const assistantTools = createAssistantToolDrawer();
+attachAssistantToolDrawerResizer();
+attachWorkbenchLayout();
+byId('assistant-task-panel-collapse').addEventListener('click', () => {
+  assistantTaskPanelCollapsed = !assistantTaskPanelCollapsed;
+  localStorage.setItem('assistant-task-panel-collapsed', assistantTaskPanelCollapsed ? '1' : '0');
+  renderAssistantWorkbench();
+});
+byId('assistant-task-summary-button').addEventListener('click', renderAssistantTaskDetails);
+byId('assistant-task-details-close').addEventListener('click', () => byId('assistant-task-details-dialog').close());
+byId('assistant-workbench-project').addEventListener('click', () => {
+  const project = assistantProjectById(activeAssistantChat().projectId);
+  if (project) void openAssistantProjectDialog(project);
+});
+byId('workbench-terminal').addEventListener('click', () => void openAssistantToolDrawer('terminal'));
+document.querySelectorAll('[data-assistant-tool-href]').forEach(button => {
+  button.addEventListener('click', () => {
+    const tool = button.dataset.assistantToolTool;
+    if (tool) openAssistantToolDrawer(tool);
+    else window.location.hash = button.dataset.assistantToolHref;
+  });
+});
+function openAssistantCommandPalette() {
+  const dialog = byId('assistant-command-palette');
+  renderAssistantCommandList();
+  dialog.showModal();
+  const input = byId('assistant-command-search');
+  input.value = ''; input.focus();
+}
+byId('assistant-command-search').addEventListener('input', event => renderAssistantCommandList(event.currentTarget.value));
+byId('assistant-command-palette').addEventListener('keydown', event => {
+  const options = [...document.querySelectorAll('#assistant-command-list .assistant-command-option')];
+  if (!options.length) return;
+  const currentIndex = options.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const offset = event.key === 'ArrowDown' ? 1 : -1;
+    options[(currentIndex + offset + options.length) % options.length].focus();
+    return;
+  }
+  if (event.key === 'Enter') {
+    if (document.activeElement !== byId('assistant-command-search') && currentIndex < 0) return;
+    event.preventDefault();
+    (currentIndex >= 0 ? options[currentIndex] : options[0]).click();
+  }
+});
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLocaleLowerCase() !== 'k') return;
+  if (!document.querySelector('.main-content.assistant-mode')) return;
+  event.preventDefault(); openAssistantCommandPalette();
+});
 byId('assistant-project-add').addEventListener('click', () => openAssistantProjectDialog());
 byId('assistant-project-pick-directory').addEventListener('click', () => void pickAssistantProjectDirectory());
 byId('assistant-project-knowledge-mode').addEventListener('change', event => {
@@ -3472,7 +4400,6 @@ byId('assistant-project-select').addEventListener('change', async (event) => {
   moveAssistantChat(chat, projectId);
   if (chat.projectId !== projectId) return;
   if (!chat.projectId) return;
-  void refreshAssistantProjectStatus(chat.projectId);
   try {
     await request(`/api/assistant/projects/${encodeURIComponent(chat.projectId)}/use`, { method: 'POST' });
     await refreshAssistantProjects();
@@ -3484,6 +4411,7 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const id = byId('assistant-project-id').value;
   const name = byId('assistant-project-name').value.trim();
+  const runConfigs = projectRunner.readEditor();
   const repositories = [...assistantProjectRepositoryPaths];
   const directory = repositories[0] || '';
   const knowledgeMode = byId('assistant-project-knowledge-mode').value;
@@ -3501,15 +4429,17 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
   try {
     const data = await request(id ? `/api/assistant/projects/${encodeURIComponent(id)}` : '/api/assistant/projects', {
       method: id ? 'PATCH' : 'POST',
-      body: JSON.stringify({ name, directory, repositories: repositories.map((repoPath) => ({ path: repoPath })), memoryProjectId: byId('assistant-project-memory').value, knowledgeBaseIds }),
+      body: JSON.stringify({ name, directory, repositories: repositories.map((repoPath) => ({ path: repoPath })), memoryProjectId: byId('assistant-project-memory').value, knowledgeBaseIds, runConfigs,
+        defaultAssistantTarget: byId('assistant-project-default-target').value }),
     });
     const isNew = !id;
     closeAssistantProjectDialog();
     await refreshAssistantProjects();
     if (window.loadDevelopmentKnowledge) void window.loadDevelopmentKnowledge({ refreshProjects: true });
     const chat = activeAssistantChat();
-    if (isNew && !chat.messages.length && !chat.draft) {
+    if (isNew && isEmptyAssistantChat(chat)) {
       chat.projectId = data.project.id;
+      chat.assistantTarget = data.project.defaultAssistantTarget || 'project';
       persistAssistantState();
       renderAssistantProjectContext();
       renderAssistantConversations();
@@ -3525,10 +4455,10 @@ byId('assistant-file-preview-close').addEventListener('click', () => byId('assis
 byId('assistant-project-cancel').addEventListener('click', closeAssistantProjectDialog);
 byId('assistant-conversation-collapse').addEventListener('click', () => {
   assistantConversationPanelCollapsed = !assistantConversationPanelCollapsed;
+  try { localStorage.setItem(ASSISTANT_PANEL_COLLAPSED_KEY, String(assistantConversationPanelCollapsed)); } catch {}
   assistantConversationMenuChatId = '';
   assistantProjectMenuId = '';
   assistantRenamingChatId = '';
-  try { localStorage.setItem(ASSISTANT_PANEL_COLLAPSED_KEY, String(assistantConversationPanelCollapsed)); } catch {}
   renderAssistantConversationPanel();
   renderAssistantConversations();
 });
@@ -3603,15 +4533,17 @@ byId('assistant-history-retry').addEventListener('click', async () => {
   } catch (error) { showAssistantHistoryError(`聊天记录操作失败：${error.message}`); }
   finally { button.disabled = false; }
 });
-renderAssistantConversationPanel();
-renderAssistantConversations();
-renderAssistantProjectContext();
-renderPendingAssistantAttachments();
-renderAssistantSkillOptions();
-renderAssistantMessages();
-void assistantHistory.initialize();
-void refreshAssistantExtensions();
-void refreshAssistantProjects();
+if (!embeddedToolName) {
+  renderAssistantConversationPanel();
+  renderAssistantConversations();
+  renderAssistantProjectContext();
+  renderPendingAssistantAttachments();
+  renderAssistantSkillOptions();
+  renderAssistantMessages();
+  void refreshAssistantExtensions();
+  initialProjectContext = Promise.allSettled([assistantHistory.initialize(), refreshAssistantProjects()])
+    .finally(() => { initialProjectContext = null; });
+}
 
 function renderConversations(conversations) {
   const nextState = JSON.stringify(conversations.map((item) => [item.conversation, item.expiresAt]));
@@ -4323,6 +5255,8 @@ function updateMainTab() {
   const markdown = window.location.hash === '#markdown';
   const qrcode = window.location.hash === '#qrcode';
   const timestamp = window.location.hash === '#timestamp';
+  const androidLogcat = window.location.hash === '#android-logcat';
+  const androidMirroring = window.location.hash === '#android-mirroring';
   const fileBrowser = window.location.hash === '#file-browser';
   const logs = window.location.hash === '#logs';
   const automation = window.location.hash === '#automation';
@@ -4334,11 +5268,14 @@ function updateMainTab() {
   const developmentKnowledge = window.location.hash === '#development-knowledge';
   const assistantAgents = window.location.hash === '#assistant-agents';
   const mainContent = document.querySelector('.main-content');
+  document.querySelector('.app-shell')?.classList.toggle('assistant-workbench-mode', assistant);
   mainContent.classList.toggle('terminal-mode', terminal);
   mainContent.classList.toggle('json-mode', json);
   mainContent.classList.toggle('markdown-mode', markdown);
   mainContent.classList.toggle('qrcode-mode', qrcode);
   mainContent.classList.toggle('timestamp-mode', timestamp);
+  mainContent.classList.toggle('android-logcat-mode', androidLogcat);
+  mainContent.classList.toggle('android-mirroring-mode', androidMirroring);
   mainContent.classList.toggle('file-browser-mode', fileBrowser);
   mainContent.classList.toggle('logs-mode', logs);
   mainContent.classList.toggle('automation-mode', automation);
@@ -4351,7 +5288,7 @@ function updateMainTab() {
   mainContent.classList.toggle('assistant-agents-mode', assistantAgents);
   const targetHash = [
     [terminal, '#terminal'], [json, '#json'], [markdown, '#markdown'],
-    [qrcode, '#qrcode'], [timestamp, '#timestamp'], [fileBrowser, '#file-browser'], [logs, '#logs'], [automation, '#automation'],
+    [qrcode, '#qrcode'], [timestamp, '#timestamp'], [androidLogcat, '#android-logcat'], [androidMirroring, '#android-mirroring'], [fileBrowser, '#file-browser'], [logs, '#logs'], [automation, '#automation'],
     [assistant, '#assistant'], [navigation, '#navigation'], [favorites, '#favorites'],
     [experiences, '#experiences'], [network, '#network'],
     [developmentKnowledge, '#development-knowledge'],
@@ -4384,6 +5321,7 @@ function updateMainTab() {
     void refreshAssistantExtensions();
     void refreshAssistantProjects();
   }
+  document.documentElement.classList.remove('assistant-preload', 'app-preload');
 }
 const toolboxGroupIds = ['smart-toolbox-nav-group', 'toolbox-nav-group'];
 const toolboxOrderKey = 'local-agent-assistant-toolbox-order-v1';
@@ -4466,7 +5404,7 @@ byId('client-secret').addEventListener('focus', () => {
   byId('client-secret').placeholder = '留空则保留当前已保存的 Secret';
 });
 
-if (window.EventSource) {
+if (!embeddedToolName && window.EventSource) {
   const taskEvents = new EventSource('/api/task-status');
   taskEvents.addEventListener('task-status', (event) => {
     try {
@@ -4475,16 +5413,20 @@ if (window.EventSource) {
   });
 }
 
-refresh();
 function scheduleInitialUpdateCheck() {
   const check = () => void refreshUpdateStatus(true, { background: true, notify: true });
   if (window.requestIdleCallback) window.requestIdleCallback(check, { timeout: 2000 });
   else window.setTimeout(check, 0);
 }
-if (document.readyState === 'complete') scheduleInitialUpdateCheck();
-else window.addEventListener('load', scheduleInitialUpdateCheck, { once: true });
-window.setInterval(refresh, 2500);
-window.setInterval(() => refreshUpdateStatus(true, { background: true, notify: true }), 6 * 60 * 60 * 1000);
+if (!embeddedToolName || embeddedToolName === 'console') {
+  refresh();
+  window.setInterval(() => { if (!window.frameElement?.hidden) void refresh(); }, 2500);
+}
+if (!embeddedToolName) {
+  if (document.readyState === 'complete') scheduleInitialUpdateCheck();
+  else window.addEventListener('load', scheduleInitialUpdateCheck, { once: true });
+  window.setInterval(() => refreshUpdateStatus(true, { background: true, notify: true }), 6 * 60 * 60 * 1000);
+}
 
 window.addEventListener('themechange', () => {
   const diagrams = [...document.querySelectorAll('[data-mermaid-source]')];

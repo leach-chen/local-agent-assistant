@@ -36,6 +36,40 @@ async function fixture(t) {
   return { app, page, jobs, history: new AssistantHistory(app.automation.db, 'client'), url: `http://127.0.0.1:${app.server.address().port}/#assistant` };
 }
 
+test('project branch stays hidden for plain folders and survives a project list refresh during Git lookup', { skip: !executablePath, timeout: 60000 }, async t => {
+  const { app, page, url } = await fixture(t);
+  const root = app.automation.directory;
+  const gitDir = fs.mkdtempSync(path.join(root, 'repo-'));
+  const { execFileSync } = require('node:child_process');
+  execFileSync('git', ['init', '-q', gitDir]);
+  execFileSync('git', ['-C', gitDir, 'symbolic-ref', 'HEAD', 'refs/heads/test-branch']);
+  const plain = app.automation.saveAssistantProject({ name: '普通目录', directory: root });
+  const git = app.automation.saveAssistantProject({ name: 'Git 项目', directory: gitDir });
+  await page.goto(url);
+  await page.waitForFunction(() => assistantHistory.ready && assistantProjectsLoaded);
+  const select = page.locator('#assistant-project-select');
+  const branch = page.locator('#assistant-project-branch');
+  await select.selectOption(plain.id);
+  await page.waitForFunction(id => assistantProjectById(id)?.branch === '', plain.id);
+  assert.ok(await branch.isHidden());
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(`**/api/assistant/projects/${git.id}/status`, async route => {
+    await gate;
+    await route.continue();
+  });
+  await select.selectOption(git.id);
+  await page.evaluate(() => refreshAssistantProjects());
+  assert.ok(await branch.isHidden());
+  release();
+  await branch.filter({ hasText: 'test-branch' }).waitFor();
+  await select.selectOption(plain.id);
+  assert.ok(await branch.isHidden());
+  await page.reload();
+  await page.waitForFunction(id => assistantProjectById(id)?.branch === '', plain.id);
+  assert.ok(await branch.isHidden());
+});
+
 test('saved agents and orchestrations survive delayed options, reloads and failed target refreshes', { skip: !executablePath, timeout: 60000 }, async t => {
   const { app, page, history, url } = await fixture(t);
   const agent = app.automation.saveAssistantAgent({ name: '研发助手', instructions: '开发功能' });

@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  if (window.embeddedTool && window.embeddedTool !== 'qrcode') return;
   const list = document.getElementById('qr-list');
   const addButton = document.getElementById('qr-add');
   const MAX_CODES = 10;

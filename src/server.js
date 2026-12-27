@@ -5,7 +5,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { URL } = require('node:url');
 const { ConfigStore } = require('./config-store');
@@ -25,6 +25,8 @@ const {
 const { MessageHub } = require('./message-hub');
 const { createMessageProcessor } = require('./message-processor');
 const { attachTerminal } = require('./terminal');
+const { attachAndroidLogcat, listAndroidDevices, listAndroidPackages } = require('./android-logcat');
+const { attachAndroidMirroring } = require('./android-mirroring');
 const { WorkerClient } = require('./worker-client');
 const { WorkerBroker } = require('./worker-broker');
 const { WorkerConfigStore } = require('./worker-config-store');
@@ -247,6 +249,46 @@ function normalizeAssistantProjectDirectory(value) {
   return fs.realpathSync(resolved);
 }
 
+function normalizeAssistantProjectRunCommand(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string' || value.length > 4096 || /[\u0000]/.test(value)) throw new Error('项目运行命令不能超过 4096 个字符');
+  return value.trim();
+}
+
+function projectRunConfigs(body) {
+  if (!Object.hasOwn(body, 'runConfigs')) {
+    if (!Object.hasOwn(body, 'runCommand')) return undefined;
+    const command = normalizeAssistantProjectRunCommand(body.runCommand);
+    return command ? [{ name: '运行项目', command }] : [];
+  }
+  if (!Array.isArray(body.runConfigs) || body.runConfigs.length > 20) throw new Error('每个项目最多添加 20 条运行配置');
+  const names = new Set();
+  return body.runConfigs.map(config => {
+    const name = typeof config?.name === 'string' ? config.name.trim() : '';
+    const command = normalizeAssistantProjectRunCommand(config?.command);
+    if (!name || name.length > 40 || !command) throw new Error('请填写运行配置名称（最多 40 个字符）和命令');
+    if (names.has(name)) throw new Error('运行配置名称不能重复');
+    names.add(name);
+    return { name, command };
+  });
+}
+
+async function stopProjectRun(run) {
+  if (run?.status !== 'running' || !run.child.pid) return;
+  // The shell usually starts another process (npm, Gradle, etc.).
+  try {
+    if (process.platform === 'win32') {
+      await execFileAsync('taskkill', ['/pid', String(run.child.pid), '/t', '/f'], { windowsHide: true });
+    } else {
+      process.kill(-run.child.pid, 'SIGTERM');
+    }
+  } catch (error) {
+    if (run.child.exitCode === null && run.child.signalCode === null && error.code !== 'ESRCH') throw error;
+  }
+  run.status = 'stopped';
+  run.finishedAt = Date.now();
+}
+
 async function assistantProjectStatus(project) {
   const repositories = Array.isArray(project.repositories) && project.repositories.length
     ? project.repositories
@@ -363,6 +405,7 @@ function createApp({
   const aiCardTasks = new AiCardTaskRegistry();
   const executionEngine = new ExecutionEngine({ store: automation, responder, sessionProfile, agentRunner });
   const assistantTasks = new Map();
+  const projectRuns = new Map();
   const assistantBackgroundTasks = new AssistantBackgroundTasks(configStore.directory, sessionProfile);
   const assistantHistory = new AssistantHistory(automation.db, sessionProfile);
   for (const task of assistantBackgroundTasks.items.values()) {
@@ -505,6 +548,19 @@ function createApp({
     }
 
     const url = new URL(request.url, 'http://localhost');
+    if (request.method === 'GET' && url.pathname === '/api/android-logcat/devices') {
+      try { return sendJson(response, 200, { devices: await listAndroidDevices() }); }
+      catch (error) { return sendJson(response, 200, { devices: [], error: error.code === 'ENOENT' ? '未找到 adb，请安装 Android SDK Platform Tools 并加入 PATH' : error.message }); }
+    }
+    if (request.method === 'GET' && url.pathname === '/api/android-logcat/packages') {
+      try { return sendJson(response, 200, { packages: await listAndroidPackages(url.searchParams.get('serial') || '') }); }
+      catch (error) { return sendJson(response, 200, { packages: [], error: error.code === 'ENOENT' ? '未找到 adb，请安装 Android SDK Platform Tools 并加入 PATH' : error.message }); }
+    }
+    if (request.method === 'GET' && url.pathname === '/api/android-mirroring/devices') {
+      if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) return sendJson(response, 403, { error: '请在本机网页使用手机投屏。' });
+      try { return sendJson(response, 200, { devices: await listAndroidDevices({ includeUnavailable: true }) }); }
+      catch (error) { return sendJson(response, 200, { devices: [], error: error.code === 'ENOENT' ? '未找到 adb，请安装 Android SDK Platform Tools 并加入 PATH' : error.message }); }
+    }
     if (url.pathname.startsWith('/api/local-text-files/')) {
       if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress || '')) {
         return sendJson(response, 403, { error: '请在本机打开网页后使用本机文本文件。' });
@@ -1387,6 +1443,9 @@ function createApp({
     }
 
     const assistantProject = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})$/);
+    const assistantProjectRun = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/run$/);
+    const assistantProjectRunStop = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/run\/stop$/);
+    const assistantProjectRunStatus = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/run\/status$/);
     const assistantProjectStatusRoute = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/status$/);
     const assistantProjectUse = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/use$/);
     const assistantProjectScan = url.pathname.match(/^\/api\/assistant\/projects\/([A-Za-z0-9_-]{8,80})\/scan$/);
@@ -1646,7 +1705,8 @@ function createApp({
         const repositories = [...new Set([directory, ...requestedRepositories.map((repository) => normalizeAssistantProjectDirectory(repository.path))])]
           .map((repositoryPath) => ({ path: repositoryPath, name: path.basename(repositoryPath) }));
         if (body.memoryProjectId !== undefined && typeof body.memoryProjectId !== 'string') throw new Error('记忆项目配置无效');
-        const project = automation.saveAssistantProject({ name, directory, repositories, memoryProjectId: body.memoryProjectId || '', knowledgeBaseIds: body.knowledgeBaseIds });
+        const runConfigs = projectRunConfigs(body);
+        const project = automation.saveAssistantProject({ name, directory, repositories, memoryProjectId: body.memoryProjectId || '', knowledgeBaseIds: body.knowledgeBaseIds, runConfigs, defaultAssistantTarget: body.defaultAssistantTarget });
         return sendJson(response, 200, { project: await assistantProjectStatus(project) });
       } catch (error) {
         const message = /UNIQUE constraint failed: assistant_projects\.directory/i.test(error.message)
@@ -1673,8 +1733,9 @@ function createApp({
         const repositories = [...new Set([directory, ...requestedRepositories.map((repository) => normalizeAssistantProjectDirectory(repository.path))])]
           .map((repositoryPath) => ({ path: repositoryPath, name: path.basename(repositoryPath) }));
         if (body.memoryProjectId !== undefined && typeof body.memoryProjectId !== 'string') throw new Error('记忆项目配置无效');
+        const runConfigs = projectRunConfigs(body);
         const project = automation.saveAssistantProject({ id: current.id, name, directory, repositories,
-          memoryProjectId: body.memoryProjectId ?? current.memoryProjectId, knowledgeBaseIds: body.knowledgeBaseIds });
+          memoryProjectId: body.memoryProjectId ?? current.memoryProjectId, knowledgeBaseIds: body.knowledgeBaseIds, runConfigs, defaultAssistantTarget: body.defaultAssistantTarget });
         return sendJson(response, 200, { project: await assistantProjectStatus(project) });
       } catch (error) {
         const message = /UNIQUE constraint failed: assistant_projects\.directory/i.test(error.message)
@@ -1682,6 +1743,45 @@ function createApp({
           : error.message;
         return sendJson(response, 400, { error: message });
       }
+    }
+    if (request.method === 'GET' && assistantProjectRunStatus) {
+      const project = automation.getAssistantProject(assistantProjectRunStatus[1]);
+      if (!project) return sendJson(response, 404, { error: '项目不存在' });
+      const run = projectRuns.get(project.id);
+      return sendJson(response, 200, run ? {
+        running: run.status === 'running', status: run.status, runId: run.id, startedAt: run.startedAt,
+        command: run.command, name: run.name, exitCode: run.exitCode,
+        output: url.searchParams.get('output') === '0' ? undefined : run.output.slice(-300),
+      } : { running: false, status: 'idle', output: [] });
+    }
+    if (request.method === 'POST' && assistantProjectRunStop) {
+      const { runId } = await readJson(request);
+      const run = projectRuns.get(assistantProjectRunStop[1]);
+      if (!run || (runId && run.id !== runId)) return sendJson(response, 409, { error: '运行记录已变化，请刷新后重试' });
+      await stopProjectRun(run);
+      return sendJson(response, 200, { ok: true });
+    }
+    if (request.method === 'POST' && assistantProjectRun) {
+      const { name } = await readJson(request);
+      const project = automation.getAssistantProject(assistantProjectRun[1]);
+      if (!project) return sendJson(response, 404, { error: '项目不存在' });
+      const config = name === undefined ? project.runConfigs[0] : project.runConfigs.find(item => item.name === name);
+      if (!config) return sendJson(response, 400, { error: '请先选择已保存的运行配置' });
+      const previous = projectRuns.get(project.id);
+      if (previous?.status === 'running') return sendJson(response, 409, { error: '项目已经在运行中', runId: previous.id });
+      const run = { name: config.name, command: config.command, id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, status: 'running', startedAt: Date.now(), output: [], exitCode: null, child: null };
+      try {
+        const runDirectory = Array.isArray(project.repositories) && project.repositories[0]?.path
+          ? project.repositories[0].path
+          : project.directory;
+        run.child = spawn(run.command, { cwd: runDirectory, shell: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, LOCAL_AGENT_PROJECT_ID: project.id } });
+      } catch (error) { return sendJson(response, 400, { error: `项目启动失败：${error.message}` }); }
+      projectRuns.set(project.id, run);
+      const append = chunk => { for (const line of String(chunk).split(/\r?\n/)) if (line) run.output.push(line); if (run.output.length > 500) run.output.splice(0, run.output.length - 500); };
+      run.child.stdout?.on('data', append); run.child.stderr?.on('data', append);
+      run.child.on('error', error => { append(error.message); run.status = 'failed'; run.finishedAt = Date.now(); });
+      run.child.on('exit', code => { if (run.status === 'running') run.status = code === 0 ? 'completed' : 'failed'; run.exitCode = code; run.finishedAt = Date.now(); });
+      return sendJson(response, 200, { running: true, status: run.status, runId: run.id, startedAt: run.startedAt, name: run.name, command: run.command, output: [] });
     }
 
     if (request.method === 'POST' && assistantProjectScan) {
@@ -1696,6 +1796,8 @@ function createApp({
     }
 
     if (request.method === 'DELETE' && assistantProject) {
+      await stopProjectRun(projectRuns.get(assistantProject[1]));
+      projectRuns.delete(assistantProject[1]);
       return automation.deleteAssistantProject(assistantProject[1])
         ? sendJson(response, 200, { ok: true })
         : sendJson(response, 404, { error: '项目不存在' });
@@ -2639,7 +2741,7 @@ function createApp({
 
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'assistant-history.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {
@@ -2662,8 +2764,10 @@ function createApp({
       }
     });
   });
-  const terminal = attachTerminal(server, { passthroughPaths: mode === 'central' ? ['/worker'] : [] });
-  server.once('close', () => assistantBackgroundTasks.close());
+  const terminal = attachTerminal(server, { passthroughPaths: mode === 'central' ? ['/worker', '/android-logcat', '/android-mirroring'] : ['/android-logcat', '/android-mirroring'] });
+  const androidLogcat = attachAndroidLogcat(server);
+  const androidMirroringStream = attachAndroidMirroring(server);
+  server.once('close', () => { assistantBackgroundTasks.close(); androidLogcat.close(); androidMirroringStream.close(); for (const run of projectRuns.values()) void stopProjectRun(run).catch(() => run.child.kill()); projectRuns.clear(); });
   if (mode === 'central') workerBroker = new WorkerBroker({
     server,
     store: automation,
@@ -2674,7 +2778,7 @@ function createApp({
   });
 
   return {
-    server, store: configStore, stream, workerBroker, hub: messageHub, sessions, terminal, automation, mediaStore,
+    server, store: configStore, stream, workerBroker, hub: messageHub, sessions, terminal, androidLogcat, androidMirroringStream, automation, mediaStore,
     assistantAttachments, assistantGeneratedFiles, assistantTasks, assistantBackgroundTasks, mode, handleMessage: processMessage,
     get workerClient() { return workerClient; },
     get workerConfig() { return activeWorkerConfig; },

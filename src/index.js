@@ -56,6 +56,8 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
     await shutdownAgentProcesses();
     await browserMcpManager.close();
     app.terminal.close();
+    app.androidMirroringStream.close();
+    app.androidLogcat.close();
     await app.workerClient?.stop();
     app.workerBroker?.close();
     await app.stream.stop();

@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  if (window.embeddedTool && window.embeddedTool !== 'timestamp') return;
   const byId = (id) => document.getElementById(id);
   const currentDate = byId('timestamp-current-date');
   const currentSeconds = byId('timestamp-current-seconds');

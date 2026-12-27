@@ -27,7 +27,7 @@ function temporaryStore(t) {
 test('SQLite execution store persists configuration and applies its schema version once', (t) => {
   const fixture = temporaryStore(t);
   assert.equal(fixture.store.directory, fixture.directory);
-  assert.equal(fixture.store.db.pragma('user_version', { simple: true }), 2);
+  assert.equal(fixture.store.db.pragma('user_version', { simple: true }), require('../src/database-schema').SCHEMA_VERSION);
   assert.deepEqual(fixture.store.getSettings().enabledMcps, ['playwright', 'local-agent']);
   assert.equal(fixture.store.getSettings().enabled, true);
   assert.equal(Object.hasOwn(fixture.store.getSettings(), 'fallbackEnabled'), false);
@@ -41,7 +41,7 @@ test('SQLite execution store persists configuration and applies its schema versi
   fixture.store.saveSettings({ enabled: true, allowedStaffIds: ['staff-1'] });
 
   const reopened = fixture.reopen();
-  assert.equal(reopened.db.pragma('user_version', { simple: true }), 2);
+  assert.equal(reopened.db.pragma('user_version', { simple: true }), require('../src/database-schema').SCHEMA_VERSION);
   assert.equal(reopened.get('rules', rule.id).name, '环境信息');
   assert.deepEqual(reopened.getSettings().allowedStaffIds, ['staff-1']);
   const device = reopened.registerDevice({ id: 'worker-uuid-1', staffId: 'staff-1', name: '工作电脑' });

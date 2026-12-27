@@ -1,6 +1,6 @@
 'use strict';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 6;
 const APPLICATION_ID = 0x4c414131; // LAA1: first public database format.
 
 const ASSISTANT_HISTORY_SQL = `
@@ -72,7 +72,8 @@ CREATE TABLE assistant_projects (
   id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE, directory TEXT NOT NULL COLLATE NOCASE,
   repositories_json TEXT NOT NULL DEFAULT '[]', memory_project_id TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used_at TEXT NOT NULL,
-  knowledge_base_ids_json TEXT DEFAULT NULL
+  knowledge_base_ids_json TEXT DEFAULT NULL, run_configs_json TEXT NOT NULL DEFAULT '[]',
+  default_assistant_target TEXT NOT NULL DEFAULT 'project'
 );
 
 CREATE TABLE devices (

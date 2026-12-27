@@ -77,13 +77,13 @@ test('public version one databases and backups upgrade without losing existing d
   old.pragma(`application_id = ${APPLICATION_ID}`); old.pragma('user_version = 1'); old.close();
   const store = new ExecutionStore(directory);
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
-  assert.equal(store.getSettings().model, 'keep-model'); assert.equal(store.db.pragma('user_version', { simple: true }), 2);
+  assert.equal(store.getSettings().model, 'keep-model'); assert.equal(store.db.pragma('user_version', { simple: true }), require('../src/database-schema').SCHEMA_VERSION);
   const backup = JSON.parse(createDataBackup({ store, directory }));
   backup.database.schemaVersion = 1;
   backup.database.tables = backup.database.tables.filter(table => !['assistant_chats', 'assistant_chat_messages'].includes(table.name));
   const { checksum, ...payload } = backup;
   backup.checksum = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
   const upgraded = parseDataBackup(Buffer.from(JSON.stringify(backup)), store);
-  assert.equal(upgraded.database.schemaVersion, 2);
+  assert.equal(upgraded.database.schemaVersion, require('../src/database-schema').SCHEMA_VERSION);
   assert.ok(upgraded.database.tables.some(table => table.name === 'assistant_chats'));
 });

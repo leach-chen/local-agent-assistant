@@ -105,7 +105,7 @@ test('navigation page and API create, read, update, and delete saved links', asy
   assert.equal((await fetch(`${base}/api/navigation-categories/${businessCategory.id}`, { method: 'DELETE' })).status, 200);
   assert.equal((await post({ name: '坏分类', url: 'https://example.test', category: 'x'.repeat(81) })).status, 400);
   assert.equal((await (await fetch(`${base}/api/navigation-links`)).json()).links.length, 0);
-  assert.equal(app.automation.db.pragma('user_version', { simple: true }), 2);
+  assert.equal(app.automation.db.pragma('user_version', { simple: true }), require('../src/database-schema').SCHEMA_VERSION);
 });
 
 test('navigation categories support exactly two levels and keep links attached by category ID', (t) => {

@@ -346,30 +346,28 @@ function initializeNetworkLayoutControls() {
   try { savedHeight = window.localStorage.getItem(NETWORK_PANE_HEIGHT_KEY) || ''; } catch {}
   setNetworkPaneHeight(savedHeight || (window.matchMedia?.('(max-height: 800px)')?.matches ? 128 : 152), false);
 
-  let resizing = false;
+  let drag = null;
   const updateFromPointer = (event) => {
-    if (!resizing) return;
-    const rect = panes.getBoundingClientRect();
-    setNetworkPaneHeight(event.clientY - rect.top);
+    if (event.pointerId !== drag?.id) return;
+    setNetworkPaneHeight(drag.height + event.clientY - drag.y, false);
   };
-  const finishResize = () => {
-    if (!resizing) return;
-    resizing = false;
+  const finishResize = (event) => {
+    if (event.pointerId !== drag?.id) return;
+    drag = null;
+    setNetworkPaneHeight(panes.getBoundingClientRect().height);
     document.body.classList.remove('network-resizing');
-    resizer.removeEventListener('pointermove', updateFromPointer);
-    resizer.removeEventListener('pointerup', finishResize);
-    resizer.removeEventListener('pointercancel', finishResize);
   };
   resizer.addEventListener('pointerdown', (event) => {
-    if (editor.classList.contains('network-response-expanded')) return;
+    if (drag || event.button !== 0 || editor.classList.contains('network-response-expanded')) return;
     event.preventDefault();
-    resizing = true;
+    drag = { id: event.pointerId, y: event.clientY, height: panes.getBoundingClientRect().height };
     document.body.classList.add('network-resizing');
     resizer.setPointerCapture?.(event.pointerId);
-    resizer.addEventListener('pointermove', updateFromPointer);
-    resizer.addEventListener('pointerup', finishResize);
-    resizer.addEventListener('pointercancel', finishResize);
   });
+  resizer.addEventListener('pointermove', updateFromPointer);
+  resizer.addEventListener('pointerup', finishResize);
+  resizer.addEventListener('pointercancel', finishResize);
+  resizer.addEventListener('lostpointercapture', finishResize);
   resizer.addEventListener('keydown', (event) => {
     const { min, max } = getNetworkPaneBounds();
     const current = Number.parseFloat(getComputedStyle(editor).getPropertyValue('--network-request-pane-height')) || min;

@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  if (window.embeddedTool && window.embeddedTool !== 'file-browser') return;
   const openButton = document.getElementById('file-browser-open');
   const directoryTabs = document.getElementById('file-browser-directory-tabs');
   const backButton = document.getElementById('file-browser-back');

@@ -182,6 +182,7 @@
       fit(session);
       send(session, {
         type: 'start',
+        cwd: new URLSearchParams(window.location.search).get('cwd') || undefined,
         cols: session.terminal.cols, rows: session.terminal.rows,
       });
     });

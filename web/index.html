@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f7f8">
     <title>本地智能助手</title>
+    <script src="/bootstrap.js"></script>
+    <style>html.app-preload { visibility: hidden; }</style>
     <script src="/theme.js"></script>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/vendor/xterm.css">
@@ -17,6 +19,8 @@
     <script src="/ai-task-ui.js" defer></script>
     <script src="/markdown-diagrams.js" defer></script>
     <script src="/terminal.js" defer></script>
+    <script src="/android-logcat.js" defer></script>
+    <script src="/android-mirroring.js" defer></script>
     <script src="/json.js" defer></script>
     <script src="/markdown-scroll.js" defer></script>
     <script src="/markdown.js" defer></script>
@@ -42,6 +46,7 @@
     <script src="/assistant-agents-ui.js" defer></script>
     <script src="/assistant-file-references.js" defer></script>
     <script src="/assistant-history.js" defer></script>
+    <script src="/project-runner.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -118,6 +123,7 @@
               <a class="nav-item nav-subitem" href="#json" title="JSON格式化"><span class="nav-sub-icon">{ }</span>JSON格式化</a>
               <a class="nav-item nav-subitem" href="#qrcode" title="二维码生成"><span class="nav-sub-icon">▦</span>二维码生成</a>
               <a class="nav-item nav-subitem" href="#timestamp" title="时间戳转换"><span class="nav-sub-icon">◷</span>时间戳转换</a>
+              <a class="nav-item nav-subitem" href="#android-logcat" title="Android日志"><span class="nav-sub-icon">▤</span>Android日志</a>
             </div>
           </div>
         </nav>
@@ -535,50 +541,161 @@
           </dialog>
         </section>
         <section class="assistant-page" id="assistant-page" aria-label="在线助手">
-          <header class="assistant-page-header">
-            <div class="assistant-heading"><h1>在线助手</h1><span class="assistant-agent-label" id="assistant-agent-label">读取智能体配置中…</span></div>
-          </header>
-          <div class="assistant-workspace">
-            <aside class="assistant-conversation-panel" aria-label="在线助手会话">
-              <div class="assistant-conversation-toolbar">
-                <button class="assistant-new-chat-button" id="assistant-new-chat" type="button"><span aria-hidden="true">＋</span><span class="assistant-new-chat-label">新建对话</span></button>
-                <button class="assistant-conversation-collapse" id="assistant-conversation-collapse" type="button" title="收起会话列表" aria-label="收起会话列表" aria-expanded="true">‹</button>
+          <div class="assistant-workbench-main">
+            <div class="workbench-header-space">
+              <header class="assistant-page-header">
+                <div class="assistant-workbench-brand">
+                  <div>
+                    <strong>本地智能助手</strong>
+                    <span class="brand-connection assistant-connection-status" id="assistant-connection-status" role="status">
+                      <span class="brand-connection-dot" aria-hidden="true"></span>
+                      <small id="assistant-connection-label">机器人未连接</small>
+                      <small id="assistant-brand-task" hidden></small>
+                    </span>
+                  </div>
+                </div>
+                <div class="assistant-heading-block">
+                  <div class="assistant-heading">
+                    <button id="assistant-workbench-project" type="button" title="编辑项目">未归属</button>
+                    <span aria-hidden="true">/</span><strong id="assistant-task-title">新对话</strong>
+                  </div>
+                  <span class="assistant-agent-label" id="assistant-agent-label">读取智能体配置中…</span>
+                </div>
+                <div class="workbench-actions" role="group" aria-label="开发操作">
+                  <div id="project-run-controls" hidden>
+                    <div class="project-run-split">
+                      <button type="button" id="assistant-project-run-button"><span aria-hidden="true">▶</span><span id="project-run-name">运行</span></button>
+                      <button type="button" id="project-run-toggle" aria-label="选择运行配置" aria-controls="project-run-menu" aria-expanded="false" title="选择运行配置">▾</button>
+                    </div>
+                    <div id="project-run-menu" hidden>
+                      <div id="project-run-options"></div>
+                      <button id="project-run-edit" type="button">编辑运行配置</button>
+                    </div>
+                    <button id="assistant-project-run-stop" type="button" title="停止运行" aria-label="停止运行" hidden>■</button>
+                    <button id="project-run-logs" type="button" title="查看运行日志" aria-controls="assistant-project-run-panel" hidden>日志</button>
+                  </div>
+                  <button id="workbench-more" type="button" title="更多操作" aria-label="更多操作" aria-controls="workbench-secondary" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path stroke-width="3" d="M4 10h.1M10 10h.1M16 10h.1"/></svg></button>
+                  <div id="workbench-secondary">
+                    <button type="button" id="workbench-terminal" title="打开终端" aria-label="终端"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m5 7 3 3-3 3m5 0h5"/></svg><span>终端</span></button>
+                    <button type="button" id="assistant-task-summary-button" title="任务详情" aria-label="任务详情"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="14" height="16" rx="2"/><path d="M6 6h8M6 10h8M6 14h5"/></svg><span>任务详情</span></button>
+                    <button type="button" id="assistant-exit-workbench" title="打开系统设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3.5 10 2h4l.5 2.5 2 .9 2.3-1.2 2.1 3.6-1.9 1.7v5l1.9 1.7-2.1 3.6-2.3-1.2-2 .9L14 22h-4l-.5-2.5-2-.9-2.3 1.2-2.1-3.6L5 14.5v-5L3.1 7.8l2.1-3.6 2.3 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.3"/></svg><span>设置</span></button>
+                    <button id="assistant-tool-restore" type="button" aria-controls="assistant-tool-drawer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span>展开工具</span></button>
+                  </div>
+                </div>
+              </header>
+            </div>
+            <div class="assistant-workspace">
+              <aside class="assistant-conversation-panel" aria-label="在线助手会话">
+                <div class="assistant-conversation-toolbar">
+                  <button class="assistant-new-chat-button" id="assistant-new-chat" type="button"><span aria-hidden="true">＋</span><span class="assistant-new-chat-label">新建对话</span></button>
+                  <button class="assistant-conversation-collapse" id="assistant-conversation-collapse" type="button" title="收起会话列表" aria-label="收起会话列表" aria-expanded="true">‹</button>
+                </div>
+                <div class="assistant-conversation-heading"><strong>项目与会话</strong><button id="assistant-project-add" type="button" title="新建项目" aria-label="新建项目">＋</button></div>
+                <div class="assistant-conversation-list" id="assistant-conversation-list" role="list"></div>
+              </aside>
+              <div class="assistant-chat-pane">
+                <div class="assistant-messages" id="assistant-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
+                <form class="assistant-composer" id="assistant-form">
+                  <div class="assistant-input-resizer" id="assistant-input-resizer" role="separator" tabindex="0" aria-label="调整消息输入框高度" aria-orientation="horizontal" aria-controls="assistant-input" title="向上拖动增高输入框，也可使用上下方向键调整"></div>
+                  <div class="assistant-project-context">
+                    <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">未归属</option></select></label>
+                    <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
+                    <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
+                  </div>
+                  <div class="assistant-pending-attachments" id="assistant-pending-attachments" hidden></div>
+                  <label class="visually-hidden" for="assistant-input">发送给在线助手的消息</label>
+                  <textarea id="assistant-input" rows="3" maxlength="8000" placeholder="发消息给在线助手，可粘贴图片或添加文件…"></textarea>
+                  <input id="assistant-file-input" type="file" multiple hidden>
+                  <div class="assistant-composer-footer">
+                    <div class="assistant-composer-tools">
+                      <button class="assistant-attach-button" id="assistant-attach" type="button" title="添加图片或文件"><span aria-hidden="true">＋</span>附件</button>
+                      <button class="assistant-skill-button" id="assistant-skill-toggle" type="button" title="选择当前会话使用的 Skill"><span aria-hidden="true">◇</span><span id="assistant-skill-label">Skill</span></button>
+                      <span class="assistant-status" id="assistant-status" role="status" aria-live="polite"></span>
+                      <button class="log-text-button" id="assistant-history-retry" type="button" hidden>重试保存</button>
+                    </div>
+                    <div class="assistant-composer-actions">
+                      <button class="assistant-stop-button" id="assistant-stop" type="button" hidden><span aria-hidden="true">■</span><span>终止</span></button>
+                      <button class="primary-button" id="assistant-send" type="submit"><span aria-hidden="true">➤</span>发送</button>
+                    </div>
+                  </div>
+                  <div class="assistant-skill-panel" id="assistant-skill-panel" hidden>
+                    <div class="assistant-skill-panel-heading"><strong>当前会话 Skill</strong><button type="button" id="assistant-skill-close" aria-label="关闭 Skill 选择">×</button></div>
+                    <div class="assistant-skill-options" id="assistant-skill-options"></div>
+                  </div>
+                </form>
+                <section id="assistant-project-run-panel" aria-label="项目运行日志" hidden>
+                  <div id="project-run-resizer" role="separator" aria-label="调整运行日志高度" aria-orientation="horizontal" tabindex="0"></div>
+                  <header><strong>运行日志</strong><span id="assistant-project-run-status" role="status"></span><code id="assistant-project-run-command-label"></code><button id="assistant-project-run-close" class="dialog-close" type="button" aria-label="收起运行日志" title="收起运行日志">⌄</button></header>
+                  <pre id="assistant-project-run-output" tabindex="0"></pre>
+                </section>
               </div>
-              <div class="assistant-conversation-heading"><strong>项目与会话</strong><button id="assistant-project-add" type="button" title="新建项目" aria-label="新建项目">＋</button></div>
-              <div class="assistant-conversation-list" id="assistant-conversation-list" role="list"></div>
-            </aside>
-            <div class="assistant-chat-pane">
-              <div class="assistant-messages" id="assistant-messages" role="log" aria-live="polite" aria-relevant="additions text"></div>
-              <form class="assistant-composer" id="assistant-form">
-                <div class="assistant-input-resizer" id="assistant-input-resizer" role="separator" tabindex="0" aria-label="调整消息输入框高度" aria-orientation="horizontal" aria-controls="assistant-input" title="向上拖动增高输入框，也可使用上下方向键调整"></div>
-                <div class="assistant-project-context">
-                  <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">未归属</option></select></label>
-                  <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
-                  <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
-                </div>
-                <div class="assistant-pending-attachments" id="assistant-pending-attachments" hidden></div>
-                <label class="visually-hidden" for="assistant-input">发送给在线助手的消息</label>
-                <textarea id="assistant-input" rows="3" maxlength="8000" placeholder="发消息给在线助手，可粘贴图片或添加文件…"></textarea>
-                <input id="assistant-file-input" type="file" multiple hidden>
-                <div class="assistant-composer-footer">
-                  <div class="assistant-composer-tools">
-                    <button class="assistant-attach-button" id="assistant-attach" type="button" title="添加图片或文件"><span aria-hidden="true">＋</span>附件</button>
-                    <button class="assistant-skill-button" id="assistant-skill-toggle" type="button" title="选择当前会话使用的 Skill"><span aria-hidden="true">◇</span><span id="assistant-skill-label">Skill</span></button>
-                    <span class="assistant-status" id="assistant-status" role="status" aria-live="polite"></span>
-                    <button class="log-text-button" id="assistant-history-retry" type="button" hidden>重试保存</button>
-                  </div>
-                  <div class="assistant-composer-actions">
-                    <button class="assistant-stop-button" id="assistant-stop" type="button" hidden><span aria-hidden="true">■</span><span>终止</span></button>
-                    <button class="primary-button" id="assistant-send" type="submit"><span aria-hidden="true">➤</span>发送</button>
-                  </div>
-                </div>
-                <div class="assistant-skill-panel" id="assistant-skill-panel" hidden>
-                  <div class="assistant-skill-panel-heading"><strong>当前会话 Skill</strong><button type="button" id="assistant-skill-close" aria-label="关闭 Skill 选择">×</button></div>
-                  <div class="assistant-skill-options" id="assistant-skill-options"></div>
-                </div>
-              </form>
+              <aside class="assistant-task-panel" aria-label="工具箱">
+                <div class="assistant-task-panel-heading"><div><strong>工具箱</strong></div><button class="assistant-task-panel-collapse" id="assistant-task-panel-collapse" type="button" title="收起工具箱" aria-label="收起工具箱">›</button></div>
+                <section class="assistant-task-panel-section">
+                  <div class="assistant-all-tools" id="assistant-all-tools" hidden></div>
+                </section>
+                <section class="assistant-task-panel-section assistant-task-panel-hint" aria-label="工作台快捷键">
+                  <p>展开或收起工具抽屉<kbd id="assistant-drawer-shortcut"></kbd></p>
+                  <p>搜索项目操作<kbd id="assistant-search-shortcut"></kbd></p>
+                </section>
+              </aside>
             </div>
           </div>
+          <aside class="assistant-tool-drawer" id="assistant-tool-drawer" aria-label="当前工具" hidden>
+            <div class="assistant-tool-resizer" id="assistant-tool-resizer" role="separator" tabindex="0" aria-label="调整工具抽屉宽度" aria-orientation="vertical" title="向左拖动加宽工具抽屉，也可使用左右方向键调整"><span aria-hidden="true"></span></div>
+            <header class="assistant-tool-drawer-header">
+              <div><strong id="assistant-tool-title">项目工具</strong></div>
+              <div class="assistant-tool-drawer-actions">
+                <button id="assistant-tool-return" type="button" hidden>返回分屏</button>
+                <button id="assistant-tool-add" type="button" title="添加工具到分屏" aria-label="添加工具到分屏"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+                <button id="assistant-tool-layout" type="button" title="分屏布局" aria-label="分屏布局"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
+                <button id="assistant-tool-pin" type="button" title="固定工具" aria-label="固定工具"><svg viewBox="0 0 24 24"><path d="M7 3h10M9 3l-1 8-3 3v1h14v-1l-3-3-1-8M12 15v6"/></svg></button>
+                <button id="assistant-tool-expand" type="button" title="全屏打开工具" aria-label="全屏打开工具"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><path class="restore-icon" d="M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5"/></svg></button>
+                <button id="assistant-tool-close" type="button" title="收起工具抽屉，保留布局与运行状态" aria-label="收起工具抽屉"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+              </div>
+            </header>
+            <nav class="assistant-tool-tabs" id="assistant-tool-tabs" role="tablist" aria-label="全部工具"></nav>
+            <div id="assistant-tool-stage">
+              <div class="tool-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整左右分屏宽度" hidden></div>
+              <div class="tool-divider" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整上下分屏高度" hidden></div>
+            </div>
+            <div id="assistant-tool-menu" hidden></div>
+            <template id="assistant-tool-pane">
+              <section class="tool-pane">
+                <header>
+                  <button type="button" data-action="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.4" d="M8 5h.1M16 5h.1M8 12h.1M16 12h.1M8 19h.1M16 19h.1"/></svg></button>
+                  <button type="button" data-action="switch"><strong></strong><span>▾</span></button>
+                  <button type="button" data-action="pin"></button>
+                  <button type="button" data-action="zoom"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path class="restore-icon" d="M8 8V4h12v12h-4M4 8h12v12H4z"/></svg></button>
+                  <button type="button" data-action="close"><svg viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
+                </header>
+                <iframe></iframe>
+              </section>
+            </template>
+          </aside>
+          <dialog class="assistant-system-dialog" id="assistant-system-dialog" aria-labelledby="assistant-system-dialog-title">
+            <div class="assistant-system-dialog-heading"><div><span class="assistant-task-kicker">SYSTEM SETTINGS</span><h2 id="assistant-system-dialog-title">系统设置</h2><p>连接状态、外观和软件更新</p></div><button class="dialog-close" id="assistant-system-close" type="button" aria-label="关闭">×</button></div>
+            <section class="assistant-system-status"><span class="brand-connection-dot" id="assistant-system-connection-dot" aria-hidden="true"></span><div><strong id="assistant-system-connection-label">机器人未连接</strong><small id="assistant-system-connection-detail">当前机器人连接状态</small></div></section>
+            <label class="assistant-system-theme"><span>外观主题</span><select id="assistant-theme-select" aria-label="外观主题"><option value="light">浅色模式</option><option value="system">跟随系统</option><option value="dark">暗夜模式</option></select></label>
+            <section class="assistant-system-update"><div><strong>软件更新</strong><small id="assistant-update-status">正在检查版本</small></div><div class="assistant-system-update-actions"><button class="log-text-button" id="assistant-check-update" type="button">检查更新</button><button class="log-text-button" id="assistant-copy-update" type="button" hidden>复制升级命令</button></div></section>
+            <button class="assistant-switch-layout" id="assistant-switch-layout" type="button">切换到完整导航</button>
+          </dialog>
+          <dialog class="assistant-command-palette" id="assistant-command-palette" aria-labelledby="assistant-command-palette-title">
+            <form method="dialog" class="assistant-command-palette-form">
+              <div class="assistant-command-palette-heading"><strong id="assistant-command-palette-title">项目操作</strong><button class="dialog-close" type="submit" aria-label="关闭">×</button></div>
+              <label class="visually-hidden" for="assistant-command-search">搜索操作</label>
+              <input id="assistant-command-search" type="search" placeholder="搜索运行、工具或页面…" autocomplete="off">
+              <div class="assistant-command-list" id="assistant-command-list"></div>
+              <small class="assistant-command-shortcut"><kbd>↑</kbd><kbd>↓</kbd>选择 <kbd>Enter</kbd>打开 <kbd>Esc</kbd>关闭</small>
+            </form>
+          </dialog>
+          <dialog class="assistant-task-details-dialog" id="assistant-task-details-dialog" aria-labelledby="assistant-task-details-title">
+            <div class="assistant-task-details-layout">
+              <header class="assistant-task-details-header"><div><span class="assistant-task-kicker">TASK DETAILS</span><h2 id="assistant-task-details-title">任务详情</h2><p id="assistant-task-details-subtitle"></p></div><button class="dialog-close" id="assistant-task-details-close" type="button" aria-label="关闭">×</button></header>
+              <select aria-label="选择任务轮次" id="assistant-task-turn" hidden></select>
+              <div class="assistant-task-details-body" id="assistant-task-details-body"></div>
+            </div>
+          </dialog>
         </section>
         <section class="assistant-agents-page" id="assistant-agents-page" aria-label="智能体管理">
           <header class="knowledge-page-header assistant-agents-header"><div class="knowledge-title-wrap"><span class="page-eyebrow">AGENT WORKSPACE</span><h1>智能体管理</h1><p>工作角色与协作流程</p></div><div class="assistant-agents-header-actions"><span class="assistant-agents-count" id="assistant-agents-count"></span></div></header>
@@ -704,6 +821,42 @@
             </div>
           </div>
           <div class="terminal-frame" id="terminal-frame"></div>
+        </section>
+        <section class="android-logcat-page" id="android-logcat-page" aria-label="Android日志">
+          <header class="android-logcat-header">
+            <div><span class="page-eyebrow">ANDROID TOOL</span><h1>Android日志</h1><p>实时查看 adb logcat，支持设备、应用、级别和关键词过滤。</p></div>
+            <div class="android-logcat-header-actions"><span class="android-logcat-status" id="android-logcat-status" role="status">未连接</span><button class="secondary-button" id="android-logcat-refresh" type="button">↻ 刷新</button></div>
+          </header>
+          <div class="android-logcat-toolbar">
+            <label><span>设备</span><select id="android-logcat-device"><option value="">正在检测…</option></select></label>
+            <label><span>运行中的第三方应用</span><select id="android-logcat-package"><option value="">全部日志</option></select></label>
+            <label><span>级别</span><select id="android-logcat-level"><option value="">全部级别</option><option value="V">Verbose</option><option value="D">Debug</option><option value="I">Info</option><option value="W">Warn</option><option value="E">Error</option><option value="F">Fatal</option></select></label>
+            <label class="android-logcat-query"><span>关键词</span><input id="android-logcat-query" type="search" maxlength="200" placeholder="过滤日志内容或标签"></label>
+            <div class="android-logcat-actions"><button class="primary-button" id="android-logcat-start" type="button">▶ 开始</button><button class="secondary-button" id="android-logcat-pause" type="button" disabled>Ⅱ 暂停</button><button class="icon-button" id="android-logcat-clear" type="button" title="清空日志" aria-label="清空日志">⌫</button></div>
+          </div>
+          <div class="android-logcat-notice" id="android-logcat-notice" role="status"></div>
+          <div class="android-logcat-output" id="android-logcat-output" role="log" aria-live="off"><div class="android-logcat-empty">选择设备后点击“开始”，实时日志会显示在这里。</div></div>
+        </section>
+        <section class="android-mirroring-page" id="android-mirroring-page" aria-label="手机投屏">
+          <div class="android-mirroring-toolbar">
+            <select aria-label="投屏设备" id="android-mirroring-device"><option value="">正在检测…</option></select>
+            <button id="android-mirroring-refresh" type="button" aria-label="刷新设备" title="刷新设备">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg>
+            </button>
+            <button class="primary-button" id="android-mirroring-start" type="button" disabled>开始投屏</button>
+            <button class="secondary-button" id="android-mirroring-stop" type="button" hidden>停止投屏</button>
+          </div>
+          <div class="android-mirroring-shortcuts">
+            <span id="android-mirroring-status" role="status">未连接</span>
+            <button type="button" data-android-key="back" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-8 7 8 7"/></svg>返回</button>
+            <button type="button" data-android-key="home" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>桌面</button>
+            <button type="button" data-android-key="recents" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>最近任务</button>
+          </div>
+          <div class="android-logcat-notice" id="android-mirroring-notice" role="status"></div>
+          <div class="android-mirroring-screen-wrap">
+            <canvas id="android-mirroring-screen" aria-label="Android 手机投屏画面" hidden></canvas>
+            <div id="android-mirroring-screen-empty">选择设备后点击“开始投屏”</div>
+          </div>
         </section>
         <section class="json-page" id="json-page" aria-label="JSON格式化">
           <div class="json-workspace">
@@ -890,7 +1043,7 @@
                 <button class="network-tab" type="button" role="tab" aria-selected="false" data-network-tab="headers">请求头</button>
                 <button class="network-tab" type="button" role="tab" aria-selected="false" data-network-tab="body">正文</button>
               </nav>
-              <div class="network-request-panes">
+              <div class="network-request-panes" id="network-request-panes">
                 <label class="network-pane" data-network-panel="params"><span>查询参数（JSON）</span><textarea id="network-params" spellcheck="false" placeholder="{\n  &quot;orderNo&quot;: &quot;123456&quot;\n}"></textarea></label>
                 <label class="network-pane" data-network-panel="headers" hidden><span>请求头（JSON）</span><textarea id="network-headers" spellcheck="false" placeholder="{\n  &quot;Authorization&quot;: &quot;Bearer your-token&quot;,\n  &quot;Content-Type&quot;: &quot;application/json&quot;\n}"></textarea></label>
                 <label class="network-pane" data-network-panel="body" hidden><span>原始请求正文</span><textarea id="network-body" spellcheck="false" placeholder="输入 JSON 或其他请求正文；GET/HEAD 不支持正文"></textarea></label>
@@ -1057,6 +1210,12 @@
         <input id="assistant-project-id" type="hidden">
         <label class="field"><span>项目名称</span><input id="assistant-project-name" maxlength="80" required placeholder="例如：本地助手"></label>
         <div class="field"><span id="assistant-project-folders-label">代码仓库目录</span><div class="assistant-project-folders" role="group" aria-labelledby="assistant-project-folders-label"><ul class="assistant-project-folder-list" id="assistant-project-folder-list" aria-label="已添加的代码仓库目录"></ul><button class="assistant-project-folder-add" id="assistant-project-pick-directory" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11V7a2 2 0 0 0-2-2h-6l-2-2H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h8M2 9h18M18 15v6m-3-3h6"/></svg><span>添加目录</span></button></div></div>
+        <div class="field project-run-configs">
+          <div><strong>运行配置</strong><button type="button" class="log-text-button" id="project-run-add">＋ 添加命令</button></div>
+          <div id="project-run-rows"></div>
+          <small>可选。命令在首个仓库目录执行，每次运行一条。请仅添加可信命令。</small>
+        </div>
+        <label class="field"><span>默认智能体或协作编排</span><select id="assistant-project-default-target"><option value="project">通用助手</option></select><small>仅用于此项目的新对话，已有对话保留原来的选择。</small></label>
         <label class="field"><span>关联知识记忆</span><select id="assistant-project-memory"><option value="">仅使用全局记忆</option></select></label>
         <div class="field"><span id="assistant-project-knowledge-label">本地知识库</span><select id="assistant-project-knowledge-mode" aria-labelledby="assistant-project-knowledge-label"><option value="none">不关联本地知识库</option><option value="all">使用智能配置中的全部本地知识库</option><option value="selected">选择项目需要的本地知识库</option></select><div class="assistant-project-knowledge-options" id="assistant-project-knowledge-options" role="group" aria-labelledby="assistant-project-knowledge-label" hidden></div><small id="assistant-project-knowledge-hint">来源于智能配置，开发时根据问题按需只读查阅。</small></div>
         <p class="assistant-project-dialog-hint">建议把明确的规则放进知识记忆，把详细文档和示例放进本地知识库。</p>

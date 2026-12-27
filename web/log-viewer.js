@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  if (window.embeddedTool && window.embeddedTool !== 'logs') return;
   const byId = (id) => document.getElementById(`log-${id}`);
   const page = byId('page');
   if (!page) return;

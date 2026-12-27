@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  if (window.embeddedTool && window.embeddedTool !== 'json') return;
   const input = document.getElementById('json-input');
   const status = document.getElementById('json-status');
   const tabsElement = document.getElementById('json-tabs');

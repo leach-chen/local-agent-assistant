@@ -91,3 +91,40 @@ test('settings store accepts current keys without persisting unknown or retired 
     assert.equal(Object.hasOwn(saved, 'unusedTestOption'), false);
   } finally { store.close(); }
 });
+
+test('version five projects and backups default to general assistant and retain saved role choices', t => {
+  const root = directory(t);
+  const old = new ExecutionStore(root);
+  const project = old.saveAssistantProject({ name: 'demo', directory: root });
+  old.db.exec('ALTER TABLE assistant_projects DROP COLUMN default_assistant_target');
+  old.db.pragma('user_version = 5');
+  const backup = createDataBackup({ store: old, directory: root });
+  old.close();
+  const store = new ExecutionStore(root);
+  try {
+    assert.equal(store.getAssistantProject(project.id).defaultAssistantTarget, 'project');
+    const table = parseDataBackup(backup, store).database.tables.find(item => item.name === 'assistant_projects');
+    assert.equal(table.rows[0].default_assistant_target, 'project');
+    const agent = store.saveAssistantAgent({ name: '研发助手', instructions: '开发功能' });
+    store.saveAssistantProject({ ...project, defaultAssistantTarget: agent.id });
+    assert.equal(store.saveAssistantProject({ id: project.id, name: 'renamed', directory: root }).defaultAssistantTarget, agent.id);
+    assert.throws(() => store.saveAssistantProject({ ...project, defaultAssistantTarget: 'missing' }), /不存在或已停用/);
+  } finally { store.close(); }
+});
+
+test('version four projects retain their command after database and backup upgrades', t => {
+  const root = directory(t);
+  const old = new ExecutionStore(root);
+  const project = old.saveAssistantProject({ name: 'demo', directory: root });
+  old.db.exec("ALTER TABLE assistant_projects DROP COLUMN run_configs_json; ALTER TABLE assistant_projects ADD COLUMN run_command TEXT NOT NULL DEFAULT ''; UPDATE assistant_projects SET run_command = 'npm run dev';");
+  old.db.pragma('user_version = 4');
+  const backup = createDataBackup({ store: old, directory: root });
+  old.close();
+  const store = new ExecutionStore(root);
+  try {
+    const configs = [{ name: '运行项目', command: 'npm run dev' }];
+    assert.deepEqual(store.getAssistantProject(project.id).runConfigs, configs);
+    const table = parseDataBackup(backup, store).database.tables.find(item => item.name === 'assistant_projects');
+    assert.deepEqual(JSON.parse(table.rows[0].run_configs_json), configs);
+  } finally { store.close(); }
+});

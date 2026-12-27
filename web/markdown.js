@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  if (window.embeddedTool && window.embeddedTool !== 'markdown') return;
   const input = document.getElementById('markdown-input');
   const titleInput = document.getElementById('markdown-title');
   const preview = document.getElementById('markdown-preview');

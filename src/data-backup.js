@@ -149,10 +149,23 @@ function parseDataBackup(buffer, store) {
   if (typeof checksum !== 'string' || checksum !== sha256(JSON.stringify(payload))) throw new Error('备份文件校验失败，文件可能已损坏或被修改');
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
-  if (currentSchemaVersion === 2 && backup.database?.schemaVersion === 1 && Array.isArray(backup.database.tables)
-    && !backup.database.tables.some(table => ['assistant_chats', 'assistant_chat_messages'].includes(table?.name))) {
-    backup.database.tables.push({ name: 'assistant_chats', rows: [] }, { name: 'assistant_chat_messages', rows: [] });
-    backup.database.schemaVersion = 2;
+  const database = backup.database;
+  if (currentSchemaVersion === 6 && [1, 2, 3, 4, 5].includes(database?.schemaVersion) && Array.isArray(database.tables)) {
+    const addTable = name => {
+      if (!database.tables.some(table => table?.name === name)) database.tables.push({ name, rows: [] });
+    };
+    if (database.schemaVersion === 1) ['assistant_chats', 'assistant_chat_messages'].forEach(addTable);
+    if (database.schemaVersion <= 2) ['text_workspace_documents', 'text_workspace_meta'].forEach(addTable);
+    const projects = database.tables.find(table => table?.name === 'assistant_projects');
+    if (Array.isArray(projects?.rows)) for (const row of projects.rows) {
+      if (!isPlainObject(row)) continue;
+      row.default_assistant_target = 'project';
+      if (!Object.hasOwn(row, 'run_command')) continue;
+      if (typeof row.run_command !== 'string') throw new Error('备份中的运行命令无效');
+      row.run_configs_json = JSON.stringify(row.run_command ? [{ name: '运行项目', command: row.run_command }] : []);
+      delete row.run_command;
+    }
+    database.schemaVersion = currentSchemaVersion;
   }
   if (!backup.database || backup.database.schemaVersion !== currentSchemaVersion || !Array.isArray(backup.database.tables)) {
     throw new Error(`备份数据库版本不兼容，当前需要版本 ${currentSchemaVersion}`);

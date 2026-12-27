@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  if (window.embeddedTool && window.embeddedTool !== 'assistant-agents') return;
   const byId = id => document.getElementById(id);
   if (!byId('assistant-agent-list')) return;
   const CUSTOM_MODEL = '__custom__';
@@ -30,9 +31,7 @@
   }
   window.loadAssistantAgents = load;
 
-  function renderAssistantTargetOptions(targets) {
-    const select = byId('assistant-target-select');
-    const value = select.value;
+  function fillAssistantTargets(select, targets, value) {
     select.replaceChildren(new Option('通用助手', 'project'));
     for (const kind of ['agent', 'orchestration']) {
       const options = targets.filter(agent => agent.kind === kind);
@@ -41,8 +40,20 @@
       for (const agent of options) group.append(new Option(agent.name, agent.id));
       select.append(group);
     }
-    const valid = [...select.options].some(option => option.value === value);
-    select.value = valid ? value : 'project';
+    select.value = value || 'project';
+    if (select.selectedIndex < 0) {
+      const unavailable = new Option('已停用或删除，请重新选择', value);
+      unavailable.disabled = true;
+      unavailable.dataset.unavailableTarget = 'true';
+      select.append(unavailable);
+      select.value = value;
+    }
+  }
+  window.fillAssistantTargets = fillAssistantTargets;
+
+  function renderAssistantTargetOptions(targets) {
+    const select = byId('assistant-target-select');
+    fillAssistantTargets(select, targets, select.value);
     select.dataset.targetsLoaded = 'true';
     delete select.dataset.targetsError;
     window.dispatchEvent(new Event('assistant-targets-updated'));
@@ -52,6 +63,7 @@
     try {
       const data = await request('/api/assistant/targets');
       renderAssistantTargetOptions(data.targets || []);
+      return data.targets || [];
     } catch {
       byId('assistant-target-select').dataset.targetsError = 'true';
       window.dispatchEvent(new Event('assistant-targets-updated'));

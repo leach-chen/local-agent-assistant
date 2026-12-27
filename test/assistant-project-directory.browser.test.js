@@ -22,6 +22,8 @@ test('created assistant projects open their directories from the current project
     listener: { client: null, async start() {}, async stop() {} } });
   app.automation.saveSettings({ knowledgeBases: [{ path: primary, description: '研发规范' }, { path: secondary, description: '其他项目资料' }] });
   const knowledge = knowledgeChoices(app.automation.getSettings());
+  const agent = app.automation.saveAssistantAgent({ name: '研发助手', instructions: '开发功能' });
+  const flow = app.automation.saveAssistantAgent({ name: '交付流程', kind: 'orchestration', steps: [{ agentId: agent.id, prompt: '完成需求' }] });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ headless: true, executablePath: executable });
   t.after(async () => {
@@ -41,7 +43,12 @@ test('created assistant projects open their directories from the current project
   await page.locator('#assistant-project-add').click();
   await page.locator('#assistant-project-name').fill('目录跳转测试');
   assert.equal(await page.locator('#assistant-project-dialog textarea').count(), 0);
-  assert.equal(await page.locator('#assistant-project-default-target').count(), 0);
+  const target = page.locator('#assistant-project-default-target');
+  const chatTarget = page.locator('#assistant-target-select');
+  await page.locator('#assistant-project-default-target:enabled').waitFor();
+  assert.equal(await target.inputValue(), 'project');
+  assert.deepEqual(await target.locator('option').allTextContents(), ['通用助手', '研发助手', '交付流程']);
+  await target.selectOption(agent.id);
   assert.equal(await page.locator('#assistant-project-knowledge-mode').inputValue(), 'none');
   assert.equal(await page.locator('#assistant-project-knowledge-mode option').first().textContent(), '不关联本地知识库');
   await page.locator('#assistant-project-form button[type="submit"]').click();
@@ -59,6 +66,7 @@ test('created assistant projects open their directories from the current project
   await page.locator('#assistant-project-form button[type="submit"]').click();
   await page.locator('#assistant-project-dialog').waitFor({ state: 'hidden' });
   const header = page.locator('.assistant-project-group-header').filter({ hasText: '目录跳转测试' });
+  await page.waitForFunction(id => document.querySelector('#assistant-target-select').value === id, agent.id);
   const expanded = await header.getAttribute('aria-expanded');
   await header.locator('.assistant-project-more').click();
   const menuItems = await header.locator('.assistant-conversation-menu button').allTextContents();
@@ -87,6 +95,8 @@ test('created assistant projects open their directories from the current project
     await page.locator('#assistant-project-dialog').waitFor();
   };
   await editProject();
+  await page.locator('#assistant-project-default-target:enabled').waitFor();
+  assert.equal(await target.inputValue(), agent.id);
   assert.equal(await page.locator('#assistant-project-knowledge-mode').inputValue(), 'selected');
   assert.equal(await page.locator(`#assistant-project-knowledge-options input[value="${knowledge[0].id}"]`).isChecked(), true);
   assert.equal(await page.locator(`#assistant-project-knowledge-options input[value="${knowledge[1].id}"]`).isChecked(), false);
@@ -101,11 +111,26 @@ test('created assistant projects open their directories from the current project
   assert.equal(await folderRows.first().locator('.assistant-project-folder-default').textContent(), '默认');
   await page.locator('#assistant-project-cancel').click();
   await editProject();
+  await target.selectOption(flow.id);
   assert.deepEqual(await folderRows.evaluateAll(rows => rows.map(row => row.title)), [primary, secondary], 'cancelled removals must not change the saved project');
   await folderRows.first().locator('.assistant-project-folder-remove').click();
   await page.locator('#assistant-project-form button[type="submit"]').click();
   await page.locator('#assistant-project-dialog').waitFor({ state: 'hidden' });
   const project = app.automation.listAssistantProjects()[0];
+  assert.equal(project.defaultAssistantTarget, flow.id);
+  await page.reload();
+  await page.waitForFunction(() => assistantHistory.ready && assistantProjectsLoaded);
+  await page.locator('#assistant-project-select').selectOption(project.id);
+  assert.equal(await chatTarget.inputValue(), flow.id);
+  await chatTarget.selectOption(agent.id);
+  await page.locator('#assistant-input').fill('保留这个会话的选择');
+  await page.locator('#assistant-new-chat').click();
+  assert.equal(await chatTarget.inputValue(), flow.id);
+  await chatTarget.selectOption('project');
+  await page.locator('#assistant-new-chat').click();
+  assert.equal(await chatTarget.inputValue(), flow.id);
+  await page.locator('.assistant-conversation-open').filter({ hasText: '保留这个会话的选择' }).click();
+  assert.equal(await chatTarget.inputValue(), agent.id);
   assert.deepEqual(project.knowledgeBaseIds, [knowledge[0].id]);
   assert.equal(project.directory, secondary);
   assert.deepEqual(project.repositories.map(repository => repository.path), [secondary]);

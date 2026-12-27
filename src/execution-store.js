@@ -53,6 +53,12 @@ const DEFAULT_SESSION_SETTINGS = Object.freeze({
   groupSessionMode: 'shared',
 });
 
+function parseAssistantProject({ runConfigsJson, ...project }) {
+  const runConfigs = JSON.parse(runConfigsJson);
+  return { ...project, runConfigs, runCommand: runConfigs[0]?.command || '',
+    repositories: JSON.parse(project.repositoriesJson || '[]'), knowledgeBaseIds: JSON.parse(project.knowledgeBaseIdsJson || 'null') };
+}
+
 class ExecutionStore {
   constructor(directory) {
     this.paths = appPaths(directory);
@@ -75,33 +81,30 @@ class ExecutionStore {
     const version = this.db.pragma('user_version', { simple: true });
     const applicationId = this.db.pragma('application_id', { simple: true });
     if (version === SCHEMA_VERSION && applicationId === APPLICATION_ID) return;
-    if (version === 1 && applicationId === APPLICATION_ID) {
+    if (version >= 1 && version < SCHEMA_VERSION && applicationId === APPLICATION_ID) {
       this.db.transaction(() => {
-        this.db.exec(ASSISTANT_HISTORY_SQL);
-        this.db.exec(`
-          CREATE TABLE text_workspace_documents (
+        if (version === 1) this.db.exec(ASSISTANT_HISTORY_SQL);
+        if (version <= 2) this.db.exec(`
+          CREATE TABLE IF NOT EXISTS text_workspace_documents (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, location_json TEXT NOT NULL DEFAULT '{}',
             state_json TEXT NOT NULL DEFAULT '{}', ai_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
           );
-          CREATE TABLE text_workspace_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-          CREATE INDEX text_workspace_documents_updated ON text_workspace_documents(updated_at DESC);
+          CREATE TABLE IF NOT EXISTS text_workspace_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE INDEX IF NOT EXISTS text_workspace_documents_updated ON text_workspace_documents(updated_at DESC);
         `);
-        this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
-      })();
-      return;
-    }
-    if (version === 2 && applicationId === APPLICATION_ID) {
-      this.db.transaction(() => {
-        this.db.exec(`
-          CREATE TABLE text_workspace_documents (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, location_json TEXT NOT NULL DEFAULT '{}',
-            state_json TEXT NOT NULL DEFAULT '{}', ai_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-          );
-          CREATE TABLE text_workspace_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-          CREATE INDEX text_workspace_documents_updated ON text_workspace_documents(updated_at DESC);
-        `);
+        const columns = this.db.pragma('table_info(assistant_projects)').map(row => row.name);
+        if (!columns.includes('default_assistant_target')) {
+          this.db.exec("ALTER TABLE assistant_projects ADD COLUMN default_assistant_target TEXT NOT NULL DEFAULT 'project'");
+        }
+        if (!columns.includes('run_configs_json')) {
+          this.db.exec("ALTER TABLE assistant_projects ADD COLUMN run_configs_json TEXT NOT NULL DEFAULT '[]'");
+          if (columns.includes('run_command')) {
+            this.db.exec(`UPDATE assistant_projects SET run_configs_json = json_array(json_object('name', '运行项目', 'command', run_command))
+              WHERE run_command != '';
+              ALTER TABLE assistant_projects DROP COLUMN run_command;`);
+          }
+        }
         this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
       })();
       return;
@@ -605,28 +608,32 @@ class ExecutionStore {
 
   listAssistantProjects() {
     return this.db.prepare(`
-      SELECT id, name, directory, memory_project_id AS memoryProjectId,
+      SELECT id, name, directory, memory_project_id AS memoryProjectId, default_assistant_target AS defaultAssistantTarget,
         (SELECT name FROM assistant_memory_projects WHERE id = assistant_projects.memory_project_id) AS memoryProjectName,
-        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, created_at AS createdAt, updated_at AS updatedAt,
+        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, run_configs_json AS runConfigsJson, created_at AS createdAt, updated_at AS updatedAt,
         last_used_at AS lastUsedAt
       FROM assistant_projects ORDER BY last_used_at DESC, updated_at DESC
-    `).all().map((project) => ({ ...project, repositories: JSON.parse(project.repositoriesJson || '[]'), knowledgeBaseIds: JSON.parse(project.knowledgeBaseIdsJson || 'null') }));
+    `).all().map(parseAssistantProject);
   }
 
   getAssistantProject(id) {
     const project = this.db.prepare(`
-      SELECT id, name, directory, memory_project_id AS memoryProjectId,
+      SELECT id, name, directory, memory_project_id AS memoryProjectId, default_assistant_target AS defaultAssistantTarget,
         (SELECT name FROM assistant_memory_projects WHERE id = assistant_projects.memory_project_id) AS memoryProjectName,
-        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, created_at AS createdAt, updated_at AS updatedAt,
+        repositories_json AS repositoriesJson, knowledge_base_ids_json AS knowledgeBaseIdsJson, run_configs_json AS runConfigsJson, created_at AS createdAt, updated_at AS updatedAt,
         last_used_at AS lastUsedAt
       FROM assistant_projects WHERE id = ?
     `).get(id);
-    return project ? { ...project, repositories: JSON.parse(project.repositoriesJson || '[]'), knowledgeBaseIds: JSON.parse(project.knowledgeBaseIdsJson || 'null') } : null;
+    return project ? parseAssistantProject(project) : null;
   }
 
-  saveAssistantProject({ id = randomUUID(), name, directory, repositories = [], memoryProjectId, knowledgeBaseIds }) {
+  saveAssistantProject({ id = randomUUID(), name, directory, repositories = [], memoryProjectId, knowledgeBaseIds, runCommand, runConfigs, defaultAssistantTarget }) {
     const now = new Date().toISOString();
-    const current = this.db.prepare('SELECT created_at AS createdAt, last_used_at AS lastUsedAt, memory_project_id AS memoryProjectId, knowledge_base_ids_json AS knowledgeBaseIdsJson FROM assistant_projects WHERE id = ?').get(id);
+    const current = this.db.prepare('SELECT created_at AS createdAt, last_used_at AS lastUsedAt, memory_project_id AS memoryProjectId, knowledge_base_ids_json AS knowledgeBaseIdsJson, run_configs_json AS runConfigsJson, default_assistant_target AS defaultAssistantTarget FROM assistant_projects WHERE id = ?').get(id);
+    if (defaultAssistantTarget === undefined) defaultAssistantTarget = current?.defaultAssistantTarget || 'project';
+    if (defaultAssistantTarget !== 'project' && defaultAssistantTarget !== current?.defaultAssistantTarget && !this.getAssistantAgent(defaultAssistantTarget)?.enabled) {
+      throw new Error('所选默认智能体或协作编排不存在或已停用，请重新选择');
+    }
     let knowledgeBaseIdsJson = current?.knowledgeBaseIdsJson || null;
     if (knowledgeBaseIds !== undefined) {
       if (knowledgeBaseIds !== null) {
@@ -638,14 +645,17 @@ class ExecutionStore {
       knowledgeBaseIdsJson = knowledgeBaseIds === null ? null : JSON.stringify([...new Set(knowledgeBaseIds)]);
     }
     memoryProjectId ??= current?.memoryProjectId || '';
+    if (runConfigs === undefined && runCommand !== undefined) runConfigs = runCommand ? [{ name: '运行项目', command: runCommand }] : [];
+    const runConfigsJson = runConfigs === undefined ? current?.runConfigsJson || '[]' : JSON.stringify(runConfigs);
     if (memoryProjectId && !this.getAssistantMemoryProject(memoryProjectId)) throw new Error('所选记忆项目不存在');
     this.db.prepare(`
-      INSERT INTO assistant_projects (id, name, directory, repositories_json, memory_project_id, knowledge_base_ids_json, created_at, updated_at, last_used_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO assistant_projects (id, name, directory, repositories_json, memory_project_id, knowledge_base_ids_json, run_configs_json, default_assistant_target, created_at, updated_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name, directory = excluded.directory, repositories_json = excluded.repositories_json,
-        memory_project_id = excluded.memory_project_id, knowledge_base_ids_json = excluded.knowledge_base_ids_json, updated_at = excluded.updated_at
-    `).run(id, name, directory, JSON.stringify(repositories), memoryProjectId, knowledgeBaseIdsJson, current?.createdAt || now, now, current?.lastUsedAt || now);
+        memory_project_id = excluded.memory_project_id, knowledge_base_ids_json = excluded.knowledge_base_ids_json, run_configs_json = excluded.run_configs_json,
+        default_assistant_target = excluded.default_assistant_target, updated_at = excluded.updated_at
+    `).run(id, name, directory, JSON.stringify(repositories), memoryProjectId, knowledgeBaseIdsJson, runConfigsJson, defaultAssistantTarget, current?.createdAt || now, now, current?.lastUsedAt || now);
     return this.getAssistantProject(id);
   }
 
