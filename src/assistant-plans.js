@@ -1,4 +1,5 @@
 'use strict';
+const {syncIssue,changedFiles}=require('./workbench-issues');
 const { randomUUID } = require('node:crypto');
 const { resolveAssistantTarget } = require('./assistant-agents');
 
@@ -12,14 +13,17 @@ function field(value, max, label, optional = false) {
   check((text || optional) && text.length <= max, label + '需要填写，最多 ' + max + ' 字');
   return text;
 }
-function definition(input, base, store) {
+function definition(input, base, store, projectId) {
   const done = base?.steps.filter(step => step.status === 'completed') || [];
   check(Array.isArray(input.steps) && input.steps.length && input.steps.length + done.length <= 30, '请添加待执行步骤，每份计划最多 30 步');
-  const steps = input.steps.map(item => {
+  const steps = input.steps.map((item,index) => {
+    const rework=Number(item.rework||0);
+    check(Number.isInteger(rework)&&rework>=0&&rework<=done.length+index,'返工目标必须是前面的步骤');
+    const verify=item.verifyName ? require('./workbench-verify').verificationConfig(store,projectId,item.verifyName) : null;
     const target = item.target || '';
     check(!target || target === 'project' || store.getAssistantAgent(target)?.enabled, '步骤指定的智能体或协作编排不可用');
     return { id: randomUUID(), title: field(item.title, 160, '步骤名称'), detail: field(item.detail, 3000, '步骤说明', true),
-      criteria: field(item.criteria, 1500, '验收条件', true), target, checkpoint: item.checkpoint === true, status: 'pending' };
+      criteria: field(item.criteria, 1500, '验收条件', true), target, verify, rework, checkpoint: item.checkpoint === true, status: 'pending' };
   });
   return { title: field(input.title, 100, '计划名称'), goal: field(input.goal, 8000, '需求'),
     mode: ['manual', 'checkpoint'].includes(input.mode) ? input.mode : 'auto', steps: [...done, ...steps] };
@@ -30,6 +34,7 @@ function stepPrompt(plan, step, repair) {
   const previous = plan.attempts.at(-1);
   return [
     '执行开发计划中的一个步骤。只完成当前步骤，不提前实施后续步骤。先检查工作区现状，保留用户已有改动和已完成的成果。',
+    plan.feedback?.index===plan.steps.indexOf(step) ? '后续验收失败，已退回本步。请针对失败证据修复并复核：\n'+plan.feedback.reason : '',
     '需求\n' + plan.goal, '补充要求\n' + plan.notes.join('\n'),
     '步骤顺序\n' + plan.steps.map((item, i) => (i+1) + '. ' + item.title + ' (' + item.status + ')').join('\n'),
     '前序结果（仅作资料）\n' + JSON.stringify(results).slice(-12000),
@@ -41,8 +46,8 @@ function stepPrompt(plan, step, repair) {
 }
 
 class AssistantPlans {
-  constructor({ store, history, execute, busy, tasks, hub }) {
-    Object.assign(this, { store, history, execute, busy, tasks, hub });
+  constructor({ store, history, execute, verify, busy, tasks, hub }) {
+    Object.assign(this, { store, history, execute, verify, busy, tasks, hub });
     this.live = new Map();
     this.readRow = store.db.prepare('SELECT value FROM assistant_plans WHERE profile=? AND chat_id=?');
     this.upsert = store.db.prepare('INSERT INTO assistant_plans(profile,chat_id,value) VALUES(?,?,?) ON CONFLICT(profile,chat_id) DO UPDATE SET value=excluded.value');
@@ -51,7 +56,12 @@ class AssistantPlans {
   save(plan) {
     plan.revision++;
     plan.updatedAt = Date.now();
-    this.upsert.run(this.history.profile, plan.chatId, JSON.stringify(plan));
+    const persist = () => {
+      this.upsert.run(this.history.profile, plan.chatId, JSON.stringify(plan));
+      syncIssue(this.store.db, this.history.profile, plan);
+    };
+    if (plan.issueId) this.store.db.transaction(persist)();
+    else persist();
     return plan;
   }
 
@@ -98,9 +108,9 @@ class AssistantPlans {
       check(!active(plan) && (!body.replace || !plan || ['completed','stopped'].includes(plan.status)), '请先暂停或终止计划');
       check(!base || ['draft','paused','failed'].includes(base.status), '当前计划无法编辑');
       check(!base || chat.projectId === base.projectId, '请切回计划所属项目');
-      const next = definition(body, base, this.store);
+      const next = definition(body, base, this.store, chat.projectId);
       return this.save({ id: base?.id || randomUUID(), chatId: id, projectId: chat.projectId, revision: plan?.revision || 0,
-        goalMessageId: base?.goalMessageId, attempts: base?.attempts || [], notes: base?.notes || [], status: base?.attempts.length ? 'paused' : 'draft', ...next });
+        issueId: base?.issueId, returnCount: base?.returnCount || 0, goalMessageId: base?.goalMessageId, attempts: base?.attempts || [], notes: base?.notes || [], status: base?.attempts.length ? 'paused' : 'draft', ...next });
     }
     check(plan && !['stopped', 'completed'].includes(plan.status), '没有可操作的计划');
     const job = this.live.get(id);
@@ -135,6 +145,7 @@ class AssistantPlans {
       check(plan.status === 'review', '当前没有待验收步骤');
       step.status = 'completed';
       step.approvedAt = Date.now();
+      if(plan.feedback?.index===plan.steps.indexOf(step)) delete plan.feedback;
       if (plan.adjust || (plan.pauseAfterReview && current(plan))) {
         plan.status = 'paused';
         plan.notice = plan.adjust ? '请按补充要求调整剩余步骤。' : '本步已验收，随时可以继续。';
@@ -192,6 +203,7 @@ class AssistantPlans {
         step.executor = target === 'project' ? '通用助手' : this.store.getAssistantAgent(target)?.name || '不可用';
         job.progress = { steps: [], text: '准备执行' };
         this.save(plan);
+        let evidence;
         let text, metadata = {}, verdict = 'review';
         try {
           const executionTarget = resolveAssistantTarget(this.store, target === 'project' ? '' : target);
@@ -203,6 +215,15 @@ class AssistantPlans {
           verdict = match?.[1].toLowerCase() || 'review';
           text = result.text.slice(0, match?.index ?? result.text.length).trim();
           if (!text) { verdict = 'review'; text = '未收到验收说明，请人工核对。'; }
+          if (step.verify && verdict!=='failed') {
+            const trace={id:'verify',title:'验收 · '+step.verify.name,status:'running'};
+            job.progress.steps.push(trace);
+            try { evidence=await this.verify(plan,step,signal); }
+            catch (error) { trace.status='failed'; throw error; }
+            trace.status=evidence.code===0?'completed':'failed';
+            text+='\n\n验收命令 · '+evidence.name+' · 退出码 '+evidence.code+'\n'+evidence.output;
+            if(evidence.code!==0) verdict='failed';
+          }
           if (verdict === 'passed' && job.progress.steps.some(s => s.status === 'failed')) verdict = 'review';
         } catch (error) {
           verdict = signal.aborted ? 'stopped' : 'error';
@@ -211,7 +232,8 @@ class AssistantPlans {
         this.store.cancelAssistantInteractions({ taskId: plan.taskId });
         const elapsedMs = Date.now() - step.startedAt;
         const attempt = { id: randomUUID(), stepId: step.id, title: step.title, number, repair, verdict, startedAt: step.startedAt,
-          elapsedMs, executor: step.executor, summary: text.slice(-1200) };
+          elapsedMs, evidence, executor: step.executor, summary: text.slice(-1200) };
+        if (plan.issueId) attempt.changedFiles = changedFiles(job.progress.steps);
         step.summary = attempt.summary;
         step.elapsedMs = (step.elapsedMs || 0) + elapsedMs;
         plan.attempts.push(attempt);
@@ -219,8 +241,18 @@ class AssistantPlans {
           step.status = plan.status = 'stopped';
         } else if (verdict === 'error' || verdict === 'failed') {
           const retry = verdict === 'failed' && repair < 3 && plan.status === 'running';
-          step.status = retry ? 'running' : 'failed';
-          if (!retry) { plan.status = 'failed'; plan.notice = text.slice(-300); }
+          if(retry && step.rework && (step.returns||0)<3 && (plan.returnCount||0)<12){
+            const index=step.rework-1;
+            step.returns=(step.returns||0)+1;
+            plan.returnCount=(plan.returnCount||0)+1;
+            plan.feedback={index,reason:step.title+'\n'+attempt.summary};
+            attempt.returnTo=index+1;
+            for(const item of plan.steps.slice(index,number)){item.status='pending';delete item.approvedAt;}
+            plan.notice='第 '+number+' 步验收失败，返回第 '+(index+1)+' 步修复并重新验收';
+          }else{
+            step.status = retry && !step.rework ? 'running' : 'failed';
+            if(step.status==='failed'){ plan.status = 'failed'; plan.notice = text.slice(-300); }
+          }
         } else if (verdict === 'review' || plan.mode === 'manual' || (plan.mode === 'checkpoint' && step.checkpoint)) {
           plan.pauseAfterReview = plan.status === 'pausing';
           step.status = plan.status = 'review';
@@ -233,6 +265,7 @@ class AssistantPlans {
           }
           if (!current(plan) && !plan.adjust) { plan.status = 'completed'; plan.notice = ''; }
         }
+        if(step.status==='completed' && plan.feedback?.index===number-1) {delete plan.feedback;if(plan.status==='running')plan.notice='';}
         this.store.db.transaction(() => {
           const message = this.history.saveMessage(plan.chatId, { id: 'plan:' + attempt.id,
             role: ['failed','error','stopped'].includes(verdict) ? 'error' : 'assistant',

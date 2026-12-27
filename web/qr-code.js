@@ -280,5 +280,15 @@
   }
 
   addButton.addEventListener('click', () => void createItem());
-  void loadItems();
+  const ready=loadItems();
+  window.workbenchQr=async text=>{
+    await ready;
+    let item=items.find(i=>!i.contentInput.value);
+    if(!item){ await createItem();item=items.find(i=>!i.contentInput.value); }
+    if(!item)throw Error('请先移除一个二维码');
+    item.contentInput.value=text;
+    await saveItem(item);
+    await generatePreview(item);
+    item.contentInput.scrollIntoView({block:'nearest'});
+  };
 })();

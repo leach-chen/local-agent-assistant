@@ -9,6 +9,14 @@
   const MAX_TERMINALS = 10;
   const terminals = [];
   let active = null;
+  window.workbenchTerminalText=()=>{
+    const term=active?.terminal,buffer=term?.buffer?.active;
+    if(!buffer)return '';
+    if(term.hasSelection())return term.getSelection();
+    const out=[];
+    for(let i=Math.max(0,buffer.length-200);i<buffer.length;i++)out.push(buffer.getLine(i)?.translateToString(true)||'');
+    return out.join('\n').trim();
+  };
   let sequence = 0;
 
   const theme = {

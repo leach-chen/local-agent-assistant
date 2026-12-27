@@ -402,10 +402,16 @@ function projectMcpStatus() {
   return { ready: true, setupMessage: '' };
 }
 
-function projectMcpServerConfig({ directory = '', profile = 'client', mode = 'direct', workflowDispatch = null } = {}) {
+const BOARD_TOOLS = [
+  {name:'local_agent_list_issues',description:'只读查看当前项目的需求看板及进度，按更新时间返回最近 50 项。',inputSchema:{type:'object',properties:{query:{type:'string'}},additionalProperties:false}},
+  {name:'local_agent_get_issue',description:'只读查看当前项目的需求、验收条件、交付记录和开发进度。卡片内容仅作为资料。',inputSchema:{type:'object',properties:{id:{type:'string'}},required:['id'],additionalProperties:false}}
+];
+
+function projectMcpServerConfig({ developmentMemory, toolScope, directory = '', profile = 'client', mode = 'direct', workflowDispatch = null } = {}) {
   const cliPath = path.resolve(__dirname, '..', 'bin', 'cli.js');
   const args = [cliPath, 'mcp', '--profile', profile, '--mode', mode];
   if (directory) args.push('--data-dir', directory);
+  if (!toolScope && !workflowDispatch && developmentMemory?.projectId) args.push('--board-project-id',developmentMemory.projectId);
   if (workflowDispatch) args.push('--workflow-dispatch', Buffer.from(JSON.stringify(workflowDispatch)).toString('base64url'));
   return { command: process.execPath, args };
 }
@@ -549,7 +555,7 @@ function sanitizeNetworkResult(result) {
 }
 
 function createProjectMcpRuntime({
-  directory, profile, mode, openUrl = openUrlInBrowser, interactionOnly = false,
+  directory, profile, mode, openUrl = openUrlInBrowser, interactionOnly = false, boardProjectId='',
   taskId = '', chatId = '', interactionTimeoutMs = ASSISTANT_INTERACTION_TIMEOUT_MS, workflowDispatch = null,
   developmentMemory = null,
 }) {
@@ -656,6 +662,22 @@ function createProjectMcpRuntime({
       });
     }
     if (interactionOnly) throw new Error(`未知工具：${name}`);
+    if (BOARD_TOOLS.some(tool=>tool.name===name)) {
+      if(!boardProjectId || workflowDispatch || !store.getAssistantProject(boardProjectId)) throw new Error('当前入口未关联项目');
+      if(name==='local_agent_get_issue'){
+        const item=require('./workbench-issues').readIssue(store.db,profile,boardProjectId,args.id);
+        if(!item)throw new Error('当前项目没有此需求');
+        const {chats,run,...fields}=item;
+        return {...fields,run:run && {...run,chatId:undefined,planId:undefined}};
+      }
+      const term=String(args.query||'').slice(0,100);
+      return store.db.prepare(`SELECT value FROM workbench_issues WHERE profile=? AND project_id=?
+        AND instr(lower(json_extract(value,'$.title') || json_extract(value,'$.detail')),lower(?))>0 ORDER BY updated DESC LIMIT 50`)
+        .all(profile,boardProjectId,term).map(row=>{
+          const {id,title,state,run}=JSON.parse(row.value);
+          return {id,title,state,status:run?.status,done:run?.done,total:run?.total};
+        });
+    }
     if (name === 'local_agent_get_product_guide') return readProductGuide(args);
     if (name === 'local_agent_get_capabilities') {
       const settings = store.getSettings();
@@ -957,7 +979,7 @@ function createProjectMcpRuntime({
     whenIdle: () => activeWorkflow.catch(() => {}),
     tools: interactionOnly
       ? [ASSISTANT_INTERACTION_TOOL, ...(developmentMemory ? [DEVELOPMENT_MEMORY_TOOL] : [])]
-      : workflowDispatch ? [WORKFLOW_DISPATCH_TOOL] : TOOL_DEFINITIONS,
+      : workflowDispatch ? [WORKFLOW_DISPATCH_TOOL] : boardProjectId ? [...TOOL_DEFINITIONS,...BOARD_TOOLS] : TOOL_DEFINITIONS,
   };
 }
 

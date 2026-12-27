@@ -179,7 +179,7 @@ test('workbench runs selected saved commands with a non-modal log panel and stop
   await page.reload();
   await page.locator('#assistant-project-select').selectOption(project.id);
   await page.locator('#assistant-workbench-project').click();
-  assert.equal(await page.locator('#project-run-rows input').last().inputValue(), project.runCommand);
+  assert.equal(await page.getByLabel('运行命令',{exact:true}).last().inputValue(), project.runCommand);
   await page.locator('#project-run-add').click();
   await page.getByLabel('配置名称', { exact: true }).last().fill('本地服务');
   await page.getByLabel('运行命令', { exact: true }).last().fill('node -e "console.log(456);setTimeout(()=>{},30000)"');
@@ -193,6 +193,7 @@ test('workbench runs selected saved commands with a non-modal log panel and stop
   const start = page.locator('#assistant-project-run-button');
   await start.click();
   await page.locator('#assistant-project-run-output').filter({ hasText: '456' }).waitFor();
+  assert.ok(await page.locator('#assistant-project-preview.running').isVisible());
   const panel = page.locator('#assistant-project-run-panel');
   const initial = await panel.boundingBox();
   await page.locator('#project-run-resizer').press('ArrowUp');
@@ -204,6 +205,7 @@ test('workbench runs selected saved commands with a non-modal log panel and stop
   assert.ok(await panel.isVisible());
   await page.locator('#assistant-project-run-stop').click();
   await page.locator('#assistant-project-run-status').filter({ hasText: '已停止' }).waitFor();
+  assert.equal(await page.locator('#assistant-project-preview.running').count(), 0);
   await page.locator('#project-run-toggle').click();
   await page.locator('#project-run-options button').first().click();
   await start.click();
@@ -444,6 +446,12 @@ test('tool groups remember collapse independently and remain available in the na
   assert.deepEqual(await groups.locator('summary').allTextContents(), names);
   assert.deepEqual(await states(), [true, true, true]);
   assert.deepEqual(await groups.first().locator('strong').allTextContents(), ['智能配置', '智能体配置', '知识记忆']);
+  assert.deepEqual(await groups.nth(1).locator('strong').allTextContents(), [
+    '本地控制', '文本工具', 'MD文档', '网址导航', '用户收藏', '问题沉淀', '网络请求', '需求看板',
+  ]);
+  assert.deepEqual((await groups.last().locator('strong').allTextContents()).slice(0, 2), [
+    '本机终端', '本机目录',
+  ]);
   await groups.first().locator('summary').click();
   await groups.last().locator('summary').press('Enter');
   await page.reload();
@@ -454,7 +462,7 @@ test('tool groups remember collapse independently and remain available in the na
   await page.locator('#assistant-tool-add').click();
   const menu = page.locator('#assistant-tool-menu');
   assert.deepEqual(await menu.locator('strong').allTextContents(), names);
-  assert.equal(await menu.locator('button').count(), 17);
+  assert.equal(await menu.locator('button').count(), 18);
   assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
   await menu.locator('[data-tool="console"]').click();
   await page.locator('iframe[data-tool="console"]').waitFor();
@@ -471,7 +479,7 @@ test('narrow drawer lists all tool groups and scrolls to the active tab', browse
   await page.locator('#assistant-all-tools button').filter({ hasText: '知识记忆' }).click();
   const tabs = drawer.locator('#assistant-tool-tabs');
   const all = await page.locator('#assistant-all-tools button strong').allTextContents();
-  assert.equal(all.length, 17);
+  assert.equal(all.length, 18);
   assert.deepEqual(await tabs.getByRole('tab').allTextContents(), all);
   await tabs.hover();
   await page.mouse.wheel(0, 220);

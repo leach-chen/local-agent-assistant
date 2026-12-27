@@ -20,6 +20,9 @@
   byId('wrap').checked = wrapLines;
   page.classList.toggle('log-wrap', wrapLines);
   const viewport = byId('viewport');
+  window.workbenchText=()=>active?.editing && active.editor
+    ? active.editor.selectedText() || active.editor.view.state.doc.toString()
+    : viewport.innerText;
   const track = byId('track');
   const rows = byId('rows');
   const resultViewport = byId('results-viewport');

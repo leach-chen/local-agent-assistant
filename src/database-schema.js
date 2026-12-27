@@ -1,7 +1,11 @@
 'use strict';
 
-const SCHEMA_VERSION = 7;
-const PLAN_SQL = `CREATE TABLE IF NOT EXISTS assistant_plans (
+const SCHEMA_VERSION = 8;
+const PLAN_SQL = `CREATE TABLE IF NOT EXISTS workbench_issues (
+  profile TEXT NOT NULL, project_id TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, updated INTEGER NOT NULL,
+  PRIMARY KEY(profile,project_id,id)
+);
+CREATE TABLE IF NOT EXISTS assistant_plans (
   profile TEXT NOT NULL, chat_id TEXT NOT NULL, value TEXT NOT NULL,
   PRIMARY KEY (profile, chat_id)
 );`;

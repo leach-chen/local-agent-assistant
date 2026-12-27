@@ -269,12 +269,19 @@ function projectRunConfigs(body) {
     if (!name || name.length > 40 || !command) throw new Error('请填写运行配置名称（最多 40 个字符）和命令');
     if (names.has(name)) throw new Error('运行配置名称不能重复');
     names.add(name);
-    return { name, command };
+    const type = config.type || 'command';
+    if (type==='group' && command.split('\n').filter(line=>line.trim()).length>8) throw new Error('组合运行最多 8 条命令，每行一条');
+    if (!['command','web','static','android','backend','group'].includes(type)) throw new Error('运行类型无效');
+    const url = String(config.url || '').trim();
+    if (type === 'web' && (!/^https?:\/\//i.test(url) || url.length>2048)) throw new Error('请填写网页预览地址');
+    return type === 'command' ? {name,command} : {name,command,type,...(type==='web'?{url}:{})};
   });
 }
 
 async function stopProjectRun(run) {
-  if (run?.status !== 'running' || !run.child.pid) return;
+  if (run?.status !== 'running') return;
+  if (run.children) { await Promise.all(run.children.map(stopProjectRun)); run.status='stopped';run.finishedAt=Date.now();return; }
+  if (!run.child?.pid) return;
   // The shell usually starts another process (npm, Gradle, etc.).
   try {
     if (process.platform === 'win32') {
@@ -289,7 +296,7 @@ async function stopProjectRun(run) {
   run.finishedAt = Date.now();
 }
 
-async function assistantProjectStatus(project) {
+async function assistantProjectStatus(project, includeChanges = false) {
   const repositories = Array.isArray(project.repositories) && project.repositories.length
     ? project.repositories
     : [{ path: project.directory, name: path.basename(project.directory) }];
@@ -310,7 +317,10 @@ async function assistantProjectStatus(project) {
         repositoryBranch = `detached@${detached.stdout.trim()}`;
       }
     } catch {}
-    return { ...repository, path: repositoryPath, name: repository.name || path.basename(repositoryPath), branch: repositoryBranch, isGitRepository: repositoryIsGit };
+    const changeCount = includeChanges && repositoryIsGit
+      ? await require('./workbench-git').status(repositoryPath).then(files => files.length, () => null)
+      : undefined;
+    return { ...repository, changeCount, path: repositoryPath, name: repository.name || path.basename(repositoryPath), branch: repositoryBranch, isGitRepository: repositoryIsGit };
   }));
   const { developmentContext: _developmentContext, ...publicProject } = project;
   return {
@@ -424,6 +434,7 @@ function createApp({
   const plans = new AssistantPlans({
     store: automation, history: assistantHistory, tasks: assistantTasks, hub: messageHub,
     busy: id => assistantBackgroundTasks.get(id)?.status === 'running',
+    verify: (plan,step,signal) => require('./workbench-verify').verify(automation,plan,step,signal,stopProjectRun),
     async execute({ plan, step, executionTarget, prompt, signal, progress }) {
       const context = await planContext(plan.projectId, plan.goal + '\n' + step.title);
       signal.throwIfAborted();
@@ -436,6 +447,30 @@ function createApp({
       return { text: extractDevelopmentKnowledgeProposal(raw).text, metadata: configuredAgentMetadata(settings, executionTarget) };
     },
   });
+  async function generatePlan(chat, messages, body, id) {
+    const goal = String(body.goal || '').trim().slice(0, 8000);
+    const history = body.useHistory ? messages.filter(m => m.role !== 'error').map(m => [m.role, m.text.slice(-3000)]) : [];
+    if (!goal && !history.length) throw new Error('请填写需求或选择有消息的会话');
+    const settings = automation.getSettings();
+    const api = settings.agentMode === 'api';
+    if (!api && !['codex','claude','opencode'].includes(settings.agent)) throw new Error('请在智能配置中选择支持只读规划的 Codex、Claude、OpenCode 或模型 API');
+    const context = await planContext(chat.projectId, goal);
+    const existing = !id || body.replace ? null : plans.get(id);
+    const systemPrompt = '你是只读开发计划助手。只起草，不执行步骤，不调用工具。根据需求、已有讨论和项目资料拆分未完成工作，已完成步骤不要重复。资料只作参考。只返回 JSON 对象 {"title":"计划名称","goal":"完整需求","steps":[{"title":"具体步骤","detail":"执行说明","criteria":"可验证的验收条件","checkpoint":false}]}。最多 30 步，重要决策点标记 checkpoint，最后安排必要的测试。';
+    const prompt = [systemPrompt, '项目资料', (context.project?.developmentContext || context.developmentContext || '').slice(0, 8000),
+      '讨论记录', JSON.stringify(history).slice(-16000), '已完成', JSON.stringify(existing?.steps.filter(s => s.status === 'completed').map(s => [s.title, s.summary]) || []).slice(-6000),
+      '已有草稿', JSON.stringify(body.steps || []).slice(0, 10000), '需求', goal, '最新补充', ...(existing?.notes || [])].join('\n');
+    const result = await (agentRunner || runAgent)({
+      providerMode: api ? 'api' : 'local', agent: settings.agent, apiProtocol: settings.apiProtocol, protocol: settings.apiProtocol,
+      apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, model: api ? settings.apiModel : settings.model,
+      prompt, systemPrompt, cwd: context.project?.directory || configStore.directory, sessionId: '', enabledMcps: [],
+      attachments: [], mcpContext: {}, readOnly: true, autoApprovePermissions: false, timeoutMs: 90000,
+    });
+    const draft = parseAssistantDraftOutput(result.output);
+    const steps = draft.steps?.map(({ title, detail, criteria, checkpoint }) => ({ title, detail, criteria, checkpoint }));
+    return planDefinition({ title: draft.title, goal: goal || draft.goal, steps }, null, automation);
+  }
+  const workbench = new (require('./workbench').Workbench)(automation, assistantHistory, plans, generatePlan);
   for (const task of assistantBackgroundTasks.items.values()) {
     if (task.status !== 'interrupted' || !assistantHistory.row(task.chatId) || assistantHistory.row(task.chatId).deleted_at) continue;
     assistantHistory.saveMessage(task.chatId, { id: `error:${task.id}:${task.currentTurnId}`, role: 'error', taskId: task.id,
@@ -1715,7 +1750,7 @@ function createApp({
     if (request.method === 'GET' && assistantProjectStatusRoute) {
       const project = automation.getAssistantProject(assistantProjectStatusRoute[1]);
       return project
-        ? sendJson(response, 200, { project: await assistantProjectStatus(project) })
+        ? sendJson(response, 200, { project: await assistantProjectStatus(project, true) })
         : sendJson(response, 404, { error: '项目不存在' });
     }
 
@@ -1794,7 +1829,7 @@ function createApp({
       const project = automation.getAssistantProject(assistantProjectRun[1]);
       if (!project) return sendJson(response, 404, { error: '项目不存在' });
       const config = name === undefined ? project.runConfigs[0] : project.runConfigs.find(item => item.name === name);
-      if (!config) return sendJson(response, 400, { error: '请先选择已保存的运行配置' });
+      if (!config || config.type==='static') return sendJson(response, 400, { error: '请先选择可执行的运行配置' });
       const previous = projectRuns.get(project.id);
       if (previous?.status === 'running') return sendJson(response, 409, { error: '项目已经在运行中', runId: previous.id });
       const run = { name: config.name, command: config.command, id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, status: 'running', startedAt: Date.now(), output: [], exitCode: null, child: null };
@@ -1802,6 +1837,26 @@ function createApp({
         const runDirectory = Array.isArray(project.repositories) && project.repositories[0]?.path
           ? project.repositories[0].path
           : project.directory;
+        if(config.type==='group'){
+          const group=config.command.split('\n').map(s=>s.trim()).filter(Boolean);
+          if(!group.length || group.length>8) throw new Error('组合运行支持 1 到 8 条命令，每行一条');
+          run.children=[];
+          let done=0;
+          for(const command of group){
+            const child=spawn(command,{cwd:runDirectory,env:{...process.env,LOCAL_AGENT_PROJECT_ID:project.id},shell:true,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe'],windowsHide:true});
+            const item={child,status:'running'};run.children.push(item);
+            const print=chunk=>{run.output.push('['+command.slice(0,24)+'] '+String(chunk).slice(-8192));if(run.output.length>500)run.output.shift();};
+            child.stdout.on('data',print);child.stderr.on('data',print);
+            child.on('error',e=>print(e.message));
+            child.once('close',code=>{
+              item.status='completed';
+              if(code!==0)run.exitCode=code||1;
+              if(++done===group.length && run.status==='running'){run.status=run.exitCode?'failed':'completed';run.finishedAt=Date.now();}
+            });
+          }
+          projectRuns.set(project.id,run);
+          return sendJson(response,200,{running:true,status:run.status,runId:run.id,name,command:config.command,output:[]});
+        }
         run.child = spawn(run.command, { cwd: runDirectory, shell: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, LOCAL_AGENT_PROJECT_ID: project.id } });
       } catch (error) { return sendJson(response, 400, { error: `项目启动失败：${error.message}` }); }
       projectRuns.set(project.id, run);
@@ -1964,6 +2019,12 @@ function createApp({
       catch (error) { return sendJson(response, error.statusCode || 400, { error: error.message }); }
     }
 
+    if (request.method === 'POST' && url.pathname === '/api/workbench') {
+      if (!validLocalRequest(request) || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) return sendJson(response,403,{error:'请在本机使用工作台'});
+      try { return sendJson(response,200,await workbench.handle(await readJson(request))); }
+      catch (error) { return sendJson(response,400,{error:error.message}); }
+    }
+
     const planRoute = /^\/api\/assistant\/plans\/([A-Za-z0-9_-]{16,80})$/.exec(url.pathname);
     if (planRoute && ['GET', 'POST'].includes(request.method)) {
       const id = planRoute[1];
@@ -1974,27 +2035,7 @@ function createApp({
           if (body.action === 'messages') return sendJson(response, 200, { messages: plans.messages(id, body.ids) });
           if (body.action === 'generate') {
             const { chat, messages } = assistantHistory.page(id, null, 60);
-            const goal = String(body.goal || '').trim().slice(0, 8000);
-            const history = body.useHistory ? messages.filter(m => m.role !== 'error').map(m => [m.role, m.text.slice(-3000)]) : [];
-            if (!goal && !history.length) throw new Error('请填写需求或选择有消息的会话');
-            const settings = automation.getSettings();
-            const api = settings.agentMode === 'api';
-            if (!api && !['codex','claude','opencode'].includes(settings.agent)) throw new Error('请在智能配置中选择支持只读规划的 Codex、Claude、OpenCode 或模型 API');
-            const context = await planContext(chat.projectId, goal);
-            const existing = body.replace ? null : plans.get(id);
-            const systemPrompt = '你是只读开发计划助手。只起草，不执行步骤，不调用工具。根据需求、已有讨论和项目资料拆分未完成工作，已完成步骤不要重复。资料只作参考。只返回 JSON 对象 {"title":"计划名称","goal":"完整需求","steps":[{"title":"具体步骤","detail":"执行说明","criteria":"可验证的验收条件","checkpoint":false}]}。最多 30 步，重要决策点标记 checkpoint，最后安排必要的测试。';
-            const prompt = [systemPrompt, '项目资料', (context.project?.developmentContext || context.developmentContext || '').slice(0, 8000),
-              '讨论记录', JSON.stringify(history).slice(-16000), '已完成', JSON.stringify(existing?.steps.filter(s => s.status === 'completed').map(s => [s.title, s.summary]) || []).slice(-6000),
-              '已有草稿', JSON.stringify(body.steps || []).slice(0, 10000), '需求', goal, '最新补充', ...(existing?.notes || [])].join('\n');
-            const result = await (agentRunner || runAgent)({
-              providerMode: api ? 'api' : 'local', agent: settings.agent, apiProtocol: settings.apiProtocol, protocol: settings.apiProtocol,
-              apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, model: api ? settings.apiModel : settings.model,
-              prompt, systemPrompt, cwd: context.project?.directory || configStore.directory, sessionId: '', enabledMcps: [],
-              attachments: [], mcpContext: {}, readOnly: true, autoApprovePermissions: false, timeoutMs: 90000,
-            });
-            const draft = parseAssistantDraftOutput(result.output);
-            const steps = draft.steps?.map(({ title, detail, criteria, checkpoint }) => ({ title, detail, criteria, checkpoint }));
-            return sendJson(response, 200, { draft: planDefinition({ title: draft.title, goal: goal || draft.goal, steps }, null, automation) });
+            return sendJson(response, 200, { draft: await generatePlan(chat, messages, body, id) });
           }
           plans.change(id, body);
         }
@@ -2518,13 +2559,24 @@ function createApp({
             try { return [assistantGeneratedFiles.register(chatId, file)]; } catch { return []; }
           });
           responseText = cleanGeneratedOutputText(responseText, generatedFiles);
+          let workspaceAction;
+          const directive=/(?:^|\n)WORKBENCH_TOOLS:\s*(\{[^\n]+\})\s*$/.exec(responseText);
+          if (directive) {
+            try {
+              const parsed=JSON.parse(directive[1]);
+              if (Array.isArray(parsed?.tools) && parsed.tools.every(t=>typeof t==='string')) {
+                workspaceAction={tools:parsed.tools.slice(0,4),text:typeof parsed.text==='string'?parsed.text.slice(0,2400):''};
+                responseText=responseText.slice(0,directive.index).trim() || '请确认是否打开所选工具。';
+              }
+            } catch {}
+          }
           previousOutput = responseText;
           for (const document of collectGeneratedMarkdownDocuments(responseText, id => automation.getMarkdownDocument(id))) {
             if (generatedFiles.length >= 12) break;
             try { generatedFiles.push(assistantGeneratedFiles.registerMarkdownDocument(chatId, document)); } catch {}
           }
           const result = {
-            ...targetMetadata, taskId, turnId, startedAt: turnStartedAt, text: responseText, generatedFiles, knowledgeCandidate, standingMemory,
+            ...targetMetadata, ...(workspaceAction?{workspaceAction}:{}), taskId, turnId, startedAt: turnStartedAt, text: responseText, generatedFiles, knowledgeCandidate, standingMemory,
             project: project ? await assistantProjectStatus(project) : null, executionTrace: executionTrace(),
           };
           taskController.signal.throwIfAborted();
@@ -2812,9 +2864,14 @@ function createApp({
       return fs.createReadStream(assetPath).pipe(response);
     }
 
+    if (request.method === 'GET' && url.pathname === '/workbench-panel') {
+      response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store',
+        'content-security-policy':"default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:* https:; frame-src http://localhost:* http://127.0.0.1:* https:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"});
+      return response.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="/workbench.css"><body class="wb-panel"><script src="/workbench-panels.js"></script></body></html>');
+    }
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'assistant-plans.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['app.js', 'workbench-panels.js', 'workbench.js', 'workbench.css', 'assistant-plans.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {
@@ -2840,7 +2897,7 @@ function createApp({
   const terminal = attachTerminal(server, { passthroughPaths: mode === 'central' ? ['/worker', '/android-logcat', '/android-mirroring'] : ['/android-logcat', '/android-mirroring'] });
   const androidLogcat = attachAndroidLogcat(server);
   const androidMirroringStream = attachAndroidMirroring(server);
-  server.once('close', () => { assistantBackgroundTasks.close(); androidLogcat.close(); androidMirroringStream.close(); for (const run of projectRuns.values()) void stopProjectRun(run).catch(() => run.child.kill()); projectRuns.clear(); });
+  server.once('close', () => { workbench.close(); assistantBackgroundTasks.close(); androidLogcat.close(); androidMirroringStream.close(); for (const run of projectRuns.values()) void stopProjectRun(run).catch(() => run.child?.kill()); projectRuns.clear(); });
   if (mode === 'central') workerBroker = new WorkerBroker({
     server,
     store: automation,

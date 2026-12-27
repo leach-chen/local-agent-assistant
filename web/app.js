@@ -41,6 +41,9 @@ const ASSISTANT_COMMANDS = [
   { icon: '☆', title: '用户收藏', detail: '在当前页面查看收藏内容', href: '#favorites', tool: 'favorites', group: '智能工具箱', shortcut: 'U' },
   { icon: '▤', title: '问题沉淀', detail: '在当前页面查看经验和问题记录', href: '#experiences', tool: 'experiences', group: '智能工具箱', shortcut: 'E' },
   { icon: '↗', title: '网络请求', detail: '在当前页面调试接口响应', href: '#network', tool: 'network', group: '智能工具箱', shortcut: 'N' },
+  { icon: '▥', title: '需求看板', detail: '跨会话跟踪需求、测试与交付', tool: 'issues', group: '智能工具箱', shortcut: 'B' },
+  { icon: '⑂', title: 'Git 改动', detail: '审查差异、查看历史及恢复检查点', tool: 'git', projectAction: true, group: '本地工具箱', shortcut: 'V' },
+  { icon: '▷', title: '项目预览', detail: '打开本地 HTML 或开发服务', tool: 'preview', projectAction: true, group: '本地工具箱', shortcut: 'P' },
   { icon: '>_', title: '本机终端', detail: '在当前页面打开本机终端', href: '#terminal', tool: 'terminal', group: '本地工具箱', shortcut: 'R' },
   { icon: '▱', title: '本机目录', detail: '在当前页面打开本机目录', href: '#file-browser', tool: 'file-browser', group: '本地工具箱', shortcut: 'F' },
   { icon: '{ }', title: 'JSON格式化', detail: '在当前页面格式化 JSON 内容', href: '#json', tool: 'json', group: '本地工具箱', shortcut: 'J' },
@@ -57,6 +60,7 @@ for (const command of ASSISTANT_COMMANDS) {
 }
 
 const ASSISTANT_TOOL_LABELS = {
+  git:'Git 改动',issues:'需求看板',preview:'项目预览',
   automation: '本地控制', terminal: '本机终端', qrcode: '二维码生成', logs: '文本工具', markdown: 'MD文档', network: '网络请求', 'file-browser': '本机目录',
   json: 'JSON格式化', timestamp: '时间戳转换', 'android-logcat': 'Android日志', 'android-mirroring': '手机投屏', navigation: '网址导航', favorites: '用户收藏', experiences: '问题沉淀',
   console: '智能配置', 'assistant-agents': '智能体配置', 'development-knowledge': '知识记忆',
@@ -625,6 +629,7 @@ function persistAssistantCollapsedProjects() {
 function renderAssistantProjectContext() {
   const chat = activeAssistantChat();
   window.assistantPlans?.activate(chat);
+  window.workbench?.activate(chat);
   const select = byId('assistant-project-select');
   const knownProjectIds = new Set(assistantProjects.map((project) => project.id));
   if (assistantProjectsLoaded && chat.projectId && !knownProjectIds.has(chat.projectId)) {
@@ -663,23 +668,55 @@ function renderAssistantProjectBranch(project) {
   branch.hidden = !name;
   branch.querySelector('span:last-child').textContent = name;
   branch.title = name;
+  byId('assistant-project-actions').hidden = !project;
+  const git = byId('assistant-project-git');
+  const count = byId('assistant-git-count');
+  git.hidden = !project?.gitRepos?.length;
+  const total = project?.gitRepos?.every(repo => Number.isInteger(repo.changeCount))
+    ? project.gitRepos.reduce((sum, repo) => sum + repo.changeCount, 0) : null;
+  count.hidden = total === null;
+  count.textContent = total === null ? '' : String(total);
+  git.classList.toggle('has-changes', total > 0);
+  git.title = total === null ? 'Git 改动' : 'Git 改动 · ' + total + ' 个文件';
+  git.setAttribute('aria-label', git.title);
+  for (const tab of byId('assistant-tool-tabs').children) tab.hidden = !projectToolAvailable(tab.dataset.tool);
   if (project && project.branch === undefined) void refreshAssistantProjectStatus(project);
 }
+
+function projectToolAvailable(tool) {
+  if (tool === 'git') return !byId('assistant-project-git').hidden;
+  if (tool === 'preview') return !byId('assistant-project-actions').hidden;
+  return true;
+}
+
+function updateActiveProjectStatus() {
+  if (document.hidden || window.embeddedTool || !byId('assistant-form').getClientRects().length) return;
+  const project = assistantProjectById(activeAssistantChat().projectId);
+  if (project) void refreshAssistantProjectStatus(project);
+}
+window.addEventListener('focus', updateActiveProjectStatus);
+if (!window.embeddedTool) setInterval(() => {
+  const chat = activeAssistantChat();
+  const project = assistantProjectById(chat.projectId);
+  if (project && Date.now() - (project.lastStatus || 0) >= (assistantChatBusy(chat.id) ? 4000 : 28000)) updateActiveProjectStatus();
+}, 5000);
 
 async function refreshAssistantProjectStatus({ id, directory }) {
   const key = JSON.stringify([id, directory]);
   if (assistantProjectStatusRequests.has(key)) return;
   assistantProjectStatusRequests.add(key);
-  let name = '';
+  let gitRepos;
   try {
     const { project } = await request(`/api/assistant/projects/${encodeURIComponent(id)}/status`, { signal: AbortSignal.timeout(10000) });
-    if (project.directory === directory && project.isGitRepository) name = project.branch || '';
+    if (project.directory === directory) gitRepos = project.repositories.map((repo, index) => ({ ...repo, index })).filter(repo => repo.isGitRepository);
   } catch {}
   finally { assistantProjectStatusRequests.delete(key); }
   // A list refresh may replace the project object while Git is still running.
   const current = assistantProjectById(id);
   if (!current || current.directory !== directory) return;
-  current.branch = name;
+  current.lastStatus = Date.now();
+  if (gitRepos) current.gitRepos = gitRepos;
+  current.branch = current.gitRepos?.[0]?.branch || '';
   if (activeAssistantChat().projectId === id) renderAssistantProjectBranch(current);
 }
 
@@ -1191,6 +1228,7 @@ function createAssistantToolDrawer() {
       title.textContent = group;
       column.append(title);
       for (const item of commands) {
+        if (!projectToolAvailable(item.tool)) continue;
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = item.title;
@@ -1246,6 +1284,7 @@ function createAssistantToolDrawer() {
     byId('assistant-tool-title').textContent = pane.frame.title;
     for (const item of panes) item.element.classList.toggle('active', pane === item);
     renderAssistantToolTabs(pane.tool);
+    window.workbench?.selected(pane);
   }
 
   function updatePin(button, pane) {
@@ -1260,6 +1299,7 @@ function createAssistantToolDrawer() {
   }
 
   function keyFor(tool) {
+    if (['issues','git','preview','file-browser'].includes(tool)) return tool+':'+activeAssistantChat().projectId;
     const cwd = tool === 'terminal' && assistantProjectWorkingDirectory();
     return cwd ? tool + ':' + cwd : tool;
   }
@@ -1324,6 +1364,8 @@ function createAssistantToolDrawer() {
     const action = name => element.querySelector('[data-action="' + name + '"]');
     const pane = { key, tool, frame, element, pin: action('pin'), zoom: action('zoom'), pinned: false };
     const url = new URL(window.location.pathname, window.location.origin);
+    if(['issues','git','preview'].includes(tool)) { url.pathname='/workbench-panel';url.searchParams.set('projectId',activeAssistantChat().projectId); }
+    if(tool==='file-browser')url.searchParams.set('projectId',activeAssistantChat().projectId);
     url.hash = tool;
     url.searchParams.set('embedded', '1');
     url.searchParams.set('tool', tool);
@@ -1362,6 +1404,7 @@ function createAssistantToolDrawer() {
         if (active !== pane && panes.includes(pane)) select(pane);
       }, true);
     });
+    window.workbench?.bindPane(pane);
     frame.src = url.href;
     stage.append(element);
     cache.set(key, pane);
@@ -1402,6 +1445,7 @@ function createAssistantToolDrawer() {
       pane.element.querySelector('[data-action="switch"]').disabled = pane.pinned;
     }
     select(active);
+    document.querySelector('.workbench-header-space').style.setProperty('--drawer-space',drawer.getBoundingClientRect().width+'px');
   }
 
   // A tool opened from the workbench should not replace a pane in a hidden split.
@@ -1459,6 +1503,7 @@ function createAssistantToolDrawer() {
       zoomed = null;
     }
     render();
+    if(tool==='git'||tool==='issues')active.frame.contentWindow?.wbRefresh?.();
   }
 
   function close() {
@@ -1500,7 +1545,32 @@ function createAssistantToolDrawer() {
   expand.onclick = () => { expanded = !expanded; render(); };
   collapse.onclick = close;
   for (const handle of stage.querySelectorAll('.tool-divider')) attachToolDivider(stage, handle);
-  return { open, close };
+  const properties=['--assistant-tool-drawer-width','--split-drawer-width','--split-x','--split-y'];
+  function snapshot(){
+    const group=drawer.hidden && savedSplit ? savedSplit : {panes,active,direction,expanded};
+    return {tools:group.panes.map(p=>({tool:p.tool,pinned:p.pinned})),active:group.active?.tool,
+      expanded:group.expanded,direction:group.direction,hidden:drawer.hidden,
+      sizes:properties.map(key=>(key.endsWith('width')?drawer:stage).style.getPropertyValue(key))};
+  }
+  function loadWorkspace(state){
+    revision++; hideMenu(); savedSplit=null; zoomed=null;
+    for(const pane of cache.values())pane.element.hidden=pane.frame.hidden=true;
+    panes=[];active=null;restore.hidden=true;drawer.hidden=true;
+    direction=state?.direction==='rows'?'rows':'columns';expanded=!!state?.expanded;
+    properties.forEach((key,i)=>{
+      const value=state?.sizes?.[i];
+      (key.endsWith('width')?drawer:stage).style.setProperty(key,/^[0-9.]+(px|%)$/.test(value)?value:'');
+    });
+    for(const {tool,pinned} of state?.tools?.slice(0,4)||[]){
+      if(!Object.hasOwn(ASSISTANT_TOOL_LABELS,tool) || panes.some(p=>p.tool===tool))continue;
+      const key=keyFor(tool),pane=cache.get(key)||createPane(tool,key);
+      pane.pinned=!!pinned;panes.push(pane);
+    }
+    if(!panes.length)return;
+    active=panes.find(p=>p.tool===state.active)||panes[0];
+    render(); if(state.hidden)close();
+  }
+  return { open, close,snapshot,loadWorkspace,frames:()=>[...cache.values()],current:()=>active };
 }
 
 function attachToolDivider(stage, handle) {
@@ -1624,6 +1694,7 @@ function renderAssistantToolIndex() {
     section.append(heading, items);
     list.append(section);
     for (const command of commands) {
+      if (command.projectAction) continue;
       const button = document.createElement('button');
       button.type = 'button';
       if (command.tool === 'android-mirroring') button.id = 'assistant-mirroring-entry';
@@ -1647,7 +1718,7 @@ function renderAssistantCommandList(query = '') {
   const list = byId('assistant-command-list');
   if (!list) return;
   const normalized = String(query || '').trim().toLocaleLowerCase();
-  const commands = ASSISTANT_COMMANDS.filter(command => !normalized
+  const commands = ASSISTANT_COMMANDS.filter(command => projectToolAvailable(command.tool)).filter(command => !normalized
     || `${command.title} ${command.detail}`.toLocaleLowerCase().includes(normalized));
   list.replaceChildren();
   if (!commands.length) {
@@ -3180,7 +3251,7 @@ async function uploadAssistantFiles(fileList) {
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || `上传失败 (${response.status})`);
-      assistantPendingAttachments.push(payload.attachment);
+      if (activeAssistantChat().id===chatId) assistantPendingAttachments.push(payload.attachment);
     } catch (error) {
       errors.push(error.message);
     } finally {
@@ -4036,6 +4107,15 @@ byId('assistant-form').addEventListener('submit', async (event) => {
     status.textContent = '请等待智能体加载完成，或重新选择可用的智能体。';
     return;
   }
+  if(window.workbench?.needsPoint()){
+    if(sendButton.dataset.checkpoint)return;
+    sendButton.dataset.checkpoint='true';sendButton.disabled=true;
+    try{await window.workbench.beforeRun();}
+    catch(err){status.textContent=err.message;return;}
+    finally{delete sendButton.dataset.checkpoint;updateAssistantAttachmentControls();}
+    if(activeAssistantChat()!==chat || text!==input.value.trim() || assistantChatBusy(chat.id) || assistantUploadsInFlight ||
+      JSON.stringify(attachments)!==JSON.stringify(assistantPendingAttachments))return;
+  }
   chat.assistantTarget = byId('assistant-target-select').value || chat.assistantTarget || 'project';
   const requestId = newAssistantChatId();
   chat.messages.push({ id: `user:${requestId}`, role: 'user', requestId, text, attachments, projectId: chat.projectId, createdAt: new Date().toISOString() });
@@ -4087,6 +4167,7 @@ async function executeAssistantRequest(chat, execute) {
     const replaced = assistantRequestStates.get(chat.id).replacedMessage;
     if (replaced) chat.messages = chat.messages.filter(message => message !== replaced);
     saveAssistantTurn(chat, result, result.turnId);
+    window.workbench?.reply(chat, result);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
     renderAssistantConversations();
@@ -4355,6 +4436,8 @@ byId('assistant-workbench-project').addEventListener('click', () => {
   const project = assistantProjectById(activeAssistantChat().projectId);
   if (project) void openAssistantProjectDialog(project);
 });
+byId('assistant-project-git').addEventListener('click', () => void openAssistantToolDrawer('git'));
+byId('assistant-project-preview').addEventListener('click', () => void openAssistantToolDrawer('preview'));
 byId('workbench-terminal').addEventListener('click', () => void openAssistantToolDrawer('terminal'));
 document.querySelectorAll('[data-assistant-tool-href]').forEach(button => {
   button.addEventListener('click', () => {

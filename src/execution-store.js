@@ -759,7 +759,10 @@ class ExecutionStore {
   }
 
   deleteAssistantProject(id) {
-    return this.db.prepare('DELETE FROM assistant_projects WHERE id = ?').run(id).changes > 0;
+    return this.db.transaction(() => {
+      this.db.prepare('DELETE FROM workbench_issues WHERE project_id=?').run(id);
+      return this.db.prepare('DELETE FROM assistant_projects WHERE id = ?').run(id).changes > 0;
+    })();
   }
 
   createAssistantInteraction({

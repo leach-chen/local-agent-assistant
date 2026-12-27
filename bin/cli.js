@@ -33,6 +33,7 @@ if (args[0] === 'mcp') {
     directory: option('--data-dir', process.env.LOCAL_AGENT_ASSISTANT_HOME || ''),
     profile: option('--profile', 'client'),
     mode: option('--mode', 'direct'),
+    boardProjectId: option('--board-project-id'),
     interactionOnly: args.includes('--interaction-only'),
     taskId: option('--task-id'),
     chatId: option('--chat-id'),

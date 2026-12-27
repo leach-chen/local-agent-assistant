@@ -140,6 +140,8 @@
   async function command(action, extra = {}) {
     if (action === 'stop' && !await window.siteDialog.confirm('终止当前计划？已经写入的文件会保留。', { title: '终止计划', confirmLabel: '终止' })) return;
     return perform(async id => {
+      if(['run','retry'].includes(action))await window.workbench?.beforeRun();
+      if(activeId!==id)return;
       const data = await post(id, { action, revision: plan()?.revision, ...extra });
       if (id === activeId) { editing = false; tab = 0; }
       await accept(id, data);
@@ -167,6 +169,25 @@
     for (const child of get('assistant-target-select').children) if (!child.disabled) select.append(child.cloneNode(true));
     select.value = step.target || '';
     if (select.selectedIndex < 0) { select.append(new Option('执行者不可用，请重新选择', step.target)); select.value = step.target; }
+    const options=element('div',null,'plan-row wb-verify');
+    const verify=element('select'), rework=element('select');
+    verify.setAttribute('aria-label','验收命令');
+    rework.setAttribute('aria-label','失败返工');
+    verify.append(new Option('模型验收 · 不运行命令',''));
+    for(const config of assistantProjectById(activeAssistantChat().projectId)?.runConfigs||[]){
+      if(config.type && config.type!=='command')continue;
+      const option=new Option('验收 · '+config.name,config.name);option.title=config.command;verify.append(option);
+    }
+    if(step.verify) {
+      verify.value=step.verify.name;
+      if(verify.selectedIndex<0)verify.selectedIndex=0;
+    }
+    const hint=element('small');
+    verify.onchange=()=>{hint.textContent=verify.value?'自动运行 '+verify.selectedOptions[0].title+' · 输出会写入聊天，限时 5 分钟':'可在项目运行配置中添加普通测试命令';};
+    verify.onchange();
+    rework.dataset.initial=String(step.rework||0);
+    title.onchange=renumber;
+    options.append(verify,rework);row.append(options,hint);
     const [grip, up, down, remove] = row.querySelectorAll('button');
     up.onclick = () => { if (row.previousElementSibling) row.previousElementSibling.before(row); renumber(); };
     down.onclick = () => { if (row.nextElementSibling) row.nextElementSibling.after(row); renumber(); };
@@ -185,6 +206,23 @@
   }
   function renumber() {
     const count = Number(body.dataset.done);
+    const rows=[...body.querySelectorAll('.plan-edit-step')];
+    const completed=count ? done(plan()) : [];
+    rows.forEach((row,i)=>{
+      const el=row.querySelector('.wb-verify select:last-child');
+      const target=el.selectedOptions[0]?.targetRow;
+      const previous=target ? count+rows.indexOf(target)+1 : Number(el.dataset.initial || el.value);
+      delete el.dataset.initial;
+      el.replaceChildren(new Option('失败时重试本步','0'));
+      for(let n=1;n<=count+i;n++){
+        const ref=rows[n-count-1];
+        const title=ref?.querySelector('input').value || completed[n-1]?.title || '';
+        const option=new Option('退回第 '+n+' 步 · '+title.slice(0,22),String(n));
+        option.targetRow=ref;
+        el.append(option);
+      }
+      el.value=previous<=count+i && (!target || rows.includes(target))?String(previous):'0';
+    });
     body.querySelectorAll('.plan-edit-step b').forEach((node,i) => { node.textContent = String(count+i+1).padStart(2,'0'); });
   }
   function readEditor() {
@@ -192,7 +230,7 @@
       steps: [...body.querySelectorAll('.plan-edit-step')].map(row => {
         const [title, checkpoint, criteria] = row.querySelectorAll('input');
         return { title: title.value.trim(), detail: row.querySelector('textarea').value.trim(), criteria: criteria.value.trim(),
-          checkpoint: checkpoint.checked, target: row.querySelector('select').value };
+          verifyName:row.querySelector('.wb-verify select').value, rework:Number(row.querySelector('.wb-verify select:last-child').value), checkpoint: checkpoint.checked, target: row.querySelector('select').value };
       }) };
   }
   function editor(replace = false) {
@@ -233,7 +271,7 @@
         const { draft } = await post(id, { action: 'generate', ...before, useHistory, replace });
         if (token !== generation || !dialog.open || activeId !== id) return;
         name.value = before.title || draft.title; goal.value = draft.goal;
-        list.replaceChildren(...draft.steps.map(makeStep)); renumber();
+        list.replaceChildren(...draft.steps.map(step=>makeStep({...step,verify:null,rework:0}))); renumber();
       } finally {
         body.inert = false;
         if (token === generation) mode.onchange();
@@ -307,6 +345,8 @@
           element('strong', s.title), element('small', [s.executor || target || '跟随会话', s.checkpoint && p.mode === 'checkpoint' ? '关键步骤' : '', time ? assistantDuration(time) : ''].filter(Boolean).join(' · ')),
           element('span', s.repair && s.status === 'running' ? '修复 ' + s.repair + '/3' : states[s.status]));
         row.append(title);
+        if(s.verify)row.append(element('p','自动验收 · '+s.verify.command));
+        if(s.rework)row.append(element('p','失败时退回第 '+s.rework+' 步 · 已返工 '+(s.returns||0)+' 次'));
         if (s.detail) row.append(element('p', s.detail));
         row.append(element('small','验收条件'),element('p',s.criteria || '根据步骤目标检查结果并给出证据'));
         if (s.summary) row.append(element('small','本步交付'),element('p',s.summary));
@@ -324,6 +364,8 @@
         section.append(element('strong', a.title + (a.repair ? ' · 修复 ' + a.repair : '') + ' · ' + states[a.verdict]));
         if (tab === 1) {
           for (const entry of trace) section.append(element('p', (states[entry.status] || '记录') + '  ' + entry.title));
+          if(a.returnTo)section.append(element('p','已退回第 '+a.returnTo+' 步'));
+          if(a.evidence)section.append(element('pre',a.evidence.name+' · 退出码 '+a.evidence.code+'\n'+a.evidence.output,'wb-output'));
           if (a.summary) section.append(element('p', a.summary, 'plan-note'));
         } else {
           const files = new Map();

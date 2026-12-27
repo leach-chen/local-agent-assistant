@@ -23,7 +23,7 @@ test('a fresh database creates the complete first public schema and reopens with
   assert.equal(first.db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
   assert.equal(first.db.pragma('application_id', { simple: true }), APPLICATION_ID);
   const tables = first.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
-  assert.equal(tables.length, 27);
+  assert.equal(tables.length, 28);
   assert.ok(tables.includes('assistant_agent_groups'));
   assert.ok(tables.includes('scoped_agent_sessions'));
   assert.ok(!tables.includes('agent_sessions'));
@@ -65,7 +65,7 @@ test('backup import accepts the public schema and rejects old schema and format 
     const current = JSON.parse(createDataBackup({ store, directory: root }));
     assert.equal(current.version, 1);
     assert.equal(current.database.schemaVersion, SCHEMA_VERSION);
-    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 27);
+    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 28);
     for (const schemaVersion of [30, 31, 32, 33]) {
       const backup = structuredClone(current);
       backup.database.schemaVersion = schemaVersion;
@@ -145,5 +145,24 @@ test('version six keeps the project default target when adding plans to database
     const { tables } = parseDataBackup(backup, store).database;
     assert.deepEqual(tables.find(item => item.name === 'assistant_plans').rows, []);
     assert.equal(tables.find(item => item.name === 'assistant_projects').rows[0].default_assistant_target, agent.id);
+  } finally { store.close(); }
+});
+
+test('version seven keeps plans and adds an empty board during database and backup upgrades', t => {
+  const root = directory(t);
+  const old = new ExecutionStore(root);
+  const saved = { profile: 'client', chat_id: 'example', value: '{"status":"draft"}' };
+  old.db.prepare('INSERT INTO assistant_plans VALUES (@profile, @chat_id, @value)').run(saved);
+  old.db.exec('DROP TABLE workbench_issues');
+  old.db.pragma('user_version = 7');
+  const backup = createDataBackup({ store: old, directory: root });
+  old.close();
+  const store = new ExecutionStore(root);
+  try {
+    assert.deepEqual(store.db.prepare('SELECT * FROM assistant_plans').all(), [saved]);
+    assert.deepEqual(store.db.prepare('SELECT * FROM workbench_issues').all(), []);
+    const { tables } = parseDataBackup(backup, store).database;
+    assert.deepEqual(tables.find(item => item.name === 'assistant_plans').rows, [saved]);
+    assert.deepEqual(tables.find(item => item.name === 'workbench_issues').rows, []);
   } finally { store.close(); }
 });

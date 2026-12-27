@@ -21,6 +21,17 @@ function createProjectRunner({ request, editProject }) {
     const row = document.createElement('div');
     row.innerHTML = '<input aria-label="配置名称" maxlength="40" placeholder="名称，如启动前端"><input aria-label="运行命令" maxlength="4096" spellcheck="false" placeholder="例如 npm run dev"><button type="button" class="dialog-close" title="删除命令" aria-label="删除命令">×</button>';
     const [name, command, remove] = row.children;
+    const type=document.createElement('select');type.setAttribute('aria-label','运行类型');
+    const url=document.createElement('input');url.placeholder='预览地址，例如 http://localhost:5173';url.setAttribute('aria-label','预览地址');
+    const group=document.createElement('textarea');group.rows=3;group.placeholder='每行一条命令，最多 8 条，同时启动';group.setAttribute('aria-label','组合命令');
+    for(const [value,label] of Object.entries({command:'普通命令',static:'静态 HTML',web:'Web 项目',backend:'后端服务',android:'Android',group:'组合运行'}))type.append(new Option(label,value));
+    type.value=config.type||'command';url.value=config.url||'';group.value=config.type==='group'?config.command:'';
+    row.append(type,url,group);
+    type.onchange=()=>{
+      url.hidden=type.value!=='web';group.hidden=type.value!=='group';command.hidden=!group.hidden;
+      command.placeholder=({static:'相对路径，如 index.html',android:'编译安装命令，如 gradlew installDebug',web:'启动命令，如 npm run dev',backend:'服务启动命令'})[type.value]||'例如 npm test';
+    };
+    type.onchange();
     name.value = config.name || '';
     command.value = config.command || '';
     remove.onclick = () => { row.remove(); add.disabled = false; };
@@ -37,11 +48,11 @@ function createProjectRunner({ request, editProject }) {
   }
   function readEditor() {
     return [...rows.children].map(row => ({
-      name: row.children[0].value.trim(), command: row.children[1].value.trim(),
+      name: row.children[0].value.trim(), type:row.children[3].value,url:row.children[4].value.trim(), command: (row.children[3].value==='group'?row.children[5]:row.children[1]).value.trim(),
     })).filter(config => config.name || config.command);
   }
 
-  const choice = () => project.runConfigs.find(c => c.name === selected.get(project.id)) || project.runConfigs[0];
+  const choice = () => project.runConfigs.find(c => c.name === (selected.get(project.id)||localStorage.getItem('wb-run:'+project.id))) || project.runConfigs[0];
   const endpoint = () => '/api/assistant/projects/' + encodeURIComponent(project.id) + '/run';
   function closeMenu() {
     menu.hidden = true;
@@ -64,7 +75,7 @@ function createProjectRunner({ request, editProject }) {
       button.title = config.command;
       button.setAttribute('aria-pressed', String(config === choice()));
       button.onclick = () => {
-        selected.set(project.id, config.name);
+        selected.set(project.id, config.name);localStorage.setItem('wb-run:'+project.id,config.name);
         closeMenu();
         render();
         run.focus();
@@ -81,6 +92,10 @@ function createProjectRunner({ request, editProject }) {
   function render() {
     const config = choice();
     const active = snapshot.running;
+    const preview = get('assistant-project-preview');
+    preview.classList.toggle('running', Boolean(active));
+    preview.title = active ? '项目预览 · 运行中' : '项目预览';
+    preview.setAttribute('aria-label', preview.title);
     get('project-run-name').textContent = active ? '运行中' : config?.name || '配置运行';
     run.title = active ? '查看运行日志 · ' + snapshot.name : config ? '运行 ' + config.command : '编辑运行配置';
     run.disabled = toggle.disabled = stop.disabled = busy;
@@ -135,6 +150,7 @@ function createProjectRunner({ request, editProject }) {
     if (busy) return;
     const config = choice();
     if (!stopping && !config) return configure();
+    if(!stopping && config.type==='static')return window.workbench.preview(config.command);
     clearTimeout(timer);
     const token = ++revision;
     busy = true;
@@ -149,7 +165,11 @@ function createProjectRunner({ request, editProject }) {
       });
       if (token !== revision) return;
       busy = false;
-      if (!stopping) snapshot = data;
+      if (!stopping) {
+        snapshot = data;
+        if(config.type==='web')window.workbench.preview(config.url,true);
+        if(config.type==='android')openAssistantToolDrawer('android-mirroring');
+      }
       render();
       await refresh();
     } catch (error) {

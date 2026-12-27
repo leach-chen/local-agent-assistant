@@ -49,6 +49,8 @@
     <script src="/project-runner.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/assistant-plans.js" defer></script>
+    <link rel="stylesheet" href="/workbench.css">
+    <script src="/workbench.js" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -607,6 +609,16 @@
                     <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">未归属</option></select></label>
                     <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
                     <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
+                    <div class="assistant-project-actions" id="assistant-project-actions" hidden>
+                      <button type="button" id="assistant-project-git" title="Git 改动" aria-label="Git 改动" hidden>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7v10M19 17V7M8 12h8M12 8v8"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/></svg>
+                        <span>改动</span><b id="assistant-git-count" hidden></b>
+                      </button>
+                      <button type="button" id="assistant-project-preview" title="项目预览" aria-label="项目预览">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="15" rx="2"/><path d="M2 9h20M6 6.5h.5M10 6.5h.5"/></svg>
+                        <span>预览</span>
+                      </button>
+                    </div>
                   </div>
                   <div class="assistant-pending-attachments" id="assistant-pending-attachments" hidden></div>
                   <label class="visually-hidden" for="assistant-input">发送给在线助手的消息</label>

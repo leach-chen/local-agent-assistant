@@ -435,6 +435,7 @@
     } catch {}
   }
 
+  const lastFileKey='wb-last-file:'+new URLSearchParams(location.search).get('projectId');
   async function restoreDirectoryHandles() {
     try {
       const database = await openDirectoryDatabase();
@@ -459,9 +460,15 @@
       }
       renderDirectoryTabs();
       if (!activeDirectoryId && openDirectories.length) {
-        const lastActive = saved.find((item) => item.active && openDirectories.some((directory) => directory.id === item.id));
+        let last;
+        if(window.embeddedTool)try{last=JSON.parse(localStorage.getItem(lastFileKey));}catch{}
+        const lastActive = saved.find(item=>item.id===last?.id) || saved.find((item) => item.active && openDirectories.some((directory) => directory.id === item.id));
         setActiveDirectoryState(openDirectories.find((directory) => directory.id === lastActive?.id) || openDirectories[0]);
         await renderDirectory();
+        if (last?.id===activeDirectoryId && last.path===JSON.stringify(handleStack.map(h=>h.name)) && !currentFile) {
+          const entry=(await entriesForCurrentDirectory()).find(item=>item.name===last.file && item.kind==='file');
+          if(entry&&!currentFile)await openFile(entry);
+        }
       }
       if (needsReselect) notice('目录选择方式已更新，未恢复的目录请重新选择一次。');
     } catch {}
@@ -706,6 +713,7 @@
     if (sequence !== openSequence) return;
     currentFile = file;
     currentEntry = entry;
+    if(window.embeddedTool)try{localStorage.setItem(lastFileKey,JSON.stringify({id:activeDirectoryId,path:JSON.stringify(handleStack.map(h=>h.name)),file:file.name}));}catch{}
     fileName.textContent = file.name;
     updateFileMeta(file);
     const extension = extensionOf(file.name);
