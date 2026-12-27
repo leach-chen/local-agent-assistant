@@ -14,11 +14,12 @@ function readProductGuide({ startLine = 1, count = 80 } = {}) {
     const text = rows[index].slice(0, 12000 - characters);
     lines.push({ line: index + 1, text }); characters += text.length + 1;
   }
-  return { name: '本地智能助手产品说明', totalLines: rows.length, lines, limited: startLine > 1 || lines.length < rows.length };
+  return { name: '沉浸式AI工作台产品说明', totalLines: rows.length, lines, limited: startLine > 1 || lines.length < rows.length };
 }
 
 function isProductQuestion(text) {
-  return /(?:你|机器人|助手|本项目|这个项目|本软件|这个软件).{0,12}(?:是谁|是什么|能做|会做|可以做|支持什么|有什么功能|哪些功能|什么能力|哪些能力|具备.{0,5}能力)|(?:介绍|了解).{0,8}(?:你自己|本地智能助手|这个软件)|(?:本地智能助手|local-agent(?:-assistant)?).{0,20}(?:安装|启动|升级|使用|模式)|(?:怎么|如何).{0,12}(?:安装|启动|升级).{0,12}(?:助手|local-agent)/i.test(String(text || ''));
+  const question = String(text || '').replace(/沉浸式\s*AI\s*工作台|本地智能助手/gi, '本软件');
+  return /(?:你|机器人|助手|本项目|这个项目|本软件|这个软件).{0,12}(?:是谁|是什么|能做|会做|可以做|支持什么|有什么功能|哪些功能|什么能力|哪些能力|具备.{0,5}能力)|(?:介绍|了解).{0,8}(?:你自己|本软件|这个软件)|(?:本软件|local-agent(?:-assistant)?).{0,20}(?:安装|启动|升级|使用|模式)|(?:怎么|如何).{0,12}(?:安装|启动|升级).{0,12}(?:助手|本软件|local-agent)/i.test(question);
 }
 
 module.exports = { PRODUCT_GUIDE_PATH, PRODUCT_GUIDE_TEXT, readProductGuide, isProductQuestion };

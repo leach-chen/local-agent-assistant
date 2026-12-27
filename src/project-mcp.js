@@ -43,13 +43,13 @@ function findMatches(text, rules) {
 const TOOL_DEFINITIONS = [
   {
     name: 'local_agent_get_product_guide',
-    description: '只读本地智能助手随程序发布的产品说明，了解产品能力、安装启动和运行模式。不需要原生文件权限；不接受文件路径，不读取用户文件。',
+    description: '只读沉浸式AI工作台随程序发布的产品说明，了解产品能力、安装启动和运行模式。不需要原生文件权限；不接受文件路径，不读取用户文件。',
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     inputSchema: { type: 'object', properties: { startLine: { type: 'integer', minimum: 1 }, count: { type: 'integer', minimum: 1, maximum: 120 } }, additionalProperties: false },
   },
   {
     name: 'local_agent_get_capabilities',
-    description: '读取当前本地智能助手运行端的模式、启用状态、可用执行动作、规则/工作流，以及用户收藏、问题沉淀和 Markdown文档数量。不会返回凭证、收藏正文或文档正文。',
+    description: '读取当前沉浸式AI工作台运行端的模式、启用状态、可用执行动作、规则/工作流，以及用户收藏、问题沉淀和 Markdown文档数量。不会返回凭证、收藏正文或文档正文。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
@@ -234,7 +234,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'local_agent_open_navigation_link',
-    description: '根据 ID 在运行本地智能助手的电脑上启动系统默认浏览器并打开已保存链接；不会打开发消息人的手机浏览器。',
+    description: '根据 ID 在运行沉浸式AI工作台的电脑上启动系统默认浏览器并打开已保存链接；不会打开发消息人的手机浏览器。',
     inputSchema: { type: 'object', required: ['id'], properties: { id: { type: 'string', minLength: 1, maxLength: 128 } }, additionalProperties: false },
   },
   {
@@ -943,7 +943,7 @@ function createProjectMcpRuntime({
         name: link.name,
         url: link.url,
         description: link.description || '',
-        openedOn: '运行本地智能助手的电脑',
+        openedOn: '运行沉浸式AI工作台的电脑',
       }));
     }
     throw new Error(`未知工具：${name}`);

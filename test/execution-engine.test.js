@@ -1378,7 +1378,7 @@ test('agent is instructed to inspect the configured knowledge directory without 
   assert.equal(await engine.process({ text: '介绍下你自己和具备什么能力', senderStaffId: 'staff-1' }, {
     runtimeContext: { mode: 'central', robotName: '超级中转助手' },
   }), 'answer');
-  assert.match(receivedPrompt, /<project_knowledge>[\s\S]*本地智能助手/);
+  assert.match(receivedPrompt, /<project_knowledge>[\s\S]*沉浸式AI工作台/);
   assert.match(receivedPrompt, /local_agent_get_product_guide/);
   assert.match(receivedPrompt, /不要向用户提及内部文件名或资料来源/);
   assert.doesNotMatch(receivedPrompt, /必须在内部使用文件工具阅读 README|README 是唯一的知识库目录访问例外/);

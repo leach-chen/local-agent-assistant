@@ -18,7 +18,7 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
 
   const address = app.server.address();
   const displayHost = address.address.includes(':') ? `[${address.address}]` : address.address;
-  console.info(`本地智能助手已启动：http://${displayHost}:${address.port}`);
+  console.info(`沉浸式AI工作台已启动：http://${displayHost}:${address.port}`);
   console.info(`项目数据目录：${store.directory}`);
   void warmSystemWindows().catch((error) => console.warn(`[本机窗口] ${error.message}`));
   if (mode === 'worker') {

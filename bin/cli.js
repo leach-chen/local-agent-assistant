@@ -104,6 +104,6 @@ if (mode === 'worker') {
 }
 
 start({ mode, port, host, workerConfig, store: configStore }).catch((error) => {
-  console.error(`无法启动本地智能助手：${error.message}`);
+  console.error(`无法启动沉浸式AI工作台：${error.message}`);
   process.exit(1);
 });

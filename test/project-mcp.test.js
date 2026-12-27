@@ -428,7 +428,7 @@ test('model API MCP runtime discovers and calls enabled built-in MCP tools over 
   const result = await runtime.callTool('local_agent_get_capabilities', {});
   assert.equal(result.isError, false);
   assert.equal(JSON.parse(result.content).mode, 'worker');
-  assert.match(progress[0], /local_agent_get_capabilities|读取当前本地智能助手/i);
+  assert.match(progress[0], /local_agent_get_capabilities|读取当前沉浸式AI工作台/i);
 });
 
 test('model API MCP runtime discovers enabled custom stdio MCP tools', async (t) => {

@@ -27,7 +27,7 @@ function installBrowserCommand() {
 const BUILTIN_MCP_REGISTRY = Object.freeze([
   Object.freeze({
     id: 'local-agent',
-    name: '本地智能助手项目能力',
+    name: '沉浸式AI工作台项目能力',
     description: '让智能体查询本运行端能力，管理本地控制规则、网络请求和 Markdown文档，并维护网址导航、用户收藏与问题沉淀。新建自动化配置仍需在网页检查后手动启用。',
     getStatus: projectMcpStatus,
     getServer: projectMcpServerConfig,
