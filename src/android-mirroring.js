@@ -12,7 +12,9 @@ const { resolveAdbPath, listAndroidDevices } = require('./android-logcat');
 const execFileAsync = promisify(execFile);
 const VERSION = '3.3.2';
 const SERVER = path.join(__dirname, 'vendor', 'scrcpy', 'scrcpy-server-v' + VERSION);
-const KEYS = new Map([['back', 4], ['home', 3], ['recents', 187]]);
+const KEYS = new Map([['back', 4], ['home', 3], ['recents', 187],
+  ['Backspace', 67], ['Delete', 112], ['Enter', 66], ['ArrowUp', 19], ['ArrowDown', 20],
+  ['ArrowLeft', 21], ['ArrowRight', 22], ['Home', 122], ['End', 123]]);
 const ACTIONS = new Map([['down', 0], ['up', 1], ['move', 2], ['cancel', 3]]);
 
 // scrcpy 3.3.2 sends a 12-byte big-endian header followed by one Annex B packet.
@@ -44,6 +46,21 @@ function videoReader(emit) {
 }
 
 function controlPacket(message) {
+  // scrcpy INJECT_TEXT uses Android's key character map. Non-ASCII input
+  // uses SET_CLIPBOARD with paste, sequence zero (no acknowledgement).
+  if (message.type === 'text' || message.type === 'paste') {
+    const paste = message.type === 'paste';
+    if (typeof message.text !== 'string' || !message.text || message.text.includes('\0')) return null;
+    const bytes = Buffer.from(message.text);
+    if (bytes.length > (paste ? 2048 : 256)) return null;
+    const offset = paste ? 14 : 5;
+    const packet = Buffer.alloc(offset + bytes.length);
+    packet[0] = paste ? 9 : 1;
+    if (paste) packet[9] = 1;
+    packet.writeUInt32BE(bytes.length, offset - 4);
+    bytes.copy(packet, offset);
+    return packet;
+  }
   if (message.type === 'key' && KEYS.has(message.action)) {
     // Key down and up in a single write.
     const keys = Buffer.alloc(28);
@@ -181,7 +198,7 @@ function mirrorSession(socket, serial) {
 }
 
 function attachAndroidMirroring(server) {
-  const clients = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
+  const clients = new WebSocketServer({ noServer: true, maxPayload: 16384, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     if (request.url.split('?')[0] !== '/android-mirroring') return;
     const host = request.headers.host;

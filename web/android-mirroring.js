@@ -68,6 +68,7 @@
 
   function disconnect(message = '') {
     const session = current;
+    keyboard.blur();
     current = pointer = null;
     if (session) {
       clearTimeout(session.timer);
@@ -190,8 +191,59 @@
       x: Math.min(width - 1, Math.max(x, 0)), y: Math.min(height - 1, Math.max(y, 0)) });
     return true;
   }
+  // Keep IME composition in a real editor. Only a click inside the live video
+  // focuses it, so typing in a different pane never becomes phone input.
+  const keyboard = document.createElement('textarea');
+  keyboard.className = 'mirror-keyboard';
+  keyboard.tabIndex = -1;
+  keyboard.autocomplete = 'off';
+  keyboard.spellcheck = false;
+  keyboard.setAttribute('aria-label', '投屏键盘输入，Esc 退出');
+  screen.after(keyboard);
+  const hasKeyboard = () => current?.live && !screen.hidden && document.activeElement === keyboard &&
+    screen.getBoundingClientRect().width && (!window.frameElement || window.frameElement.getBoundingClientRect().width);
+  const keys = new Set(['Backspace', 'Delete', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']);
+  function sendText(text, paste = false) {
+    if (!hasKeyboard() || !text) return;
+    if (new TextEncoder().encode(text).length > 2048) {
+      notice.textContent = '一次最多粘贴 2048 字节，请分段输入。';
+      return;
+    }
+    send({ type: paste || /[^\x20-\x7e]/.test(text) || text.length > 256 ? 'paste' : 'text', text });
+  }
+  keyboard.onfocus = () => { status.textContent = '键盘已连接 · Esc 退出'; };
+  keyboard.onblur = () => { keyboard.value = ''; if (current?.live) status.textContent = '投屏中'; };
+  keyboard.onkeydown = event => {
+    if (!hasKeyboard() || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') { event.preventDefault(); keyboard.blur(); return; }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (keys.has(event.key)) {
+      event.preventDefault();
+      send({ type: 'key', action: event.key });
+    }
+  };
+  keyboard.oninput = event => {
+    if (event.isComposing) return;
+    const text = keyboard.value;
+    keyboard.value = '';
+    sendText(text);
+  };
+  keyboard.oncompositionend = () => {
+    queueMicrotask(() => {
+      const text = keyboard.value;
+      keyboard.value = '';
+      sendText(text);
+    });
+  };
+  keyboard.onpaste = event => {
+    event.preventDefault();
+    event.stopPropagation();
+    sendText(event.clipboardData.getData('text/plain'), true);
+  };
   screen.onpointerdown = event => {
     if (pointer != null || event.button !== 0 || !touch(event, 'down')) return;
+    event.preventDefault();
+    keyboard.focus({ preventScroll: true });
     pointer = event.pointerId;
     screen.setPointerCapture(pointer);
   };
@@ -208,5 +260,19 @@
   function leave() { clearTimeout(retry); disconnect(); }
   window.addEventListener('pagehide', leave);
   window.addEventListener('hashchange', () => visible() ? loadDevices() : leave());
-  if (visible()) void loadDevices();
+  const ready = visible() ? loadDevices() : Promise.resolve();
+  window.workbenchMirror = {
+    state: () => current ? (current.live ? '投屏中' : '连接中') : '未连接',
+    serial: () => current?.serial,
+    async start(serial) {
+      await ready;
+      if (current?.serial === serial) return;
+      if (current) throw Error('已连接其他设备，请先停止投屏。');
+      if (![...devices.options].some(o => o.value === serial)) await loadDevices();
+      devices.value = serial;
+      if (devices.value !== serial || loading) throw Error('设备不可用，请刷新后重试。');
+      connect();
+      if (!current) throw Error(notice.textContent || '无法连接投屏');
+    }
+  };
 })();

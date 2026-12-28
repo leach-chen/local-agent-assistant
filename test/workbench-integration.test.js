@@ -37,6 +37,7 @@ async function fixture(t) {
           }),
         };
       }
+      if (opts.prompt.includes('接口预填测试')) return {output:'准备请求。\nWORKBENCH_TOOLS: {"tools":["network"],"network":{"method":"POST","url":"https://example.org/v1","params":{"id":6},"body":{"a":1}}}'};
       if (opts.prompt.includes('二维码联动测试'))
         return {
           output: '为你准备二维码。\nWORKBENCH_TOOLS: {"tools":["qrcode"],"text":"https://example.org/test"}',
@@ -381,3 +382,156 @@ test(
     }
   }
 );
+
+test('explicit tool requests confirm locally, use only supplied QR content and preserve ordinary chat', {
+  skip: !executablePath, timeout: 60000,
+}, async t => {
+  const { base, prompts, id, history } = await fixture(t);
+  const browser = await chromium.launch({ executablePath, headless: true });
+  const p = await browser.newPage();
+  const errors = [];
+  p.on('pageerror', err => errors.push(err.message));
+  p.setDefaultTimeout(8000);
+  const input = p.locator('#assistant-input');
+  const send = async text => {
+    await input.fill(text);
+    await p.locator('#assistant-send').click();
+  };
+  const modal = p.locator('#site-dialog');
+  const confirm = modal.getByRole('button', { name: '打开', exact: true });
+  const request = '帮我打开工作台的二维码生成工具。';
+  try {
+    await p.goto(base);
+    await p.waitForFunction(() => window.workbench && assistantHistory.ready && assistantProjectsLoaded);
+    await send(request);
+    await confirm.waitFor({ timeout: 3000 });
+    assert.equal(await modal.locator('#site-dialog-message').textContent(), '打开二维码生成？');
+    await modal.getByRole('button', { name: '取消', exact: true }).click();
+    assert.ok(await p.locator('#assistant-tool-drawer').isHidden());
+    assert.equal(await input.inputValue(), request);
+    await send(request);
+    await confirm.click();
+    const qr = p.frameLocator('iframe[data-tool=qrcode]');
+    await qr.locator('.qr-content').first().waitFor();
+    assert.equal(await qr.locator('.qr-content').first().inputValue(), '');
+    await p.locator('#assistant-tool-close').click();
+    await send('帮我同时打开手机投屏和 Android 日志，分屏显示。');
+    await confirm.waitFor();
+    assert.equal(await modal.locator('#site-dialog-message').textContent(), '打开手机投屏、Android日志？');
+    await modal.getByRole('button', {name:'取消',exact:true}).click();
+    await send('帮我打开二维码工具，生成 https://example.org/abc?a=1&b=2 的二维码。');
+    await confirm.waitFor();
+    assert.match(await modal.locator('#site-dialog-message').textContent(), /https:\/\/example.org\/abc\?a=1&b=2$/);
+    await confirm.click();
+    await qr.locator('.qr-preview img:visible').waitFor();
+    assert.equal(await qr.locator('.qr-content').first().inputValue(), 'https://example.org/abc?a=1&b=2');
+    await p.locator('#assistant-tool-close').click();
+    await p.waitForFunction(() => !document.getElementById('assistant-input').value);
+    await p.evaluate(() => assistantHistory.flush());
+    assert.equal(history.page(id).messages.length, 4);
+    assert.equal(prompts.length, 0);
+    await send('帮我打开二维码工具的代码，检查一下为什么没有弹窗');
+    await p.waitForFunction(() => !assistantRequestStates.size);
+    assert.equal(prompts.length, 1);
+    assert.ok(await modal.isHidden());
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('workbench confirms network drafts, pairs Android panes, forwards keyboard and reviews filtered logs',{
+  skip:!executablePath,timeout:110000,
+},async t=>{
+  const {base,prompts}=await fixture(t);
+  const browser=await chromium.launch({executablePath,headless:true});
+  const p=await browser.newPage({viewport:{width:1440,height:900}});
+  p.setDefaultTimeout(14000);
+  const errors=[];p.on('pageerror',e=>{errors.push(e.message);t.diagnostic(e.stack);});
+  const sent=[];
+  try{
+    await p.route('**/api/android-*/devices',route=>route.fulfill({json:{devices:['first','second'].map(serial=>({serial,state:'device',label:serial}))}}));
+    await p.route('**/api/android-logcat/packages*',route=>route.fulfill({json:{packages:['com.example.app']}}));
+    await p.addInitScript(()=>{
+      window.VideoDecoder=class{
+        constructor(opts){this.output=opts.output;}
+        configure(){}
+        decode(){
+          const f=document.createElement('canvas');
+          f.displayWidth=f.width=300; f.displayHeight=f.height=500; f.close=()=>{};
+          this.output(f);
+        }
+      };
+      window.EncodedVideoChunk=class{};
+    });
+    await p.routeWebSocket('**/android-mirroring',ws=>ws.onMessage(raw=>{
+      const msg=JSON.parse(raw);sent.push(msg);
+      if(msg.type==='start'){
+        ws.send(Buffer.from('800000000000000000000008000000016742001e','hex'));
+        ws.send(Buffer.from('4000000000000123000000050000000165','hex'));
+      }
+    }));
+    await p.routeWebSocket('**/android-logcat',ws=>ws.onMessage(raw=>{
+      sent.push(JSON.parse(raw));
+      ws.send(JSON.stringify({type:'started'}));
+      ws.send(JSON.stringify({type:'lines',lines:['01-01 00:00:01.000 123 456 I Example: ignored','01-01 00:00:02.000 123 456 E Example: crash']}));
+    }));
+    await p.goto(base); await p.waitForFunction(()=>window.workbench&&assistantHistory.ready&&assistantProjectsLoaded);
+    for(const width of [1440,1280,1512]){
+      await p.setViewportSize({width,height:900});
+      const pane=await p.locator('.assistant-chat-pane').boundingBox();
+      const box=await p.locator('#assistant-form').boundingBox();
+      assert.ok(box.x-pane.x>=14 && pane.width-box.width>=28,JSON.stringify({width,pane,box}));
+    }
+    const send=async text=>{
+      await p.locator('#assistant-input').fill(text);
+      await p.locator('#assistant-send').click();
+    };
+    const action=label=>p.locator('#site-dialog-actions').getByText(label,{exact:true}).click();
+    await send('接口预填测试');
+    await action('打开');
+    const net=p.frameLocator('iframe[data-tool="network"]');
+    await net.locator('#network-url').waitFor();
+    assert.equal(await net.locator('#network-url').inputValue(),'https://example.org/v1');
+    assert.equal(await net.locator('#network-method').inputValue(),'POST');
+    assert.equal(JSON.parse(await net.locator('#network-params').inputValue()).id,6);
+    await p.locator('#assistant-tool-close').click();
+    await send('帮我打开手机投屏，同时采集 com.example.app 的日志，只显示 Error 级别，分析崩溃原因。');
+    await action('second · second');
+    await action('打开');
+    const mirror=p.frameLocator('iframe[data-tool="android-mirroring"]');
+    const screen=mirror.locator('#android-mirroring-screen');
+    const notice=mirror.locator('#android-mirroring-notice');
+    await screen.or(notice.filter({hasText: /.+/})).first().waitFor();
+    assert.ok(await screen.isVisible(),await notice.textContent());
+    await p.locator('#site-dialog-title').getByText('分析 Android 日志',{exact:true}).waitFor();
+    assert.match(await p.locator('#site-dialog-message').textContent(),/crash/);
+    assert.doesNotMatch(await p.locator('#site-dialog-message').textContent(),/ignored/);
+    await action('取消');
+    await screen.click();
+    await p.keyboard.type('aB1');
+    await p.keyboard.press('Backspace');
+    await p.keyboard.press('Delete');
+    await p.keyboard.insertText('中文');
+    await p.keyboard.press('Escape');
+    await p.keyboard.type('z');
+    await p.waitForTimeout(100);
+    assert.ok(sent.some(m=>m.serial==='second'&&m.packageName==='com.example.app'),JSON.stringify(sent));
+    assert.ok(sent.some(m=>m.serial==='second'&&!m.packageName));
+    assert.equal(sent.filter(m=>m.type==='text').map(m=>m.text).join(''),'aB1');
+    assert.deepEqual(sent.filter(m=>m.type==='key').map(m=>m.action),['Backspace','Delete']);
+    assert.ok(sent.some(m=>m.type==='paste'&&m.text==='中文'));
+    await p.locator('#assistant-tool-close').click();
+    await send('采集 com.example.app 的日志，只显示 Error 级别，分析崩溃原因');
+    await action('second · second');
+    await action('打开');
+    await action('发送分析');
+    await p.waitForFunction(()=>assistantState.chats.some(c=>c.messages.some(m=>m.role==='user'&&m.attachments?.length)));
+    await p.waitForFunction(()=>!assistantRequestStates.size);
+    assert.ok(prompts.some(text=>text.includes('Android 日志分析')));
+    assert.deepEqual(errors,[]);
+  }catch(e){
+    t.diagnostic(JSON.stringify(sent).slice(-600));
+    t.diagnostic(await p.locator('#assistant-status').innerText());
+    t.diagnostic((await p.locator('#site-dialog-message').textContent()).slice(-350));
+    throw e;
+  }finally{await browser.close();}
+});

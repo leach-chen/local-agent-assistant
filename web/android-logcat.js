@@ -210,6 +210,54 @@
   clearButton.addEventListener('click', clearLines);
   refreshButton.addEventListener('click', () => void loadDevices());
   window.addEventListener('hashchange', () => { if (window.location.hash !== '#android-logcat') closeSocket(); });
-  if (window.location.hash === '#android-logcat') void loadDevices();
-  window.AndroidLogcat = { refresh: loadDevices };
+  const ready = window.location.hash === '#android-logcat' ? loadDevices() : Promise.resolve();
+  window.AndroidLogcat = {
+    refresh: loadDevices,
+    state: () => ({ collecting: Boolean(socket), paused, level: levelSelect.value, matches: filtered.length }),
+    async collect(serial, config) {
+      await ready;
+      if (![...deviceSelect.options].some(o => o.value === serial)) await loadDevices();
+      if (![...deviceSelect.options].some(o => o.value === serial)) throw Error('设备不可用，请刷新设备。');
+      if (selectedDevice() !== serial) {
+        closeSocket();
+        deviceSelect.value = serial;
+        await loadPackages();
+      }
+      if (selectedDevice() !== serial) throw Error('设备已切换，请重新操作。');
+      const target = config.packageName || '';
+      if (target && ![...packageSelect.options].some(o => o.value === target)) {
+        const data = await request('/api/android-logcat/packages?serial=' + encodeURIComponent(serial));
+        if (selectedDevice() !== serial || !data.packages?.includes(target)) throw Error('没有找到正在运行的 ' + target + '，请先启动应用。');
+        packageSelect.append(new Option(target, target));
+      }
+      const restart = !socket || packageSelect.value !== target;
+      packageSelect.value = target;
+      levelSelect.value = config.level || '';
+      queryInput.value = config.query || '';
+      paused = false;
+      pauseButton.textContent = 'Ⅱ 暂停';
+      renderLines();
+      if (restart) start();
+      const active = socket;
+      for (let i = 0; i < 80; i++) {
+        if (!active || socket !== active) throw Error(notice.textContent || '采集已停止。');
+        if (status.classList.contains('running')) return;
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+      throw Error('连接日志服务超时，请查看采集状态。');
+    },
+    async sample() {
+      const active = socket;
+      const snapshot = () => [selectedDevice(), packageSelect.value, queryInput.value, levelSelect.value].join('\n');
+      const initial = snapshot();
+      for (let i = 0; i < 60; i++) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (!active || socket !== active || initial !== snapshot()) throw Error('采集条件变化，已取消日志回传。');
+        if (filtered.length && i >= 5) {
+          return filtered.slice(-120).map(line=>line.text).join('\n').slice(-12000);
+        }
+      }
+      throw Error('暂时没有匹配的日志，采集仍在继续。复现问题后可点击「引用到对话」。');
+    }
+  };
 })();

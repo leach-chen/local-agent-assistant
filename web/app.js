@@ -3825,7 +3825,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
   const response = await fetch('/api/assistant/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, requestId: assistantRequestStates.get(chatId)?.requestId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
+    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, workbenchState: window.workbench?.snapshot(), requestId: assistantRequestStates.get(chatId)?.requestId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
   });
   if (!response.ok) {
     const data = await response.json();
@@ -4103,6 +4103,10 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   }
   if (running) { await submitAssistantFollowup(chat, running, text, attachments); return; }
   const skillIds = [...chat.skillIds];
+  if (!attachments.length && !skillIds.length) {
+    const action = window.workbench?.parseOpenRequest?.(text);
+    if (action) return window.workbench.openFromChat(chat, text, action);
+  }
   if (byId('assistant-target-select').selectedOptions[0]?.disabled) {
     status.textContent = '请等待智能体加载完成，或重新选择可用的智能体。';
     return;
@@ -4167,7 +4171,8 @@ async function executeAssistantRequest(chat, execute) {
     const replaced = assistantRequestStates.get(chat.id).replacedMessage;
     if (replaced) chat.messages = chat.messages.filter(message => message !== replaced);
     saveAssistantTurn(chat, result, result.turnId);
-    window.workbench?.reply(chat, result);
+    const original = chat.messages.findLast(m => m.role === 'user' && m.requestId === assistantRequestStates.get(chat.id)?.requestId);
+    window.workbench?.reply(chat, result, original?.text);
     chat.updatedAt = new Date().toISOString();
     persistAssistantState();
     renderAssistantConversations();

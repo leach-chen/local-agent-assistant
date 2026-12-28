@@ -158,3 +158,18 @@ test('workbench renders real scrcpy video and responds to navigation on a connec
   await page.evaluate(() => openAssistantToolDrawer('android-mirroring'));
   assert.ok(await start.isVisible(), '手动停止后重新打开不自动连接');
 });
+
+test('scrcpy keyboard packets support backspace, forward delete, typing and UTF-8 clipboard paste', () => {
+  for (const [action, code] of [['Backspace',67],['Delete',112],['ArrowLeft',21],['Enter',66]]) {
+    const packet = controlPacket({type:'key',action});
+    assert.equal(packet.readUInt32BE(2),code);
+    assert.equal(packet.readUInt32BE(16),code);
+  }
+  assert.equal(controlPacket({type:'text',text:'abc'}).toString('hex'),'0100000003616263');
+  const packet=controlPacket({type:'paste',text:'输入'});
+  assert.equal(packet[0],9);
+  assert.equal(packet[9],1);
+  assert.equal(packet.readUInt32BE(10),6);
+  assert.equal(packet.subarray(14).toString(),'输入');
+  assert.equal(controlPacket({type:'paste',text:'x'.repeat(2049)}),null);
+});

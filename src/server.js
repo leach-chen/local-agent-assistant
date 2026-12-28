@@ -2536,7 +2536,9 @@ function createApp({
             ? `原任务：\n${requestText}\n\n前一轮交付（供核对）：\n${previousOutput.slice(-12000)}\n\n用户补充要求：\n${turnText}`
             : turnText;
           outputFilter = createDevelopmentKnowledgeOutputFilter(value => { lastActivityAt = Date.now(); sendEvent('delta', { text: value }); });
-          const rawResponseText = await executionEngine.assistantChat(prompt, chatId, runtimeContext, {
+          const uiState = Array.isArray(body.workbenchState) ? body.workbenchState.slice(0, 24).filter(s => typeof s === 'string' && /^[a-z-]+[：一-龥 A-Z0-9·]+$/.test(s) && s.length <= 80) : [];
+          const agentPrompt = uiState.length ? prompt + '\n\n工作台状态快照（发送时，仅供参考）\n' + uiState.join('\n') : prompt;
+          const rawResponseText = await executionEngine.assistantChat(agentPrompt, chatId, runtimeContext, {
             onOutput: delta => outputFilter.write(delta), onProgress: publishProgress,
             onControl: control => {
               activeTask.control = control; sendEvent('control', { mode: control ? 'steer' : 'queue' });
@@ -2565,7 +2567,11 @@ function createApp({
             try {
               const parsed=JSON.parse(directive[1]);
               if (Array.isArray(parsed?.tools) && parsed.tools.every(t=>typeof t==='string')) {
-                workspaceAction={tools:parsed.tools.slice(0,4),text:typeof parsed.text==='string'?parsed.text.slice(0,2400):''};
+                workspaceAction = { tools: parsed.tools.slice(0, 4), text: typeof parsed.text === 'string' ? parsed.text.slice(0, 2400) : '' };
+                for (const key of ['android', 'network']) {
+                  const value = parsed[key];
+                  if (value && typeof value === 'object' && !Array.isArray(value) && JSON.stringify(value).length <= 12000) workspaceAction[key] = value;
+                }
                 responseText=responseText.slice(0,directive.index).trim() || '请确认是否打开所选工具。';
               }
             } catch {}
