@@ -26,6 +26,29 @@ test('development notifications use proactive Markdown APIs and stay bound to th
   assert.equal(requests.length,2);
 });
 
+test('undelivered development notices fall back only to a matching live DingTalk session', async () => {
+  let now = 100;
+  const sessions = new (require('../src/dingtalk-sessions').DingTalkSessions)({ now: () => now });
+  const context = { robotCode: 'robot-one', conversationType: '1', senderStaffId: 'staff-one', conversation: 'private' };
+  const webhook = 'https://oapi.dingtalk.com/robot/send?access_token=test';
+  sessions.remember({ ...context, sessionWebhook: webhook, sessionWebhookExpiredTime: 200 });
+  const delivered = [];
+  const responder = new DingTalkResponder({ sessions, fetchImpl: async (url, options) => {
+    if (String(url) === webhook) {
+      delivered.push(JSON.parse(options.body).markdown.text);
+      return { ok: true, json: async () => ({ errcode: 0 }) };
+    }
+    return { ok: true, json: async () => ({ invalidStaffIdList: ['staff-one'] }) };
+  } });
+  responder.getAccessToken = async () => ({ clientId: context.robotCode, accessToken: 'test' });
+  await responder.notifyDevelopment(context, '待验收');
+  await assert.rejects(responder.notifyDevelopment({ ...context, senderStaffId: 'someone-else' }, 'other'), /未送达/);
+  await assert.rejects(responder.notifyDevelopment({ ...context, robotCode: 'changed' }, 'other'), /身份已变更/);
+  now = 201;
+  await assert.rejects(responder.notifyDevelopment(context, 'expired'), /未送达/);
+  assert.deepEqual(delivered, ['待验收']);
+});
+
 test('DingTalk responder posts text to the validated session webhook', async () => {
   let request;
   const responder = new DingTalkResponder({
@@ -265,6 +288,32 @@ test('DingTalk AI card content stays within the streaming API byte limit', async
   assert.equal(result.truncated, true);
   assert.ok(Buffer.byteLength(updateBody.content) <= MAX_AI_CARD_CONTENT_BYTES);
   assert.match(updateBody.content, /完整结果将另行发送/);
+});
+
+test('failed rules send readable final card content and retain the execution failure', async () => {
+  const frames = [];
+  const responder = new DingTalkResponder({ fetchImpl: async (url, options) => {
+    assert.match(String(url), /card\/streaming$/);
+    frames.push(JSON.parse(options.body));
+    return { ok: true, status: 200, json: async () => ({}) };
+  } });
+  responder.getAccessToken = async () => ({ accessToken: 'test' });
+  responder.createAiCard = async () => ({ outTrackId: 'failed-rule', contentKey: 'content' });
+  const settings = { enabled: true, replyEnabled: true, allowedStaffIds: ['staff'], aiCardEnabled: true, aiCardTemplateId: 'template' };
+  const rule = { enabled: true, name: '启动测试程序', matchMode: 'exact', triggers: ['启动'], action: { type: 'command' } };
+  const engine = new ExecutionEngine({ responder, store: { getSettings: () => settings, list: () => [rule] } });
+  engine.runCustomCommand = async () => { throw new Error('后台命令启动后立即退出（退出码 1）'); };
+  const processMessage = createMessageProcessor({ hub: new MessageHub(), executionEngine: engine, responder, getAiCardOptions: () => settings });
+  const result = await processMessage({ source: 'dingtalk', senderStaffId: 'staff', text: '启动', sessionWebhook: 'https://oapi.dingtalk.com/robot/send' });
+  assert.equal(result.executionStatus, 'failed');
+  assert.equal(result.replyStatus, 'sent');
+  assert.equal(frames.length, 2);
+  assert.equal(frames[1].isFinalize, true);
+  assert.equal(frames[1].isError, false);
+  assert.match(frames[1].content, /本机执行失败：规则「启动测试程序」/);
+  assert.match(frames[1].content, /退出码 1/);
+  await responder.updateAiCard({ outTrackId: 'empty-error' }, '  ', { isError: true });
+  assert.match(frames.at(-1).content, /执行失败/);
 });
 
 test('cancelled AI card tasks finalize as completed instead of failed', () => {

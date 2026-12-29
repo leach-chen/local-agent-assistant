@@ -95,6 +95,90 @@ function addCardAction(parent, label, title, onClick, danger = false) {
   if (danger) button.className = 'danger-button';
   button.addEventListener('click', onClick);
   parent.append(button);
+  return button;
+}
+
+function addRunAction(parent, kind, entry) {
+  const button = addCardAction(parent, '立即执行', `立即执行 ${entry.name}`, () => openAutomationRun(kind, entry));
+  button.className = 'automation-run-button';
+  button.disabled = !entry.enabled || !automationData.settings.enabled;
+  if (button.disabled) button.title = entry.enabled ? '本机执行功能已停用' : '请先启用此项';
+}
+
+async function runAutomationEntry(body, signal, onStep) {
+  const response = await fetch('/api/automation/run', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+  });
+  if (!response.ok) throw new Error((await response.json()).error || '执行请求失败');
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error('连接已断开，未收到执行结果');
+    const lines = (pending + value).split('\n');
+    pending = lines.pop();
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.type === 'step') onStep(event);
+      if (event.type === 'error') throw new Error(event.text);
+      if (event.type === 'result') return event.text;
+    }
+  }
+}
+
+function openAutomationRun(kind, entry) {
+  const dialog = autoById('automation-run-dialog');
+  const start = autoById('automation-run-start');
+  const close = autoById('automation-run-close');
+  const field = autoById('automation-run-field');
+  const input = autoById('automation-run-text');
+  const output = autoById('automation-run-output');
+  const background = entry.action?.runMode === 'background';
+  let controller;
+  autoById('automation-run-title').textContent = `立即执行 · ${entry.name}`;
+  autoById('automation-run-target').textContent = entry.action ? actionLabel(entry.action) : `工作流 · 共 ${entry.steps.length} 步`;
+  field.hidden = !!entry.action && !['http', 'workflow'].includes(entry.action.type);
+  input.value = entry.triggers?.[0] || '';
+  output.hidden = true;
+  output.textContent = '';
+  setFormMessage('automation-run-status', '');
+  start.hidden = false;
+  close.textContent = '取消';
+  close.onclick = () => controller ? controller.abort() : dialog.close();
+  dialog.oncancel = event => { if (controller) event.preventDefault(); };
+  autoById('automation-run-form').onsubmit = async event => {
+    event.preventDefault();
+    if (start.hidden) return;
+    controller = new AbortController();
+    field.hidden = start.hidden = true;
+    close.hidden = background;
+    close.textContent = '取消执行';
+    setFormMessage('automation-run-status', background ? '正在后台启动…' : '正在执行…');
+    let failedStep = '';
+    try {
+      const result = await runAutomationEntry({ kind, id: entry.id, text: input.value }, controller.signal, step => {
+        if (step.status === 'running') setFormMessage('automation-run-status', step.title);
+        if (step.status === 'failed') failedStep = step.title;
+      });
+      output.textContent = result || '执行成功，没有输出。';
+      output.hidden = false;
+      setFormMessage('automation-run-status', background ? '已在后台启动' : '执行完成');
+    } catch (error) {
+      if (controller.signal.aborted) {
+        setFormMessage('automation-run-status', '已请求取消');
+      } else {
+        output.textContent = error.message;
+        output.hidden = false;
+        setFormMessage('automation-run-status', failedStep ? `${failedStep}失败` : '执行失败', true);
+      }
+    } finally {
+      controller = null;
+      close.hidden = false;
+      close.textContent = '关闭';
+      close.focus();
+    }
+  };
+  dialog.showModal();
 }
 
 async function renderModelOptions(agent, value = '') {
@@ -196,7 +280,7 @@ function renderAgentModeFields() {
 function renderRules() {
   const list = autoById('rules-list');
   list.replaceChildren();
-  const visibleRules = automationData.rules.filter((rule) => entryVisible(rule, 'rule'));
+  const visibleRules = automationData.rules.filter((rule) => entryVisible(rule, 'rule')).reverse();
   autoById('rule-count').textContent = String(automationData.rules.length);
   autoById('rule-summary').textContent = `${visibleRules.length} / ${automationData.rules.length} 条`;
   if (!automationData.rules.length || !visibleRules.length) {
@@ -215,6 +299,7 @@ function renderRules() {
     title.textContent = rule.name;
     const actions = document.createElement('div');
     actions.className = 'automation-card-actions';
+    addRunAction(actions, 'rules', rule);
     addCardAction(actions, '编辑', `编辑 ${rule.name}`, () => editRule(rule));
     addCardAction(actions, rule.enabled ? '停用' : '启用', rule.enabled ? '停用此规则' : '启用此规则', () => saveRule({ ...rule, enabled: !rule.enabled }));
     addCardAction(actions, '删除', `删除 ${rule.name}`, () => deleteEntry('rules', rule.id), true);
@@ -234,7 +319,7 @@ function renderRules() {
 function renderWorkflows() {
   const list = autoById('workflows-list');
   list.replaceChildren();
-  const visibleWorkflows = automationData.workflows.filter((workflow) => entryVisible(workflow, 'workflow'));
+  const visibleWorkflows = automationData.workflows.filter((workflow) => entryVisible(workflow, 'workflow')).reverse();
   autoById('workflow-count').textContent = String(automationData.workflows.length);
   autoById('workflow-summary').textContent = `${visibleWorkflows.length} / ${automationData.workflows.length} 个`;
   if (!automationData.workflows.length || !visibleWorkflows.length) {
@@ -252,6 +337,7 @@ function renderWorkflows() {
     title.textContent = workflow.name;
     const actions = document.createElement('div');
     actions.className = 'automation-card-actions';
+    addRunAction(actions, 'workflows', workflow);
     addCardAction(actions, '编辑', `编辑 ${workflow.name}`, () => editWorkflow(workflow));
     addCardAction(actions, workflow.enabled ? '停用' : '启用', workflow.enabled ? '停用此工作流' : '启用此工作流', () => saveWorkflow({ ...workflow, enabled: !workflow.enabled }));
     addCardAction(actions, '删除', `删除 ${workflow.name}`, () => deleteEntry('workflows', workflow.id), true);

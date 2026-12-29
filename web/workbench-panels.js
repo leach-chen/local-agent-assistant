@@ -82,7 +82,8 @@
     const address = field('index.html 或 http://localhost:5173'),
       frame = make('iframe');
     frame.title = '项目页面';
-    frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+    const restrictedSandbox = 'allow-scripts allow-forms';
+    frame.setAttribute('sandbox', restrictedSandbox);
     frame.referrerPolicy = 'no-referrer';
     const picker = btn('选元素', () => {
       picking = !picking;
@@ -135,6 +136,7 @@
         )
           throw Error('请使用独立的本地开发服务或 HTTPS 网页');
         note.textContent = '网页由开发服务刷新。若目标站点不允许嵌入，请在新标签页打开。';
+        frame.setAttribute('sandbox', restrictedSandbox);
         frame.src = url.href;
         if (retry) {
           let retries = 0;
@@ -156,7 +158,12 @@
           await api('closePreview', { key: data.key });
           return;
         }
+        // Only the dedicated static preview server needs its own storage origin.
+        const previewUrl = new URL(data.url);
+        if (previewUrl.protocol !== 'http:' || previewUrl.hostname !== '127.0.0.1' || previewUrl.origin === location.origin)
+          throw Error('静态预览需要独立的本地服务地址');
         key = data.key;
+        frame.setAttribute('sandbox', restrictedSandbox + ' allow-same-origin');
         frame.src = data.url;
         picker.disabled = false;
         let last;

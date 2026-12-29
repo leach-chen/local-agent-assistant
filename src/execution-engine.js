@@ -447,14 +447,15 @@ class ExecutionEngine {
         }
       }
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error || '未知错误');
-      onExecutionError?.(signal?.aborted ? 'cancelled' : error.code === 'AGENT_TIMEOUT' || /超时/.test(detail) ? 'timed-out' : 'failed');
-      result = signal?.aborted ? '任务已取消。' : `本机执行失败：${detail}`;
+      const detail = String(error?.message ?? error ?? '').trim() || '未返回具体原因，请查看工作台执行记录。';
+      onExecutionError?.(signal?.aborted ? 'cancelled' : error?.code === 'AGENT_TIMEOUT' || /超时/.test(detail) ? 'timed-out' : 'failed');
+      const rule = matches.length === 1 && matches[0].name ? `规则「${matches[0].name}」\n\n` : '';
+      result = signal?.aborted ? '任务已取消。' : `本机执行失败：${rule}${detail}`;
     }
 
     if (signal?.aborted) result = '任务已取消。';
     const hasExplicitReply = matches.length === 1 && matches[0].action.type === 'reply';
-    if ((settings.replyEnabled || hasExplicitReply) && input.sessionWebhook && this.responder) {
+    if ((settings.replyEnabled || hasExplicitReply) && (input.sessionWebhook || input.aiCard) && this.responder) {
       const outbound = collectOutputImages(result, { directory: this.store.directory });
       let textSent = false;
       updateReply('sending');
@@ -464,7 +465,7 @@ class ExecutionEngine {
             isFinalize: true,
             isError: isAiCardErrorResult(outbound.text),
           });
-          if (update.truncated) {
+          if (update?.truncated && input.sessionWebhook) {
             await this.responder.replyMarkdown(input.sessionWebhook, outbound.text.slice(0, 4000), '完整执行结果');
           }
         } else {
@@ -478,7 +479,7 @@ class ExecutionEngine {
         updateReply('sent');
         return `${outbound.text}\n\n${input.aiCard ? '已更新钉钉 AI 卡片' : '已回复钉钉会话'}${imageStatus}。`;
       } catch (error) {
-        if (input.aiCard && !textSent) {
+        if (input.aiCard && !textSent && input.sessionWebhook) {
           try {
             await this.responder.replyMarkdown(input.sessionWebhook, outbound.text.slice(0, 4000));
             updateReply('sent');

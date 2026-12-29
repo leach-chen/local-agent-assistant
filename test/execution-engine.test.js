@@ -812,7 +812,6 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
 });
 
 test('TDDC runner uses the application runtime directory instead of global OpenCode data', async (t) => {
-  if (process.platform === 'win32') return t.skip('uses a Unix executable fixture');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-tddc-runner-test-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const commandDirectory = path.join(directory, 'bin');
@@ -822,7 +821,10 @@ test('TDDC runner uses the application runtime directory instead of global OpenC
   fs.mkdirSync(userConfigDirectory);
   const configFile = path.join(userConfigDirectory, 'opencode.json');
   fs.writeFileSync(configFile, '{}\n');
-  const command = path.join(commandDirectory, 'tddc');
+  const command = path.join(commandDirectory, process.platform === 'win32' ? 'tddc.cjs' : 'tddc');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(commandDirectory, 'tddc.cmd'), 'SET "_prog=node"\r\n"%_prog%" "%dp0%\\tddc.cjs" %*\r\n');
+  }
   fs.writeFileSync(command, `#!/usr/bin/env node
 const result = {
   config: process.env.OPENCODE_CONFIG,
@@ -830,6 +832,7 @@ const result = {
   data: process.env.XDG_DATA_HOME,
   cache: process.env.XDG_CACHE_HOME,
   content: process.env.OPENCODE_CONFIG_CONTENT,
+  disableProjectConfig: process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
   args: process.argv.slice(2),
 };
 process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(result), session_id: 'isolated-session' }) + '\\n');
@@ -863,6 +866,17 @@ process.stdout.write(JSON.stringify({ type: 'result', result: JSON.stringify(res
     assert.ok(seen.args.includes('--dangerously-skip-permissions'));
     assert.deepEqual(seen.args.slice(seen.args.indexOf('--dir'), seen.args.indexOf('--dir') + 2), ['--dir', directory]);
     assert.equal(result.sessionId, 'isolated-session');
+    const plan = await runAgent({
+      agent: 'tddc', prompt: 'plan', cwd: directory, readOnly: true, autoApprovePermissions: true,
+      mcpContext: { directory: appDirectory }, enabledMcps: [],
+    });
+    const planning = JSON.parse(plan.output);
+    assert.equal(planning.args.includes('--dangerously-skip-permissions'), false);
+    assert.deepEqual(planning.args.slice(0, 2), ['--pure', 'run']);
+    assert.equal(planning.disableProjectConfig, 'true');
+    assert.equal(JSON.parse(planning.content).permission['*'], 'deny');
+    assert.equal(JSON.parse(fs.readFileSync(planning.config, 'utf8')).permission['*'], 'deny');
+    assert.equal(JSON.parse(fs.readFileSync(seen.config, 'utf8')).permission, undefined);
   } finally {
     process.env.PATH = previousPath;
     if (previousConfigDirectory === undefined) delete process.env.OPENCODE_CONFIG_DIR;

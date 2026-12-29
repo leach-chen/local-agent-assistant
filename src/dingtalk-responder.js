@@ -29,10 +29,11 @@ function truncateUtf8(value, maxBytes = MAX_AI_CARD_CONTENT_BYTES) {
 }
 
 class DingTalkResponder {
-  constructor({ fetchImpl = globalThis.fetch, timeoutMs = 10000, getCredentials = () => ({}) } = {}) {
+  constructor({ fetchImpl = globalThis.fetch, timeoutMs = 10000, getCredentials = () => ({}), sessions } = {}) {
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
     this.getCredentials = getCredentials;
+    this.sessions = sessions;
     this.accessToken = '';
     this.accessTokenClientId = '';
     this.accessTokenExpiresAt = 0;
@@ -108,7 +109,8 @@ class DingTalkResponder {
     const outTrackId = String(card?.outTrackId || '').trim();
     const key = String(card?.contentKey || 'content').trim();
     if (!outTrackId) throw new Error('AI 卡片缺少 outTrackId');
-    const normalized = truncateUtf8(content);
+    const fallback = isError ? '执行失败，未返回具体原因，请查看工作台执行记录。' : '执行完成，没有返回内容。';
+    const normalized = truncateUtf8(isFinalize && !String(content ?? '').trim() ? fallback : content);
     const { accessToken } = await this.getAccessToken();
     const response = await this.fetch(`${API_ROOT}/v1.0/card/streaming`, {
       method: 'PUT',
@@ -123,7 +125,9 @@ class DingTalkResponder {
         content: normalized.content,
         isFull: true,
         isFinalize: isFinalize === true,
-        isError: isError === true,
+        // DingTalk can hide the body in its streaming error state. A failed
+        // task still has a valid final answer to display on the card.
+        isError: !isFinalize && isError === true,
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -215,6 +219,17 @@ class DingTalkResponder {
     }
     const { accessToken, clientId } = await this.getAccessToken();
     if (context.robotCode && context.robotCode !== clientId) throw new Error('机器人身份已变更，通知未发送');
+    try {
+      return await this.sendDevelopmentNotice(context, content, type, clientId, accessToken);
+    } catch (error) {
+      // The active reply URL is short-lived and stays in memory on the receiving host.
+      const webhook = this.sessions?.developmentWebhook?.(context);
+      if (!webhook) throw error;
+      return this.replyMarkdown(webhook, content, '开发任务进度');
+    }
+  }
+
+  async sendDevelopmentNotice(context, content, type, clientId, accessToken) {
     const response = await this.fetch(`${API_ROOT}/v1.0/robot/${type === '2' ? 'groupMessages/send' : 'oToMessages/batchSend'}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': accessToken },
@@ -223,7 +238,11 @@ class DingTalkResponder {
         ...(type === '2' ? { openConversationId: context.conversation } : { userIds: [context.senderStaffId] }) }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    return this.readResponse(response, '发送开发进度');
+    const result = await this.readResponse(response, '发送开发进度');
+    if (type === '1' && (result.invalidStaffIdList?.length || result.flowControlledStaffIdList?.length)) {
+      throw new Error('开发进度未送达，请检查机器人可见范围或钉钉限流状态');
+    }
+    return result;
   }
 
   async readResponse(response, action) {

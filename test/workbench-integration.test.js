@@ -93,6 +93,56 @@ async function fixture(t) {
   }
   return { root, projectId, base, history, id, prompts, post, app };
 }
+test('static login works inside project preview and in a new tab', { skip: !executablePath, timeout: 60000 }, async t => {
+  const { base, root } = await fixture(t);
+  fs.writeFileSync(path.join(root, 'index.html'), `<!doctype html>
+    <form action="welcome.html">
+      <input id="user" required><input id="password" type="password" required>
+      <button>Log in</button>
+    </form>
+    <script>
+      document.querySelector('form').onsubmit = event => {
+        event.preventDefault();
+        if (document.querySelector('#password').value !== 'example') return;
+        localStorage.setItem('user', document.querySelector('#user').value);
+        sessionStorage.setItem('loggedIn', 'yes');
+        location.href = './welcome.html';
+      };
+    </script>`);
+  fs.writeFileSync(path.join(root, 'welcome.html'), `<!doctype html><h1></h1>
+    <script>if (sessionStorage.getItem('loggedIn') === 'yes') document.querySelector('h1').textContent = localStorage.getItem('user');</script>
+    <form action="./next.html"><button>Next</button></form>`);
+  fs.writeFileSync(path.join(root, 'next.html'), '<!doctype html><h1>Complete</h1>');
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    page.context().on('weberror', event => errors.push(event.error().message));
+    await page.goto(base);
+    await page.waitForFunction(() => window.workbench && assistantHistory.ready && assistantProjectsLoaded);
+    await page.locator('#assistant-project-run-button').click();
+    const pane = page.frameLocator('iframe[data-tool=preview]');
+    const embedded = pane.frameLocator('iframe');
+    await embedded.locator('#user').waitFor();
+    const opened = page.context().waitForEvent('page');
+    await pane.getByRole('button', { name: '新标签页' }).click();
+    const tab = await opened;
+    tab.setDefaultTimeout(10000);
+    for (const [view, name] of [[embedded, 'embedded'], [tab, 'standalone']]) {
+      await view.locator('#user').fill(name);
+      await view.locator('#password').fill('example');
+      await view.getByText('Log in').click();
+      assert.deepEqual(errors, []);
+      await view.getByRole('heading', { name }).waitFor();
+      await view.getByText('Next').click();
+      await view.getByRole('heading', { name: 'Complete' }).waitFor();
+    }
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => localStorage.getItem('user')), null);
+  } finally { await browser.close(); }
+});
+
 test('project references, board version conflicts, static isolation and checkpoint protection', async (t) => {
   const { root, post, id, history } = await fixture(t);
   history.saveMessage(id, { role: 'user', text: '参考页面' });

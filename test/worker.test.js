@@ -146,6 +146,21 @@ test('central dispatches by staff ID and replies to DingTalk through the origina
     '中央服务测试群',
   );
 
+  workerStore.save('rules', {
+    name: '测试失效工作流', enabled: true, matchMode: 'exact', triggers: ['测试规则失败'],
+    action: { type: 'workflow', workflowId: randomUUID() },
+  });
+  await app.handleMessage({
+    text: '测试规则失败', source: 'dingtalk', senderStaffId: 'staff-001',
+    conversation: 'failed-rule', conversationType: '1',
+    sessionWebhook: 'https://oapi.dingtalk.com/robot/send?access_token=expired',
+    sessionWebhookExpiredTime: Date.now() - 1000,
+  });
+  await waitFor(() => cardUpdates.some(([, text, frame]) => frame.isFinalize && text.includes('测试失效工作流')));
+  assert.match(cardUpdates.at(-1)[1], /规则引用的工作流不存在或未启用/);
+  assert.equal(app.hub.list()[0].executionStatus, 'failed');
+  assert.equal(sent.length, 1);
+
   app.automation.saveSettings({ aiCardEnabled: false });
   workerStore.saveSettings({ replyEnabled: false });
   workerStore.save('rules', {

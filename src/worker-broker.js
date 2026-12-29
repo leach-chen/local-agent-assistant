@@ -289,14 +289,16 @@ class WorkerBroker {
     clearTimeout(task.timer);
     this.pending.delete(task.taskId);
     this.aiCardTasks?.complete(task.aiCard?.outTrackId);
-    task.message.result = task.cancelled ? '任务已取消。' : String(response.result || '执行完成，没有返回内容。').slice(0, 12000);
     const outcome = ['failed', 'timed-out'].includes(response.executionOutcome) ? response.executionOutcome : 'completed';
+    const fallback = outcome === 'completed' ? '执行完成，没有返回内容。' : '本机执行失败：未返回具体原因，请查看工作台执行记录。';
+    task.message.result = task.cancelled ? '任务已取消。' : (String(response.result || '').trim() || fallback).slice(0, 12000);
     this.hub.setExecutionStatus?.(task.message.id, task.cancelled || response.cancelled ? 'cancelled' : outcome);
     if (!response.replyEnabled && !task.aiCard) {
       this.hub.updateReply(task.message.id, 'not-applicable');
       return;
     }
-    if (!task.sessionWebhook || task.expiresAt <= this.now()) {
+    const canReply = task.sessionWebhook && task.expiresAt > this.now();
+    if (!canReply && !task.aiCard) {
       this.hub.updateReply(task.message.id, 'failed', '钉钉会话回复地址已过期');
       return;
     }
@@ -311,7 +313,7 @@ class WorkerBroker {
         })
         : null;
       if (!task.aiCard) await this.responder.replyMarkdown(task.sessionWebhook, task.message.result, '本机执行结果');
-      else if (cardUpdate?.truncated) await this.responder.replyMarkdown(task.sessionWebhook, task.message.result, '完整执行结果');
+      else if (cardUpdate?.truncated && canReply) await this.responder.replyMarkdown(task.sessionWebhook, task.message.result, '完整执行结果');
       textSent = true;
       outputImages = task.cancelled ? [] : deserializeOutputImages(response.outputImages);
       if (outputImages.length && typeof this.responder.replyImages === 'function') {
@@ -320,7 +322,7 @@ class WorkerBroker {
       }
       this.hub.updateReply(task.message.id, 'sent');
     } catch (error) {
-      if (task.aiCard && !textSent) {
+      if (task.aiCard && !textSent && canReply) {
         try {
           await this.responder.replyMarkdown(task.sessionWebhook, task.message.result, '本机执行结果');
           outputImages = task.cancelled ? [] : deserializeOutputImages(response.outputImages);
@@ -359,7 +361,8 @@ class WorkerBroker {
     task.message.result = cancelled ? '已请求取消任务，执行器未及时确认终止，请检查执行器状态。'
       : `执行超时：执行器连续 ${Math.round(this.timeoutMs / 60000)} 分钟没有活动，已请求终止任务。`;
     this.hub.setExecutionStatus?.(task.message.id, cancelled ? 'interrupted' : 'timed-out');
-    if (task.sessionWebhook && task.expiresAt > this.now()) {
+    const canReply = task.sessionWebhook && task.expiresAt > this.now();
+    if (task.aiCard || canReply) {
       this.hub.updateReply(task.message.id, 'sending');
       try {
         if (task.aiCard && typeof this.responder.updateAiCard === 'function') {
@@ -369,7 +372,7 @@ class WorkerBroker {
         }
         this.hub.updateReply(task.message.id, 'sent');
       } catch (error) {
-        if (task.aiCard) {
+        if (task.aiCard && canReply) {
           try {
             await this.responder.replyMarkdown(task.sessionWebhook, task.message.result, '本机执行结果');
             this.hub.updateReply(task.message.id, 'sent');

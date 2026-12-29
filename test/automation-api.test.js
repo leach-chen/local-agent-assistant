@@ -246,6 +246,73 @@ test('automation HTTP API stores settings, rules, workflows, and previews routin
   assert.equal(multilineCommand.status, 400);
 });
 
+test('manual execution runs only saved enabled entries, streams steps and cancels on disconnect', { timeout: 15000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-manual-'));
+  const started = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  const calls = [];
+  const app = createApp({
+    store: new ConfigStore(directory),
+    listener: { client: null, async start() {}, async stop() {} },
+    agentRunner: async ({ prompt, signal }) => {
+      calls.push(prompt);
+      if (prompt.includes('模拟失败')) throw new Error('步骤失败');
+      if (prompt.includes('等待取消')) {
+        started.resolve();
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        cancelled.resolve();
+      }
+      return { output: '模拟结果' };
+    },
+  });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.terminal.close();
+    await app.workerClient?.stop();
+    app.server.closeAllConnections();
+    await new Promise(resolve => app.server.close(resolve));
+    app.automation.close();
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5 });
+  });
+  app.automation.saveSettings({ enabled: true, enabledMcps: ['local-agent'] });
+  const run = (kind, id, text, signal) => fetch(`http://127.0.0.1:${app.server.address().port}/api/automation/run`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal,
+    body: JSON.stringify({ kind, id, text, action: { type: 'reply', text: '忽略外部配置' } }),
+  });
+  const events = async response => (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+  const rule = app.automation.save('rules', {
+    name: '本地回复', triggers: ['测试'], enabled: true, action: { type: 'reply', text: '已保存内容' },
+  });
+  assert.deepEqual(await events(await run('rules', rule.id)), [{ type: 'result', text: '已保存内容' }]);
+  assert.equal((await run('other', rule.id)).status, 400);
+  assert.equal((await run('rules', 'missing')).status, 404);
+  app.automation.save('rules', { ...rule, enabled: false });
+  assert.equal((await run('rules', rule.id)).status, 403);
+
+  const workflow = app.automation.save('workflows', {
+    name: '测试流程', enabled: true, steps: [{ type: 'local', capability: 'system.info' }, { type: 'agent', prompt: '汇总' }],
+  });
+  const trace = await events(await run('workflows', workflow.id, '本次输入'));
+  assert.deepEqual(trace.map(event => event.status || event.type), ['running', 'completed', 'running', 'completed', 'result']);
+  assert.match(calls[0], /本次输入/);
+  assert.match(calls[0], /前序步骤结果：操作系统/);
+  assert.match(trace.at(-1).text, /步骤 2：模拟结果/);
+  const failed = await events(await run('workflows', workflow.id, '模拟失败'));
+  assert.equal(failed.at(-2).status, 'failed');
+  assert.deepEqual(failed.at(-1), { type: 'error', text: '步骤失败' });
+
+  const steps = [{ type: 'agent', prompt: '等待取消' }, { type: 'agent', prompt: '不应执行' }];
+  app.automation.save('workflows', { ...workflow, steps });
+  const controller = new AbortController();
+  const response = await run('workflows', workflow.id, '', controller.signal);
+  await started.promise;
+  controller.abort();
+  await cancelled.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 3);
+});
+
 test('central and client session policies stay separate in the same SQLite database', async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-session-profiles-'));
   const app = createApp({

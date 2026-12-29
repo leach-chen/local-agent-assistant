@@ -104,7 +104,7 @@ class Workbench {
           'referrer-policy': 'no-referrer',
           'x-content-type-options': 'nosniff',
           'content-security-policy':
-            "sandbox allow-scripts; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; form-action 'none'; object-src 'none'; base-uri 'none'",
+            "sandbox allow-scripts allow-forms allow-same-origin; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; form-action 'self'; object-src 'none'; base-uri 'none'",
         });
         res.end(data);
       } catch {
@@ -140,8 +140,9 @@ class Workbench {
     ensure(issue.chats.length < 30, '关联会话已满，请先移除不需要的会话');
     const feedback = String(body.feedback || '').trim();
     if (issue.run?.status === 'completed') ensure(feedback, '请填写未通过的原因');
+    // Robot-created issues use the beginning of the full request as their title.
     const goal = [
-      issue.title,
+      !issue.detail?.startsWith(issue.title) && issue.title,
       issue.detail,
       issue.links && '参考资料\n' + issue.links,
       feedback && '验收未通过，请保留已完成的工作并修复以下问题\n' + feedback,

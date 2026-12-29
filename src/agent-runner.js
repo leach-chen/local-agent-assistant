@@ -32,6 +32,8 @@ const AGENTS = Object.freeze({
   tddc: { label: 'TDDC', command: 'tddc' },
 });
 
+const supportsReadOnlyDraft = agent => ['codex', 'claude', 'opencode', 'tddc'].includes(agent);
+
 function configuredAgentConcurrency(env = process.env) {
   const value = Number(env.LOCAL_AGENT_ASSISTANT_CONCURRENCY);
   return Number.isInteger(value) && value >= 1 && value <= 20
@@ -173,8 +175,8 @@ function createOpenCodeEnvironment(isolatedRoot, sourceEnv = process.env, option
   copyOpenCodeAuxiliaryConfigs(userConfigDirectory, isolatedStandardConfigDirectory);
   const filteredConfigFile = writeFilteredOpenCodeConfig(userConfigFile, isolatedConfigDirectory, options);
   let readOnlyConfigContent = sourceEnv.OPENCODE_CONFIG_CONTENT;
-  if (options.readOnly && readOnlyConfigContent) {
-    const parsed = JSON.parse(readOnlyConfigContent);
+  if (options.readOnly) {
+    const parsed = JSON.parse(readOnlyConfigContent || '{}');
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('OpenCode 环境配置必须是 JSON 对象');
     delete parsed.mcp;
     delete parsed.plugin;
@@ -187,7 +189,7 @@ function createOpenCodeEnvironment(isolatedRoot, sourceEnv = process.env, option
   return {
     ...sourceEnv,
     ...(filteredConfigFile ? { OPENCODE_CONFIG: filteredConfigFile } : {}),
-    ...(options.readOnly && readOnlyConfigContent ? { OPENCODE_CONFIG_CONTENT: readOnlyConfigContent } : {}),
+    ...(options.readOnly ? { OPENCODE_CONFIG_CONTENT: readOnlyConfigContent, OPENCODE_DISABLE_PROJECT_CONFIG: 'true' } : {}),
     OPENCODE_CONFIG_DIR: isolatedConfigDirectory,
     XDG_CONFIG_HOME: isolatedXdgConfigHome,
     XDG_DATA_HOME: path.join(isolatedRoot, 'data'),
@@ -317,7 +319,7 @@ function buildArgs(agent, model, prompt, sessionId = '', resumeSession = Boolean
     const args = ['--pure', 'run', ...(sessionId ? ['--session', sessionId] : ['--create-session', options.sessionTitle || `本地助手-${randomUUID()}`]), '--format', 'json'];
     return [
       ...args,
-      ...(options.autoApprovePermissions ? ['--dangerously-skip-permissions'] : []),
+      ...(!options.readOnly && options.autoApprovePermissions ? ['--dangerously-skip-permissions'] : []),
       ...(options.cwd ? ['--dir', options.cwd] : []),
       ...(model ? ['--model', model] : []),
       prompt,
@@ -608,8 +610,8 @@ function runAgent(options) {
     });
   }
   const config = AGENTS[agent];
-  if (readOnly && !['codex', 'claude', 'opencode'].includes(agent)) throw new Error('当前执行引擎不支持只读角色');
-  if (!config) throw new Error('请选择受支持的智能体：Claude Code、OpenCode 或 Codex');
+  if (readOnly && !supportsReadOnlyDraft(agent)) throw new Error('当前执行引擎不支持只读起草');
+  if (!config) throw new Error('请选择受支持的智能体：Claude Code、OpenCode、TDDC 或 Codex');
   const command = locateCommand(config.command);
   if (!command) throw new Error(`${config.label} 未安装，或不在当前服务进程的 PATH 中`);
   const mcp = createMcpInvocation(agent, enabledMcps, mcpContext);
@@ -823,6 +825,7 @@ function emitProgress(callback, value, detail) {
 
 module.exports = {
   AGENTS,
+  supportsReadOnlyDraft,
   listAgents,
   listAgentModels,
   createModelListInvocation,

@@ -515,6 +515,19 @@
               <form id="preview-form" class="preview-form"><label class="field"><span>测试消息</span><input id="preview-text" type="text" placeholder="输入一条示例消息" required></label><button class="secondary-button" type="submit">预览路由</button><output id="preview-result" class="preview-result"></output></form>
             </section>
           </div>
+          <dialog closedby="closerequest" class="automation-dialog" id="automation-run-dialog" aria-labelledby="automation-run-title">
+            <form id="automation-run-form" class="automation-form dialog-form">
+              <div class="dialog-heading"><div><h2 id="automation-run-title"></h2><p id="automation-run-target"></p></div></div>
+              <label class="field" id="automation-run-field"><span>输入消息（可选）</span><textarea id="automation-run-text" rows="3" maxlength="8000" placeholder="填写本次任务内容或参数"></textarea></label>
+              <p id="automation-run-note">确认后将在本机实际执行，结果仅在此显示。取消无法撤销已执行的操作。</p>
+              <pre id="automation-run-output" hidden></pre>
+              <div class="dialog-actions">
+                <span class="form-message" id="automation-run-status" role="status"></span>
+                <button class="secondary-button" type="button" id="automation-run-close">取消</button>
+                <button class="primary-button" type="submit" id="automation-run-start">确认执行</button>
+              </div>
+            </form>
+          </dialog>
           <dialog closedby="closerequest" class="automation-dialog" id="rule-dialog" aria-labelledby="rule-dialog-title">
             <form id="rule-form" class="automation-form dialog-form">
               <div class="dialog-heading"><div><h2 id="rule-dialog-title">新建规则</h2><p>设置触发短语和命中后的执行目标。</p></div><button class="dialog-close" type="button" data-close-dialog="rule-dialog" aria-label="关闭">×</button></div>

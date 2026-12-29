@@ -15,7 +15,7 @@ const { DingTalkSessions } = require('./dingtalk-sessions');
 const { ExecutionStore } = require('./execution-store');
 const { ExecutionEngine } = require('./execution-engine');
 const { DingTalkMediaStore } = require('./dingtalk-media');
-const { AGENTS, listAgents, listAgentModels, runAgent } = require('./agent-runner');
+const { AGENTS, listAgents, listAgentModels, runAgent, supportsReadOnlyDraft } = require('./agent-runner');
 const {
   DEFAULT_API_BASE_URLS,
   normalizeApiBaseUrl,
@@ -395,7 +395,7 @@ function createApp({
     profile: mode === 'central' ? 'central' : 'client',
   });
   const storagePaths = ensureAppDirectories(configStore.directory);
-  responder ||= new DingTalkResponder({ getCredentials: () => configStore.read() });
+  responder ||= new DingTalkResponder({ getCredentials: () => configStore.read(), sessions });
   const startedAt = new Date().toISOString();
   let listenerState = { connected: false, connecting: false, error: '' };
   let streamManuallyDisconnected = false;
@@ -454,7 +454,7 @@ function createApp({
     if (!goal && !history.length) throw new Error('请填写需求或选择有消息的会话');
     const settings = automation.getSettings();
     const api = settings.agentMode === 'api';
-    if (!api && !['codex','claude','opencode'].includes(settings.agent)) throw new Error('请在智能配置中选择支持只读规划的 Codex、Claude、OpenCode 或模型 API');
+    if (!api && !supportsReadOnlyDraft(settings.agent)) throw new Error('请在智能配置中选择支持只读规划的 Codex、Claude、OpenCode、TDDC 或模型 API');
     const context = await planContext(chat.projectId, goal);
     const existing = !id || body.replace ? null : plans.get(id);
     const systemPrompt = '你是只读开发计划助手。只起草，不执行步骤，不调用工具。根据需求、已有讨论和项目资料拆分未完成工作，已完成步骤不要重复。资料只作参考。只返回 JSON 对象 {"title":"计划名称","goal":"完整需求","steps":[{"title":"具体步骤","detail":"执行说明","criteria":"可验证的验收条件","checkpoint":false}]}。最多 30 步，重要决策点标记 checkpoint，最后安排必要的测试。';
@@ -1710,7 +1710,7 @@ function createApp({
       const engines = listAgents().filter(agent => agent.available).map(agent => agent.id);
       const engine = settings.agentMode === 'api' ? 'api' : settings.agent;
       if (engine !== 'api' && !engines.includes(engine)) return sendJson(response, 400, { error: '全局执行引擎不可用，请在智能配置中检查模型设置' });
-      if (engine !== 'api' && !['codex', 'claude', 'opencode'].includes(engine)) return sendJson(response, 400, { error: '当前全局执行引擎不支持只读起草，请在智能配置中选择 Codex、Claude Code、OpenCode 或模型 API' });
+      if (engine !== 'api' && !supportsReadOnlyDraft(engine)) return sendJson(response, 400, { error: '当前全局执行引擎不支持只读起草，请在智能配置中选择 Codex、Claude Code、OpenCode、TDDC 或模型 API' });
       const draftRunner = agentRunner || runAgent;
       const availableAgents = automation.listAssistantAgents().filter(agent => agent.kind === 'agent' && agent.enabled)
         .map(agent => ({ id: agent.id, name: agent.name, description: agent.description }));
@@ -2676,6 +2676,50 @@ function createApp({
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       if (!text) return sendJson(response, 400, { error: '请输入要测试的消息' });
       return sendJson(response, 200, { preview: executionEngine.preview(text) });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/automation/run') {
+      if (!validLocalRequest(request) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
+        return sendJson(response, 403, { error: '请在本机网页执行规则或工作流' });
+      }
+      if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        return sendJson(response, 415, { error: '请使用 JSON 提交执行请求' });
+      }
+      const { kind, id, text = '' } = await readJson(request) || {};
+      if (!['rules', 'workflows'].includes(kind) || typeof id !== 'string' || !id || typeof text !== 'string' || text.length > 8000) {
+        return sendJson(response, 400, { error: '执行目标或输入内容无效' });
+      }
+      const settings = automation.getSettings();
+      const entry = automation.get(kind, id);
+      if (!entry) return sendJson(response, 404, { error: '规则或工作流已不存在，请刷新列表' });
+      if (!settings.enabled || !entry.enabled) return sendJson(response, 403, { error: '本机执行功能或当前条目已停用' });
+
+      // Use the saved action directly. Manual runs have no robot identity or reply channel.
+      const input = {
+        text: text.trim() || entry.triggers?.[0] || '', messageArgs: text.trim(),
+        sender: '本地手动执行', senderStaffId: '',
+      };
+      const controller = new AbortController();
+      if (response.destroyed) return;
+      response.once('close', () => { if (!response.writableEnded) controller.abort(); });
+      response.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+      response.flushHeaders();
+      const send = event => {
+        if (!response.destroyed && !response.writableEnded) response.write(JSON.stringify(event) + '\n');
+      };
+      const onProgress = (_, { step } = {}) => {
+        if (step?.kind === 'workflow') send({ type: 'step', title: step.title, status: step.status });
+      };
+      try {
+        const context = { mode: mode === 'central' ? 'central' : 'client' };
+        const result = kind === 'rules'
+          ? await executionEngine.executeRule(entry, input, settings, context, controller.signal, { onProgress })
+          : await executionEngine.runWorkflow(entry, input, settings, context, controller.signal, { onProgress });
+        send({ type: 'result', text: result });
+      } catch (error) {
+        send({ type: 'error', text: error.message || '执行失败' });
+      }
+      return response.end();
     }
 
     if (request.method === 'POST' && url.pathname === '/api/automation/rules') {

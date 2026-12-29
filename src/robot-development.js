@@ -130,6 +130,25 @@ class RobotDevelopment {
 
   describe(chat, state = this.snapshot(chat), detail = false) {
     const project = this.store.getAssistantProject(chat.projectId);
+    const review = state.status === 'review' && state.plan?.steps.find(step => step.status === 'review');
+    const heading = `**${project?.name || '项目'} · ${chat.title}**`;
+    if (review) {
+      const number = state.plan.steps.indexOf(review) + 1;
+      const after = state.plan.adjust || (state.plan.pauseAfterReview && number < state.total)
+        ? '确认后计划保持暂停，回复“继续开发”可接续。'
+        : number < state.total ? '确认后自动执行下一步。' : '这是最后一步，确认后进入最终验收。';
+      return [
+        heading,
+        `**第 ${number}/${state.total} 步待验收 · ${review.title}**`,
+        state.notice,
+        '核对通过后回复“确认步骤”。' + after,
+        '回复“查看详情”核对交付，未通过可在工作台重试本步。',
+        review.criteria && '验收条件\n' + review.criteria.slice(0, detail ? 1500 : 200),
+        review.summary && '本步结果\n' + review.summary.slice(0, detail ? 1200 : 400),
+        detail && state.tests.length ? '命令验收\n' + state.tests.slice(-8).join('\n') : '',
+        detail && state.files.length ? '改动文件\n' + state.files.slice(0, 30).join('\n') : '',
+      ].filter(Boolean).join('\n\n').slice(0, 7200);
+    }
     return [
       `**${project?.name || '项目'} · ${chat.title}**`,
       LABELS[state.status] || state.status,
@@ -142,9 +161,9 @@ class RobotDevelopment {
         : '',
       state.tests.length ? '命令验收\n' + state.tests.slice(-8).join('\n') : '',
       detail ? state.text : '',
-      state.status === 'completed'
-        ? '可回复“查看详情”“继续开发：修改要求”或“验收通过”。'
-        : '可回复“查看进度”“补充要求：内容”“暂停开发”。',
+      state.status === 'completed' ? '可回复“查看详情”“继续开发：修改要求”或“验收通过”。'
+        : ['paused', 'failed', 'interrupted'].includes(state.status) ? '回复“查看详情”核对结果，或回复“继续开发”接续。'
+          : '可回复“查看进度”“补充要求：内容”“暂停开发”。',
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -191,6 +210,23 @@ class RobotDevelopment {
       state.plan?.attempts.length,
       interactions.map((i) => i.id),
     ]);
+  }
+
+  changePlanAndDescribe(chat, action, revision) {
+    this.plans.change(chat.id, { action, revision });
+    const state = this.snapshot(chat);
+    const key = 'task:' + chat.id;
+    const binding = this.read(key);
+    // The command reply already reports this state. Pending tool prompts still
+    // need their own notification, even if they appeared during startup.
+    if (binding?.execution?.kind === state.kind && binding.execution.id === state.id) {
+      binding.baseline = this.eventKey(state, []);
+      binding.lastStatus = state.status;
+      binding.lastId = state.id;
+      if (TERMINAL.has(state.status)) binding.watching = false;
+      this.write(key, binding);
+    }
+    return this.describe(chat, state, TERMINAL.has(state.status));
   }
 
   async handle(input, options = {}) {
@@ -339,11 +375,14 @@ class RobotDevelopment {
       binding.watching = binding.enabled;
       if (binding.enabled) binding.execution = {kind:state.kind,id:state.id};
       binding.baseline = this.eventKey(state, []);
+      delete binding.retryAfter;
+      delete binding.failedEvent;
+      binding.failures = 0;
       binding.lastStatus = state.status;
       binding.lastId = state.id;
       this.write('task:' + chat.id, binding);
       return binding.enabled
-        ? '已开启此任务在当前机器人会话的通知。'
+        ? '已开启此任务在当前机器人会话的通知。' + (state.status === 'review' ? '\n\n' + this.describe(chat, state) : '')
         : '已关闭此任务通知，任务继续执行，仍可主动查询进度。';
     }
     if (['查看进度', '当前进度', '查看详情'].includes(text))
@@ -397,10 +436,7 @@ class RobotDevelopment {
       const plan = state.plan;
       const action =
         text === '暂停开发' ? 'pause' : text === '终止开发' ? 'stop' : text === '确认步骤' ? 'approve' : null;
-      if (action) {
-        this.plans.change(chat.id, { action, revision: plan.revision });
-        return this.describe(chat);
-      }
+      if (action) return this.changePlanAndDescribe(chat, action, plan.revision);
       const note = /^补充要求[：:]\s*([\s\S]+)$/.exec(text);
       const next = /^继续开发(?:[：:]\s*([\s\S]+))?$/.exec(text);
       if (note && !['completed', 'stopped'].includes(plan.status)) {
@@ -478,8 +514,8 @@ class RobotDevelopment {
       const chat = launch.chat;
       this.bind(chat, session, input, options);
       const plan = this.plans.get(chat.id);
-      this.plans.change(chat.id, { action: 'run', revision: plan.revision });
-      return '已创建需求卡片和开发会话，并开始执行。\n\n' + this.describe(chat);
+      const progress = this.changePlanAndDescribe(chat, 'run', plan.revision);
+      return '已创建需求卡片和开发会话，并开始执行。步骤验证通过后自动继续，需要人工验收时会通知你。\n\n' + progress;
     } catch (error) {
       return `需求已保存到 ${project.name} 的需求看板，但尚未启动：${error.message}`;
     }
@@ -536,8 +572,8 @@ class RobotDevelopment {
     }
     const next = this.plans.get(chat.id);
     this.bind(chat, session, input, options);
-    this.plans.change(chat.id, { action: next.status === 'failed' ? 'retry' : 'run', revision: next.revision });
-    return '已接续开发。\n\n' + this.describe(chat);
+    const progress = this.changePlanAndDescribe(chat, next.status === 'failed' ? 'retry' : 'run', next.revision);
+    return '已接续开发。\n\n' + progress;
   }
 
   taskId(chat) {
@@ -585,7 +621,7 @@ class RobotDevelopment {
       for (const row of rows) {
         if (this.closed) break;
         const binding = this.read(row.id);
-        if (!binding?.enabled || binding.readyAfter > this.now() || binding.retryAfter > this.now()) continue;
+        if (!binding?.enabled || binding.readyAfter > this.now()) continue;
         const chat = this.chat(binding.chatId, binding.projectId);
         if (!chat) {
           this.remove(row.id);
@@ -610,20 +646,22 @@ class RobotDevelopment {
           state.status === 'review' ||
           interactions.length > 0 ||
           state.status === 'paused';
+        // Back off retries for the failed event, never a new request for user input.
+        if (binding.retryAfter > this.now() && (!urgent || binding.failedEvent === event)) continue;
         if (!urgent && binding.lastSent && this.now() - binding.lastSent < 30000) continue;
         const notification = {
           ...binding,
           noticeId: digest([binding.chatId, binding.owner, event]),
           interactions: interactions.map((i) => ({ id: i.id, expiresAt: i.expiresAt })),
         };
-        const result = (this.confirmations(chat, false) + '\n\n' + this.describe(chat, state, urgent))
+        const result = (this.confirmations(chat, false) + '\n\n' + this.describe(chat, state, urgent && state.status !== 'review'))
           .trim()
           .slice(0, 7900);
         try {
           await this.notify(notification, result);
           if (this.closed) return;
           const latest = this.read(row.id);
-          if (!latest || latest.owner !== binding.owner || latest.enabled !== true || latest.execution?.id !== binding.execution?.id) continue;
+          if (!latest || latest.owner !== binding.owner || latest.enabled !== true || latest.execution?.id !== binding.execution?.id || latest.baseline !== binding.baseline) continue;
           latest.baseline = event;
           latest.lastStatus = state.status;
           latest.lastId = state.id;
@@ -631,15 +669,20 @@ class RobotDevelopment {
           latest.failures = 0;
           latest.interactions = notification.interactions;
           delete latest.lastError;
+          delete latest.retryAfter;
+          delete latest.failedEvent;
           if (TERMINAL.has(state.status)) latest.watching = false;
           this.write(row.id, latest);
         } catch (error) {
           if (this.closed) return;
           const latest = this.read(row.id);
-          if (!latest || latest.owner !== binding.owner || latest.execution?.id !== binding.execution?.id) continue;
-          latest.failures = (latest.failures || 0) + 1;
+          if (!latest || latest.owner !== binding.owner || latest.execution?.id !== binding.execution?.id || latest.baseline !== binding.baseline) continue;
+          latest.failures = latest.failedEvent === event ? (latest.failures || 0) + 1 : 1;
+          latest.failedEvent = event;
           latest.lastError = String(error.message).slice(0, 300);
-          latest.retryAfter = this.now() + Math.min(15 * 60 * 1000, 30000 * 2 ** Math.min(latest.failures, 5));
+          const delay = urgent ? Math.min(60000, 5000 * 2 ** Math.min(latest.failures - 1, 4))
+            : Math.min(15 * 60 * 1000, 30000 * 2 ** Math.min(latest.failures, 5));
+          latest.retryAfter = this.now() + delay;
           this.write(row.id, latest);
         }
       }

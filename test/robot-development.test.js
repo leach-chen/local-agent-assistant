@@ -27,7 +27,7 @@ test('incoming robot plan appears in the open workspace without switching chats 
   } finally {await browser.close();}
 });
 
-async function fixture(t, runner) {
+async function fixture(t, runner, steps = [{ title: '实现登录' }, { title: '验证登录' }]) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'robot-development-'));
   const outputs = [],
     notices = [],
@@ -42,7 +42,7 @@ async function fixture(t, runner) {
       calls.push(opts);
       if (opts.systemPrompt?.includes('只读开发计划助手'))
         return {
-          output: JSON.stringify({ title: '登录开发', steps: [{ title: '实现登录' }, { title: '验证登录' }] }),
+          output: JSON.stringify({ title: '登录开发', steps }),
         };
       if (runner) return runner(opts);
       opts.onProgress?.('更新文件：src/login.js', {
@@ -86,7 +86,7 @@ async function fixture(t, runner) {
     app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.automation.close();
-    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
   const idle = async () => {
     for (let n = 0; n < 100; n++) {
@@ -101,6 +101,24 @@ async function fixture(t, runner) {
   };
   return { app, directory, history, project, input, send, tick, idle, outputs, notices, calls };
 }
+
+test('TDDC robot drafts a tool-free plan then starts normal project execution', async t => {
+  const f = await fixture(t);
+  f.app.automation.saveSettings({ agent: 'tddc', model: 'example/model', enabledMcps: [] });
+  await f.send('选择项目 商城');
+  assert.match(await f.send('开发：开发一个 HTML 登录页面，命名 test.html'), /已创建需求卡片和开发会话/);
+  await f.idle();
+  const [plan, ...steps] = f.calls;
+  assert.equal(plan.agent, 'tddc');
+  assert.equal(plan.model, 'example/model');
+  assert.equal(plan.readOnly, true);
+  assert.equal(plan.autoApprovePermissions, false);
+  assert.deepEqual(plan.enabledMcps, []);
+  assert.match(plan.prompt, /test\.html/);
+  assert.equal(steps.length, 2);
+  assert.ok(steps.every(step => step.agent === 'tddc' && !step.readOnly && step.cwd === f.directory));
+  assert.equal(f.app.plans.get(f.history.list()[0].id).status, 'completed');
+});
 
 test('robot creates project task, reports final evidence once and leaves web tasks silent', async (t) => {
   const f = await fixture(t);
@@ -334,6 +352,93 @@ test('robot receives and answers the exact pending interaction without crossing 
   await f.idle();
   await f.tick();
   assert.match(f.notices.at(-1).text, /开发完成/);
+});
+
+test('one robot launch gives one running reply and one copy of the requirement in chat', async t => {
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const f = await fixture(t, async () => {
+    await gate;
+    return { output: '页面已生成。\nPLAN_RESULT: passed' };
+  }, [{ title: '创建 test.html 登录页面' }]);
+  const goal = '开发一个 html 登录页面，命名 test.html，直接开发不要拆分成多步';
+  const reply = await f.send('在商城项目中实现' + goal);
+  try {
+    assert.match(reply, /步骤 0\/1/);
+    const [chat] = f.history.list();
+    const plan = f.app.plans.get(chat.id);
+    assert.equal(plan.goal, goal);
+    assert.equal(f.history.getMessage(chat.id, plan.goalMessageId).text, '开发计划 · 登录开发\n\n' + goal);
+    assert.equal(f.calls[0].prompt.split(goal).length, 2);
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(f.notices, []);
+    assert.equal(f.outputs.length, 1);
+    assert.match(f.outputs[0], /步骤 0\/1/);
+  } finally {
+    finish();
+    await f.idle();
+  }
+  await f.tick();
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0].text, /开发完成/);
+});
+
+test('a review interrupts progress backoff, explains the next action and resumes once approved', async t => {
+  let release, runs = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  let entered;
+  const secondStep = new Promise(resolve => { entered = resolve; });
+  const f = await fixture(t, async () => {
+    if (++runs === 2) {
+      entered();
+      await gate;
+      return { output: '请核对登录页布局。\nPLAN_RESULT: review' };
+    }
+    return { output: '验证完成。\nPLAN_RESULT: passed' };
+  }, [{ title: '准备' }, { title: '实现登录' }, { title: '验证登录' }]);
+  await f.send('在商城项目中开发登录页');
+  await secondStep;
+  const id = f.history.list()[0].id;
+  assert.equal(f.app.plans.get(id).mode, 'auto');
+  const robot = f.app.robotDevelopment;
+  const notify = robot.notify;
+  robot.notify = async () => { throw new Error('offline'); };
+  await f.tick();
+  assert.ok(robot.read('task:' + id).retryAfter > robot.now());
+  release();
+  await f.idle();
+  assert.equal(f.app.plans.get(id).status, 'review');
+  robot.notify = notify;
+  await robot.tick();
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0].text, /第 2\/3 步待验收/);
+  assert.match(f.notices[0].text, /确认步骤/);
+  assert.match(f.notices[0].text, /核对登录页布局/);
+  await f.tick();
+  assert.equal(f.notices.length, 1);
+  assert.equal(runs, 2);
+  assert.match(await f.send('查看进度'), /确认步骤/);
+  await f.send('确认步骤');
+  await f.idle();
+  await robot.tick();
+  assert.equal(runs, 3);
+  assert.match(f.notices.at(-1).text, /开发完成，等待验收/);
+});
+
+test('missing verdict stays pending and re-enabling notifications surfaces the blocked step', async t => {
+  const f = await fixture(t, async () => ({ output: '未返回验收标记' }));
+  await f.send('在商城项目中开发登录页');
+  await f.idle();
+  await f.send('关闭任务通知');
+  await f.tick();
+  assert.equal(f.notices.length, 0);
+  assert.match(await f.send('开启任务通知'), /确认步骤/);
+  assert.match(await f.send('确认步骤'), /验证登录/);
+  await f.idle();
+  await f.tick();
+  assert.match(f.notices[0].text, /第 2\/2 步待验收/);
+  assert.match(await f.send('确认步骤'), /开发完成，等待验收/);
 });
 
 test('notification failure retries without rerunning development and disabled execution pauses delivery', async (t) => {

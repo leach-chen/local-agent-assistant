@@ -8,7 +8,7 @@ class DingTalkSessions {
     this.sessions = new Map();
   }
 
-  remember({ conversation, conversationType, sessionWebhook, sessionWebhookExpiredTime, sender = '', senderStaffId = '' }) {
+  remember({ conversation, conversationType, sessionWebhook, sessionWebhookExpiredTime, sender = '', senderStaffId = '', robotCode = '' }) {
     const type = String(conversationType);
     if (!['1', '2'].includes(type) || !conversation || !sessionWebhook) return false;
     const expiresAt = Number(sessionWebhookExpiredTime);
@@ -18,6 +18,7 @@ class DingTalkSessions {
     this.sessions.set(conversation, {
       conversation,
       conversationType: type,
+      robotCode,
       sessionWebhook,
       expiresAt,
       sender,
@@ -55,6 +56,14 @@ class DingTalkSessions {
   getWebhook(conversation) {
     this.prune();
     return this.sessions.get(conversation)?.sessionWebhook || null;
+  }
+
+  developmentWebhook(context) {
+    this.prune();
+    const session = this.sessions.get(context.conversation);
+    return session && context.robotCode && session.robotCode === context.robotCode
+      && session.conversationType === String(context.conversationType)
+      && session.senderStaffId === context.senderStaffId ? session.sessionWebhook : null;
   }
 }
 
