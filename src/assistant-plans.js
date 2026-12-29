@@ -233,7 +233,7 @@ class AssistantPlans {
         const elapsedMs = Date.now() - step.startedAt;
         const attempt = { id: randomUUID(), stepId: step.id, title: step.title, number, repair, verdict, startedAt: step.startedAt,
           elapsedMs, evidence, executor: step.executor, summary: text.slice(-1200) };
-        if (plan.issueId) attempt.changedFiles = changedFiles(job.progress.steps);
+        attempt.changedFiles = changedFiles(job.progress.steps);
         step.summary = attempt.summary;
         step.elapsedMs = (step.elapsedMs || 0) + elapsedMs;
         plan.attempts.push(attempt);

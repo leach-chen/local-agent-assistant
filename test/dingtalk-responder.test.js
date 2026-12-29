@@ -8,6 +8,24 @@ const { MessageHub } = require('../src/message-hub');
 const { AiCardTaskRegistry } = require('../src/ai-card-tasks');
 const { ExecutionEngine } = require('../src/execution-engine');
 
+test('development notifications use proactive Markdown APIs and stay bound to the original robot', async () => {
+  const requests=[];
+  const responder=new DingTalkResponder({fetchImpl:async(url,options)=>{
+    requests.push({url,body:JSON.parse(options.body)});
+    return {ok:true,status:200,json:async()=>({})};
+  }});
+  responder.getAccessToken=async()=>({accessToken:'sample',clientId:'robot-one'});
+  await responder.notifyDevelopment({robotCode:'robot-one',conversationType:'1',senderStaffId:'staff-one',conversation:'private'},'完成');
+  await responder.notifyDevelopment({robotCode:'robot-one',conversationType:'2',senderStaffId:'staff-one',conversation:'group-one'},'失败');
+  assert.match(requests[0].url,/oToMessages\/batchSend$/);
+  assert.deepEqual(requests[0].body.userIds,['staff-one']);
+  assert.equal(requests[0].body.msgKey,'sampleMarkdown');
+  assert.equal(JSON.parse(requests[1].body.msgParam).text,'失败');
+  assert.equal(requests[1].body.openConversationId,'group-one');
+  await assert.rejects(()=>responder.notifyDevelopment({robotCode:'another',conversationType:'1',senderStaffId:'staff-one'},'跨机器人'),/身份已变更/);
+  assert.equal(requests.length,2);
+});
+
 test('DingTalk responder posts text to the validated session webhook', async () => {
   let request;
   const responder = new DingTalkResponder({

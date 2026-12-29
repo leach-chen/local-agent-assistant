@@ -402,6 +402,6 @@
   get('plan-button').onclick = get('plan-open').onclick = open;
   get('plan-close').onclick = () => dialog.close();
   dialog.onclose = () => { generation++; editing = false; };
-  window.assistantPlans = { open, activate, running, supplement, resume, badge, has: id => Boolean(cache.get(id)?.plan) };
+  window.assistantPlans = { open, activate, running, supplement, resume, refresh, badge, has: id => Boolean(cache.get(id)?.plan) };
   activate(activeAssistantChat());
 })();

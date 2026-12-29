@@ -150,13 +150,14 @@ function parseDataBackup(buffer, store) {
   if (backup.browserStorage !== undefined) backup.browserStorage = normalizeBrowserStorage(backup.browserStorage);
   const currentSchemaVersion = store.db.pragma('user_version', { simple: true });
   const database = backup.database;
-  if (currentSchemaVersion === 8 && [1, 2, 3, 4, 5, 6, 7].includes(database?.schemaVersion) && Array.isArray(database.tables)) {
+  if (currentSchemaVersion === 9 && [1, 2, 3, 4, 5, 6, 7, 8].includes(database?.schemaVersion) && Array.isArray(database.tables)) {
     const addTable = name => {
       if (!database.tables.some(table => table?.name === name)) database.tables.push({ name, rows: [] });
     };
     if (database.schemaVersion === 1) ['assistant_chats', 'assistant_chat_messages'].forEach(addTable);
     addTable('assistant_plans');
     addTable('workbench_issues');
+    addTable('robot_development');
     if (database.schemaVersion <= 2) ['text_workspace_documents', 'text_workspace_meta'].forEach(addTable);
     const projects = database.tables.find(table => table?.name === 'assistant_projects');
     if (Array.isArray(projects?.rows)) for (const row of projects.rows) {

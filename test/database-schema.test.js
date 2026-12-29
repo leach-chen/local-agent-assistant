@@ -23,7 +23,7 @@ test('a fresh database creates the complete first public schema and reopens with
   assert.equal(first.db.pragma('user_version', { simple: true }), SCHEMA_VERSION);
   assert.equal(first.db.pragma('application_id', { simple: true }), APPLICATION_ID);
   const tables = first.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name);
-  assert.equal(tables.length, 28);
+  assert.equal(tables.length, 29);
   assert.ok(tables.includes('assistant_agent_groups'));
   assert.ok(tables.includes('scoped_agent_sessions'));
   assert.ok(!tables.includes('agent_sessions'));
@@ -65,7 +65,7 @@ test('backup import accepts the public schema and rejects old schema and format 
     const current = JSON.parse(createDataBackup({ store, directory: root }));
     assert.equal(current.version, 1);
     assert.equal(current.database.schemaVersion, SCHEMA_VERSION);
-    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 28);
+    assert.equal(parseDataBackup(Buffer.from(JSON.stringify(current)), store).database.tables.length, 29);
     for (const schemaVersion of [30, 31, 32, 33]) {
       const backup = structuredClone(current);
       backup.database.schemaVersion = schemaVersion;
@@ -165,4 +165,20 @@ test('version seven keeps plans and adds an empty board during database and back
     assert.deepEqual(tables.find(item => item.name === 'assistant_plans').rows, [saved]);
     assert.deepEqual(tables.find(item => item.name === 'workbench_issues').rows, []);
   } finally { store.close(); }
+});
+
+test('version eight preserves chats, plans and cards while adding robot task routing', t => {
+  const root = directory(t);
+  const old = new ExecutionStore(root);
+  old.db.prepare('INSERT INTO assistant_plans VALUES (?,?,?)').run('client','sample','{"status":"draft"}');
+  old.db.exec('DROP TABLE robot_development'); old.db.pragma('user_version = 8');
+  const backup = createDataBackup({store:old,directory:root}); old.close();
+  const store = new ExecutionStore(root);
+  try {
+    assert.equal(store.db.pragma('user_version',{simple:true}),9);
+    assert.equal(store.db.prepare('SELECT value FROM assistant_plans').get().value,'{"status":"draft"}');
+    assert.deepEqual(store.db.prepare('SELECT * FROM robot_development').all(),[]);
+    const tables=parseDataBackup(backup,store).database.tables;
+    assert.deepEqual(tables.find(t=>t.name==='robot_development').rows,[]);
+  } finally {store.close();}
 });

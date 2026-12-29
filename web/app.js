@@ -80,12 +80,15 @@ function assistantExecutionFiles(step) {
 function newAssistantChatId() {
   return globalThis.crypto?.randomUUID?.() || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
+const ASSISTANT_ATTACHMENT_LIMIT_MB = 50;
+const ASSISTANT_ATTACHMENT_COUNT = 20;
+const ASSISTANT_ATTACHMENT_COUNT_ERROR = `每条消息最多添加 ${ASSISTANT_ATTACHMENT_COUNT} 个附件。`;
 function normalizeAssistantAttachments(value) {
   if (!Array.isArray(value)) return [];
   return value.filter((attachment) => attachment
     && /^[0-9a-f-]{36}$/i.test(attachment.id)
     && typeof attachment.filename === 'string')
-    .slice(0, 5)
+    .slice(0, ASSISTANT_ATTACHMENT_COUNT)
     .map((attachment) => ({
       id: attachment.id,
       filename: attachment.filename.slice(0, 180),
@@ -190,6 +193,7 @@ void fetch('/api/storage-paths').then(response => response.ok ? response.json() 
 }).catch(() => { if (byId('app-storage-root')) byId('app-storage-root').textContent = '目录读取失败，请刷新重试。'; });
 let assistantPendingAttachments = [];
 let assistantUploadsInFlight = 0;
+let assistantUploadBytesInFlight = 0;
 const assistantRequestStates = new Map();
 let assistantHistory;
 for (const chat of assistantState.chats) if (chat.pendingResponse) {
@@ -3101,6 +3105,17 @@ function createAssistantGeneratedImages(files, chatId) {
   return container;
 }
 
+function assistantAttachmentSizeError(file) {
+  const limit = ASSISTANT_ATTACHMENT_LIMIT_MB * 1024 * 1024;
+  const name = file.name || file.filename || '附件';
+  if (file.size > limit) return `${name} 超过 ${ASSISTANT_ATTACHMENT_LIMIT_MB} MB`;
+  const pending = assistantPendingAttachments.reduce((sum, item) => sum + item.size, 0);
+  if (pending + assistantUploadBytesInFlight + file.size > limit) {
+    return `未添加 ${name}，每条消息的附件合计不能超过 ${ASSISTANT_ATTACHMENT_LIMIT_MB} MB`;
+  }
+  return '';
+}
+
 async function attachGeneratedFileToChat(file, chatId, button) {
   if (activeAssistantChat().id !== chatId) {
     byId('assistant-status').textContent = '请先切换到生成此文件的对话。';
@@ -3110,16 +3125,24 @@ async function attachGeneratedFileToChat(file, chatId, button) {
     byId('assistant-status').textContent = '请等待附件上传完成。';
     return;
   }
-  if (assistantPendingAttachments.length >= 5) {
-    byId('assistant-status').textContent = '每条消息最多添加 5 个附件。';
+  if (assistantPendingAttachments.length >= ASSISTANT_ATTACHMENT_COUNT) {
+    byId('assistant-status').textContent = ASSISTANT_ATTACHMENT_COUNT_ERROR;
     return;
   }
+  const sizeError = assistantAttachmentSizeError(file);
+  if (sizeError) {
+    byId('assistant-status').textContent = sizeError;
+    return;
+  }
+  assistantUploadsInFlight += 1;
+  assistantUploadBytesInFlight += file.size || 0;
   button.disabled = true;
   const label = button.textContent;
   button.textContent = '正在添加…';
   try {
     const attachUrl = `/api/assistant/generated-files/${encodeURIComponent(file.id)}/attach?chatId=${encodeURIComponent(chatId)}`;
     const result = await request(attachUrl, { method: 'POST' });
+    if (activeAssistantChat().id !== chatId) return;
     assistantPendingAttachments.push(result.attachment);
     renderPendingAssistantAttachments();
     byId('assistant-status').textContent = `已将 ${file.filename} 添加到聊天框。`;
@@ -3127,6 +3150,9 @@ async function attachGeneratedFileToChat(file, chatId, button) {
   } catch (error) {
     byId('assistant-status').textContent = `添加附件失败：${error.message}`;
   } finally {
+    assistantUploadsInFlight -= 1;
+    assistantUploadBytesInFlight -= file.size || 0;
+    updateAssistantAttachmentControls();
     button.textContent = label;
     button.disabled = false;
   }
@@ -3158,7 +3184,7 @@ function updateAssistantAttachmentControls() {
   byId('assistant-skill-toggle').disabled = activeBusy || planBusy;
   byId('assistant-project-select').disabled = activeBusy || planBusy || assistantUploadsInFlight > 0;
   byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy || planBusy; });
-  const unavailable = planBusy || historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= 5;
+  const unavailable = planBusy || historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || assistantPendingAttachments.length + assistantUploadsInFlight >= ASSISTANT_ATTACHMENT_COUNT;
   byId('assistant-attach').disabled = unavailable;
   byId('assistant-file-input').disabled = unavailable;
 }
@@ -3224,10 +3250,10 @@ function assistantTransferFiles(transfer) {
 async function uploadAssistantFiles(fileList) {
   if (byId('assistant-send').disabled) return;
   const chatId = activeAssistantChat().id;
-  const available = Math.max(0, 5 - assistantPendingAttachments.length - assistantUploadsInFlight);
+  const available = Math.max(0, ASSISTANT_ATTACHMENT_COUNT - assistantPendingAttachments.length - assistantUploadsInFlight);
   const files = [...fileList].filter(Boolean).slice(0, available);
   if (!files.length) {
-    byId('assistant-status').textContent = available ? '没有可上传的文件。' : '每条消息最多添加 5 个附件。';
+    byId('assistant-status').textContent = available ? '没有可上传的文件。' : ASSISTANT_ATTACHMENT_COUNT_ERROR;
     return;
   }
   const skipped = fileList.length - files.length;
@@ -3236,8 +3262,14 @@ async function uploadAssistantFiles(fileList) {
   byId('assistant-status').textContent = `正在上传 ${files.length} 个附件…`;
   const errors = [];
   await Promise.all(files.map(async (file, index) => {
+    const sizeError = assistantAttachmentSizeError(file);
+    if (sizeError) {
+      errors.push(sizeError);
+      assistantUploadsInFlight -= 1;
+      return;
+    }
+    assistantUploadBytesInFlight += file.size;
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error(`${file.name || '附件'}超过 10 MB`);
       const filename = file.name || `pasted-image-${Date.now()}-${index + 1}.png`;
       // Snapshot clipboard/drop files before fetch streams browser-backed file handles.
       const bytes = await file.arrayBuffer();
@@ -3256,13 +3288,14 @@ async function uploadAssistantFiles(fileList) {
       errors.push(error.message);
     } finally {
       assistantUploadsInFlight -= 1;
+      assistantUploadBytesInFlight -= file.size;
     }
   }));
   renderPendingAssistantAttachments();
   if (errors.length) {
     byId('assistant-status').textContent = errors.join('；');
   } else if (skipped > 0) {
-    byId('assistant-status').textContent = `已添加 ${files.length} 个附件；每条消息最多 5 个。`;
+    byId('assistant-status').textContent = `已添加 ${files.length} 个附件。${ASSISTANT_ATTACHMENT_COUNT_ERROR}`;
   } else {
     byId('assistant-status').textContent = `已添加 ${files.length} 个附件。`;
   }
@@ -3403,7 +3436,7 @@ function createAssistantInteractionCard(chatId, interaction, respond = respondAs
   customControls.append(customInput, customSubmit);
   custom.append(customLabel, customControls);
   card.append(heading, message, choices);
-  if (interaction.status === 'pending' || interaction.choiceId === '__custom__') card.append(custom);
+  if (interaction.type !== 'claude-permission' && (interaction.status === 'pending' || interaction.choiceId === '__custom__')) card.append(custom);
   if (interaction.responding || interaction.error || interaction.status === 'answered') {
     const feedback = document.createElement('div');
     feedback.className = `assistant-interaction-feedback${interaction.error ? ' error' : ''}${interaction.status === 'answered' ? ' continuing' : ''}`;
@@ -5514,6 +5547,35 @@ byId('client-secret').addEventListener('focus', () => {
 
 if (!embeddedToolName && window.EventSource) {
   const taskEvents = new EventSource('/api/task-status');
+  taskEvents.addEventListener('robot-chat', async event => {
+    if (!assistantHistory.ready) return;
+    try {
+      const { chatId } = JSON.parse(event.data);
+      const page = await assistantHistory.api('/api/assistant/history/' + encodeURIComponent(chatId));
+      let chat = assistantState.chats.find(item => item.id === chatId);
+      if (!chat) {
+        chat = normalizeAssistantChat({ ...page.chat, messages: [] });
+        if (!chat) return;
+        chat._historyLoaded = false;
+        chat.messageCount = page.messageCount;
+        assistantState.chats.unshift(chat);
+        assistantHistory.remember(chat);
+      } else if (chat._historyLoaded) {
+        assistantHistory.mergePlanMessages(chat, page.messages);
+      }
+      if (page.chat.pendingResponse && !assistantRequestStates.has(chatId)) {
+        chat.pendingResponse = page.chat.pendingResponse;
+        restoreAssistantPendingState(chat);
+        if (chat._historyLoaded) resumeAssistantHistoryTasks(chat);
+      }
+      renderAssistantConversations();
+      if (assistantState.activeChatId === chatId) {
+        renderAssistantMessages();
+        updateAssistantAttachmentControls();
+      }
+      await window.assistantPlans?.refresh(chatId, true);
+    } catch (error) { console.warn('机器人会话同步失败', error.message); }
+  });
   taskEvents.addEventListener('task-status', (event) => {
     try {
       renderTaskStatus(JSON.parse(event.data).activeTaskCount);

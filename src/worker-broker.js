@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { URL } = require('node:url');
 const { WebSocket, WebSocketServer } = require('ws');
@@ -24,6 +24,7 @@ class WorkerBroker {
     this.timeoutMs = timeoutMs;
     this.connections = new Map();
     this.pending = new Map();
+    this.developmentNotices = new Set();
     this.webSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
     this.upgradeHandler = (request, socket, head) => {
       let url;
@@ -50,6 +51,8 @@ class WorkerBroker {
       }
       if (message.type === 'heartbeat') {
         this.store.touchDevice(socket.deviceId);
+      } else if (message.type === 'development-notify') {
+        void this.notifyDevelopment(socket, message);
       } else if (message.type === 'result') {
         void this.receiveResult(socket, message);
       } else if (message.type === 'stream') {
@@ -166,10 +169,17 @@ class WorkerBroker {
     message.result = `已派发给 ${device.name}，等待执行结果。`;
     this.hub.setExecutionStatus?.(message.id, 'running');
     this.hub.updateReply(message.id, 'pending');
+    const context = { robotCode: input.robotCode || '', senderStaffId: input.senderStaffId,
+      conversation: input.conversation, conversationType: input.conversationType };
+    const relayId = 'relay:' + createHash('sha256').update(JSON.stringify([device.id, context])).digest('hex');
+    const savedRelay = this.store.db?.prepare("SELECT value FROM robot_development WHERE profile='central' AND id=?").get(relayId);
+    const relay = savedRelay ? JSON.parse(savedRelay.value) : { token: randomUUID(), deviceId: device.id, context };
+    this.store.db?.prepare("INSERT OR REPLACE INTO robot_development(profile,id,value) VALUES('central',?,?)").run(relayId, JSON.stringify(relay));
     send(connection.socket, {
       type: 'task',
       taskId,
       input: {
+        robotCode: input.robotCode || '',
         text: input.text,
         quotedText: input.quotedText || '',
         imageAttachments: (input.imageAttachments || []).map((image) => image.path && !image.error
@@ -197,10 +207,36 @@ class WorkerBroker {
         conversationType: input.conversationType,
         conversationTitle: input.conversationTitle || '',
       },
-      runtimeContext: this.getRuntimeContext(),
+      runtimeContext: { ...this.getRuntimeContext(), ...(this.store.db ? { robotDevelopmentRelay: { id: relayId, token: relay.token } } : {}) },
     });
     if (task.signal?.aborted) this.cancelTask(taskId);
     return { dispatched: true, taskId, deviceId: device.id };
+  }
+
+  async notifyDevelopment(socket, message) {
+    const receipt = { type: 'development-notify-result', id: message.id };
+    try {
+      if (typeof message.id !== 'string' || message.id.length > 100 || typeof message.content !== 'string' || message.content.length > 8000) throw new Error('通知参数无效');
+      const row = this.store.db.prepare("SELECT value FROM robot_development WHERE profile='central' AND id=?").get(String(message.relay?.id || ''));
+      const relay = row && JSON.parse(row.value);
+      const device = this.store.getDevice(socket.deviceId);
+      if (!relay || relay.token !== message.relay.token || relay.deviceId !== socket.deviceId || !device?.enabled || device.staffId !== relay.context.senderStaffId || this.connections.get(socket.deviceId)?.socket !== socket) throw new Error('通知目标与原始派发不匹配');
+      if (!this.store.getSettings().replyEnabled || !this.store.getSettings().enabled) throw new Error('机器人回复或执行已关闭');
+      if (relay.lastNotice !== message.id && !relay.notices?.includes(message.id)) {
+        if (this.developmentNotices.has(message.id)) throw new Error('该通知正在发送');
+        this.developmentNotices.add(message.id);
+        try {
+          await this.responder.notifyDevelopment(relay.context, message.content);
+          const current = this.store.db.prepare("SELECT value FROM robot_development WHERE profile='central' AND id=?").get(message.relay.id);
+          const prior = current ? JSON.parse(current.value).notices || [] : [];
+          relay.notices = [...new Set([...prior, message.id])].slice(-100);
+          relay.lastNotice = message.id;
+          this.store.db.prepare("UPDATE robot_development SET value=? WHERE profile='central' AND id=?").run(JSON.stringify(relay),message.relay.id);
+        } finally { this.developmentNotices.delete(message.id); }
+      }
+      receipt.ok = true;
+    } catch (error) { receipt.error = error.message; }
+    send(socket, receipt);
   }
 
   cancelTask(taskId) {

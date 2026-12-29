@@ -3,6 +3,7 @@ const { describeToolCall } = require('./execution-progress');
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } = require('./assistant-attachments');
 const { createMcpToolRuntime } = require('./mcp-tool-runtime');
 const { ASSISTANT_INTERACTION_TOOL_TIMEOUT_MS } = require('./builtin-mcp-registry');
 
@@ -81,7 +82,7 @@ function prepareAttachments(attachments = []) {
   const images = [];
   const textParts = [];
   let totalTextBytes = 0;
-  for (const attachment of Array.isArray(attachments) ? attachments.slice(0, 5) : []) {
+  for (const attachment of Array.isArray(attachments) ? attachments.slice(0, MAX_ATTACHMENTS_PER_MESSAGE) : []) {
     const filePath = String(attachment?.path || '');
     if (!filePath) continue;
     let stat;
@@ -90,8 +91,9 @@ function prepareAttachments(attachments = []) {
     const filename = String(attachment.filename || path.basename(filePath)).slice(0, 180);
     const mimeType = String(attachment.mimeType || '').toLowerCase();
     if (IMAGE_MIME_TYPES.has(mimeType)) {
-      if (stat.size > MAX_IMAGE_ATTACHMENT_BYTES) {
-        textParts.push(`\n[图片附件 ${filename} 超过 10 MB，未传给模型]`);
+      const imageLimit = attachment.chatId ? MAX_ATTACHMENT_BYTES : MAX_IMAGE_ATTACHMENT_BYTES;
+      if (stat.size > imageLimit) {
+        textParts.push(`\n[图片附件 ${filename} 超过 ${imageLimit / (1024 * 1024)} MB，未传给模型]`);
         continue;
       }
       images.push({ filename, mimeType, data: fs.readFileSync(filePath).toString('base64') });

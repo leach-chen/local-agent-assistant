@@ -11,6 +11,7 @@ const TOML = require('@iarna/toml');
 const { createMcpInvocation } = require('./builtin-mcp-registry');
 const { runModelApi } = require('./model-api-runner');
 const { runCodexAppServer } = require('./codex-app-server');
+const { createClaudePermissions } = require('./claude-permissions');
 const { createExecutionTraceParser } = require('./execution-progress');
 const { StringDecoder } = require('node:string_decoder');
 const { ensureAppDirectories, temporaryEnvironment } = require('./app-paths');
@@ -304,7 +305,9 @@ async function listAgentModels(agent, directory) {
 function buildArgs(agent, model, prompt, sessionId = '', resumeSession = Boolean(sessionId), extraArgs = [], options = {}) {
   if (agent === 'claude') {
     if (options.readOnly) extraArgs = [...extraArgs, '--tools', 'Read', 'Glob', 'Grep'];
-    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', prompt, '--output-format', 'stream-json', '--verbose', ...(options.readOnly ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'acceptEdits'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
+    const input = options.interactivePermissions && !options.readOnly
+      ? ['--input-format', 'stream-json', '--permission-prompt-tool', 'stdio'] : [prompt];
+    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', ...input, '--output-format', 'stream-json', '--verbose', ...(options.readOnly ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'acceptEdits'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
   }
   if (agent === 'opencode') {
     const args = ['run', ...(sessionId ? ['--session', sessionId] : []), '--format', 'json'];
@@ -371,6 +374,13 @@ function createAgentEventReader(maxOutputBytes = Infinity) {
         if (detail) { error = detail; toolFailure = true; }
       }
       sessionId ||= event.thread_id || event.threadId || event.sessionID || event.sessionId || event.session_id || '';
+      if (event.type === 'result' && Array.isArray(event.permission_denials)) {
+        for (const denial of event.permission_denials) {
+          permissionDenied = true;
+          const name = String(denial?.tool_name || '').replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 80);
+          if (name) deniedTools.add(name);
+        }
+      }
       if (event.type === 'result' && typeof event.result === 'string') {
         const text = normalizeAgentText(event.result);
         if (Buffer.byteLength(text) > maxOutputBytes) throw outputLimitError(maxOutputBytes);
@@ -633,8 +643,12 @@ function runAgent(options) {
 
   return agentProcessQueue.run(() => new Promise((resolve, reject) => {
     const initialSessionId = agent === 'claude' && !sessionId ? randomUUID() : sessionId;
+    const interaction = mcpContext.assistantInteraction;
+    const interactivePermissions = agent === 'claude' && !readOnly && !mcpContext.toolScope
+      && Boolean(options.permissionStore && interaction?.taskId && interaction?.chatId);
     const invocation = resolveCliInvocation(command, buildArgs(agent, model, prompt, initialSessionId, Boolean(sessionId), mcp.args, {
       cwd: agent === 'tddc' ? cwd : '',
+      interactivePermissions,
       readOnly,
       autoApprovePermissions: !readOnly && ['tddc', 'claude', 'codex'].includes(agent) && autoApprovePermissions,
     }));
@@ -642,13 +656,17 @@ function runAgent(options) {
       cwd,
       env: childEnv,
       shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [interactivePermissions ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
     });
     activeAgentProcesses.add(child);
     child.once('spawn', () => emitProgress(onProgress, '智能体进程已启动，正在准备工具…', { phase: 'starting' }));
     const eventReader = createAgentEventReader(maxOutputBytes);
+    const send = value => child.stdin.write(JSON.stringify(value) + '\n');
+    const permissions = interactivePermissions ? createClaudePermissions({
+      store: options.permissionStore, taskId: interaction.taskId, chatId: interaction.chatId, cwd, send, onError: error => requestStop(error),
+    }) : null;
     const plainText = [];
     let plainTextBytes = 0;
     let deltaBytes = 0;
@@ -656,7 +674,13 @@ function runAgent(options) {
     let stdoutBytes = 0;
     const outputParser = createStreamingOutputParser(onOutput, (text, detail) => emitProgress(onProgress, text, detail), { ...progressContext, cwd }, {
       maxEventBytes,
-      onEvent: event => eventReader.consume(event),
+      onEvent: event => {
+        eventReader.consume(event);
+        if (permissions) {
+          permissions.consume(event);
+          if (event?.type === 'result') child.stdin.end();
+        }
+      },
       onPlainText: (text, terminated) => {
         plainTextBytes += Buffer.byteLength(text) + (terminated ? 1 : 0);
         if (plainTextBytes > maxOutputBytes) throw outputLimitError(maxOutputBytes);
@@ -676,7 +700,10 @@ function runAgent(options) {
     let cancelForcedTermination = () => {};
     const startedAt = Date.now();
     let lastActivityAt = startedAt;
-    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+      permissions?.close();
+    };
     const clearTimers = () => {
       clearTimeout(timer);
       clearInterval(progressTimer);
@@ -728,6 +755,10 @@ function runAgent(options) {
     };
     child.stdout.on('data', collectStdout);
     child.stderr.on('data', collectStderr);
+    if (permissions) {
+      child.stdin.on('error', error => { if (error.code !== 'EPIPE') requestStop(error); });
+      child.once('spawn', () => send({ type: 'user', message: { role: 'user', content: prompt }, parent_tool_use_id: null, session_id: initialSessionId }));
+    }
     child.once('error', (error) => {
       activeAgentProcesses.delete(child);
       finishError(new Error(`启动${config.label}失败：${error.message}`));
@@ -744,7 +775,10 @@ function runAgent(options) {
       clearTimers();
       cleanup();
       const events = eventReader.snapshot();
-      const output = events.output || (!events.structured ? plainText.join('\n').trim() : '') || stderr.trim();
+      let output = events.output || (!events.structured ? plainText.join('\n').trim() : '') || stderr.trim();
+      if (agent === 'claude' && events.permissionDenied && events.output) {
+        output += `\n\n工作台提示：本轮有工具调用未获授权（${events.deniedTools?.join('、') || 'Claude Code'}）。本轮已结束，没有待处理的授权弹窗。`;
+      }
       if (code !== 0 || events.error) {
         const detail = explainAgentError(events.error || output);
         reject(new Error(`${config.label}执行失败（${closeSignal || (code === 0 ? '模型返回错误' : `退出码 ${code}`)}）${detail ? `：\n${detail}` : ''}`));

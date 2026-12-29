@@ -5,9 +5,11 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { appPaths } = require('./app-paths');
 
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-const MAX_ATTACHMENTS_PER_MESSAGE = 5;
-const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENT_MB = 50;
+const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_MB * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_MESSAGE = 20;
+const MAX_TOTAL_ATTACHMENT_BYTES = MAX_ATTACHMENT_BYTES;
+const ATTACHMENT_SIZE_ERROR = `单个附件不能超过 ${MAX_ATTACHMENT_MB} MB`;
 const ATTACHMENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const BLOCKED_EXTENSIONS = new Set([
   '.app', '.apk', '.bat', '.cmd', '.com', '.dmg', '.exe', '.ipa', '.jar',
@@ -122,7 +124,7 @@ class AssistantAttachmentStore {
     const safeFilename = normalizeFilename(filename);
     const safeMimeType = normalizeMimeType(mimeType);
     if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('附件内容为空');
-    if (bytes.length > MAX_ATTACHMENT_BYTES) throw new Error('单个附件不能超过 10 MB');
+    if (bytes.length > MAX_ATTACHMENT_BYTES) throw new Error(ATTACHMENT_SIZE_ERROR);
     this.prune();
     const id = randomUUID();
     const storedName = `${id}.data${storedExtension(safeFilename, safeMimeType)}`;
@@ -162,7 +164,7 @@ class AssistantAttachmentStore {
     validateChatId(chatId);
     if (!Array.isArray(ids)) throw new Error('附件列表格式无效');
     const uniqueIds = [...new Set(ids)];
-    if (uniqueIds.length > MAX_ATTACHMENTS_PER_MESSAGE) throw new Error('每条消息最多添加 5 个附件');
+    if (uniqueIds.length > MAX_ATTACHMENTS_PER_MESSAGE) throw new Error(`每条消息最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
     let totalBytes = 0;
     const items = uniqueIds.map((id) => {
       const item = this.read(String(id || ''));
@@ -170,7 +172,7 @@ class AssistantAttachmentStore {
       totalBytes += item.size;
       return item;
     });
-    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error('单条消息附件总大小不能超过 25 MB');
+    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) throw new Error(`单条消息附件总大小不能超过 ${MAX_ATTACHMENT_MB} MB`);
     return items;
   }
 
@@ -211,6 +213,7 @@ class AssistantAttachmentStore {
 
 module.exports = {
   AssistantAttachmentStore,
+  ATTACHMENT_SIZE_ERROR,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TOTAL_ATTACHMENT_BYTES,

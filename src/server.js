@@ -70,6 +70,7 @@ const {
 } = require('./agent-extensions');
 const {
   AssistantAttachmentStore,
+  ATTACHMENT_SIZE_ERROR,
   MAX_ATTACHMENT_BYTES,
   PREVIEWABLE_IMAGES,
   attachmentPreviewType,
@@ -159,7 +160,7 @@ function parseAssistantDraftOutput(value) {
   throw new Error('模型没有返回有效的配置草稿，请重试；也可以在需求描述中要求“只输出 JSON 配置”');
 }
 
-function readBuffer(request, maxBytes, tooLargeMessage = '单个附件不能超过 10 MB') {
+function readBuffer(request, maxBytes, tooLargeMessage) {
   return new Promise((resolve, reject) => {
     const declaredLength = Number(request.headers['content-length']) || 0;
     if (declaredLength > maxBytes) {
@@ -471,6 +472,44 @@ function createApp({
     return planDefinition({ title: draft.title, goal: goal || draft.goal, steps }, null, automation);
   }
   const workbench = new (require('./workbench').Workbench)(automation, assistantHistory, plans, generatePlan);
+  const robotChatListeners = new Set();
+  const robotDevelopment = new (require('./robot-development').RobotDevelopment)({
+    onChange(chatId) {
+      for (const listener of robotChatListeners) listener(chatId);
+    },
+    store: automation, history: assistantHistory, plans, workbench, background: assistantBackgroundTasks, tasks: assistantTasks,
+    allowed(context) {
+      const settings = automation.getSettings();
+      if (!settings.enabled || !context.senderStaffId) return false;
+      if (mode === 'worker') {
+        if (connectionMode === 'central') return context.senderStaffId === activeWorkerConfig.staffId;
+        return activeWorkerConfig.directAccessMode === 'all' || context.senderStaffId === activeWorkerConfig.directStaffId;
+      }
+      return settings.centralAllowAllStaff || settings.allowedStaffIds.includes(context.senderStaffId);
+    },
+    async invoke(route, body, stream = false) {
+      if (!/^\/api\/assistant\/(chat|tasks\/|interactions\/)/.test(route)) throw new Error('开发接口无效');
+      const address = server.address();
+      if (!address || typeof address !== 'object') throw new Error('本机服务尚未就绪');
+      const response = await fetch(`http://127.0.0.1:${address.port}${route}`, {
+        method: 'POST', headers: { 'content-type': 'application/json', ...(stream ? { accept: 'text/event-stream' } : {}) },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(110000),
+      });
+      if (stream && response.ok) { await response.body.cancel(); return {}; }
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error || '开发操作失败');
+      return value;
+    },
+    async notify(binding, content) {
+      if (!automation.getSettings().replyEnabled) throw new Error('机器人回复已关闭');
+      if (binding.relay) {
+        if (!workerClient) throw new Error('中央服务尚未连接');
+        return workerClient.notifyDevelopment(binding.relay, content, binding.noticeId);
+      }
+      return responder.notifyDevelopment(binding.context, content);
+    },
+  });
+  executionEngine.robotDevelopment = robotDevelopment;
   for (const task of assistantBackgroundTasks.items.values()) {
     if (task.status !== 'interrupted' || !assistantHistory.row(task.chatId) || assistantHistory.row(task.chatId).deleted_at) continue;
     assistantHistory.saveMessage(task.chatId, { id: `error:${task.id}:${task.currentTurnId}`, role: 'error', taskId: task.id,
@@ -704,7 +743,11 @@ function createApp({
       };
       writeStatus({ activeTaskCount: messageHub.getActiveTaskCount?.() || 0 });
       const unsubscribe = messageHub.subscribeTaskStatus?.(writeStatus) || (() => {});
-      response.on('close', unsubscribe);
+      const onRobotChat = chatId => {
+        if (!response.destroyed) response.write(`event: robot-chat\ndata: ${JSON.stringify({chatId})}\n\n`);
+      };
+      robotChatListeners.add(onRobotChat);
+      response.on('close', () => { unsubscribe(); robotChatListeners.delete(onRobotChat); });
       return;
     }
     if (request.method === 'GET' && url.pathname === '/api/update-status') {
@@ -1906,7 +1949,7 @@ function createApp({
       try {
         const generatedFile = assistantGeneratedFiles.read(assistantGeneratedFileAttach[1], chatId);
         if (!generatedFile) return sendJson(response, 404, { error: '生成文件不存在、已过期或不属于当前对话' });
-        if (generatedFile.size > MAX_ATTACHMENT_BYTES) return sendJson(response, 400, { error: '生成文件超过单个附件 10 MB 的限制' });
+        if (generatedFile.size > MAX_ATTACHMENT_BYTES) return sendJson(response, 400, { error: ATTACHMENT_SIZE_ERROR });
         const bytes = generatedFile.sourceType === 'markdown-document'
           ? Buffer.from(generatedFile.content, 'utf8') : fs.readFileSync(generatedFile.path);
         const attachment = assistantAttachments.save({ chatId, filename: generatedFile.filename, mimeType: generatedFile.mimeType, bytes });
@@ -1990,7 +2033,7 @@ function createApp({
         return sendJson(response, 400, { error: '附件名称无效' });
       }
       try {
-        const bytes = await readBuffer(request, MAX_ATTACHMENT_BYTES);
+        const bytes = await readBuffer(request, MAX_ATTACHMENT_BYTES, ATTACHMENT_SIZE_ERROR);
         const attachment = assistantAttachments.save({
           chatId,
           filename,
@@ -2903,7 +2946,7 @@ function createApp({
   const terminal = attachTerminal(server, { passthroughPaths: mode === 'central' ? ['/worker', '/android-logcat', '/android-mirroring'] : ['/android-logcat', '/android-mirroring'] });
   const androidLogcat = attachAndroidLogcat(server);
   const androidMirroringStream = attachAndroidMirroring(server);
-  server.once('close', () => { workbench.close(); assistantBackgroundTasks.close(); androidLogcat.close(); androidMirroringStream.close(); for (const run of projectRuns.values()) void stopProjectRun(run).catch(() => run.child?.kill()); projectRuns.clear(); });
+  server.once('close', () => { robotDevelopment.close(); workbench.close(); assistantBackgroundTasks.close(); androidLogcat.close(); androidMirroringStream.close(); for (const run of projectRuns.values()) void stopProjectRun(run).catch(() => run.child?.kill()); projectRuns.clear(); });
   if (mode === 'central') workerBroker = new WorkerBroker({
     server,
     store: automation,
@@ -2915,7 +2958,7 @@ function createApp({
 
   return {
     server, store: configStore, stream, workerBroker, hub: messageHub, sessions, terminal, androidLogcat, androidMirroringStream, automation, mediaStore,
-    assistantAttachments, assistantGeneratedFiles, assistantTasks, assistantBackgroundTasks, mode, handleMessage: processMessage,
+    assistantAttachments, assistantGeneratedFiles, assistantTasks, assistantBackgroundTasks, robotDevelopment, plans, workbench, executionEngine, mode, handleMessage: processMessage,
     get workerClient() { return workerClient; },
     get workerConfig() { return activeWorkerConfig; },
     get connectionMode() { return connectionMode; },

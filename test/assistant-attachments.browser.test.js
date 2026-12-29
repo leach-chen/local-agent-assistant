@@ -13,7 +13,7 @@ const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.ex
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium',
 ].find(fs.existsSync);
 
-test('assistant uploads picker, dropped and pasted files with their original bytes and keeps Markdown previews narrower', { skip: !executable, timeout: 60000 }, async t => {
+test('assistant uploads picker, dropped and pasted files, enforces limits and keeps Markdown previews narrower', { skip: !executable, timeout: 120000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-attachment-ui-'));
   const contents = new Map([
     ['按钮文件.txt', Buffer.from('通过附件按钮添加\n中文')],
@@ -101,8 +101,19 @@ test('assistant uploads picker, dropped and pasted files with their original byt
   assert.equal(range.status, 206); assert.match(range.headers.get('content-type'), /video\/mp4/);
   assert.deepEqual(Buffer.from(await range.arrayBuffer()), videoBytes.subarray(0, 4));
   assert.equal((await fetch(videoUrl.replace(video.chatId, 'another-chat-123456'))).status, 404);
+  const more = Array.from({ length: 16 }, (_, index) => ({
+    name: `extra-${index}.txt`, mimeType: 'text/plain', buffer: Buffer.from('extra'),
+  }));
+  await page.locator('#assistant-file-input').setInputFiles(more);
+  await count(20);
+  assert.equal(await page.locator('#assistant-attach').isDisabled(), true);
+  assert.match(await page.locator('#assistant-status').textContent(), /最多添加 20 个附件/);
+  const ids = [...app.assistantAttachments.items.keys()];
+  assert.equal(app.assistantAttachments.resolveMany(ids, video.chatId).length, 20);
+  assert.throws(() => app.assistantAttachments.resolveMany([...ids, 'extra'], video.chatId), /最多添加 20 个附件/);
   await page.locator('#assistant-send').click();
   await page.locator('.assistant-message.pending').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.assistant-message-attachment').count(), 20);
   await page.locator('.assistant-message-attachment').filter({ hasText: '拖拽文档.md' }).click();
   await page.locator('.assistant-markdown-preview h1').waitFor();
   await page.locator('#assistant-file-preview-close').click();
@@ -129,5 +140,24 @@ test('assistant uploads picker, dropped and pasted files with their original byt
   const small = await dialog.boundingBox();
   assert.ok(small.x >= 0 && small.x + small.width <= 390);
   assert.ok(small.y >= 0 && small.y + small.height <= 844);
+  await page.locator('#assistant-file-preview-close').click();
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.locator('.assistant-pending-attachment button').click();
+  await count(0);
+
+  const limit = 50 * 1024 * 1024;
+  const largeFile = path.join(directory, 'large.log');
+  fs.writeFileSync(largeFile, '');
+  fs.truncateSync(largeFile, limit + 1);
+  await page.locator('#assistant-file-input').setInputFiles(largeFile);
+  await page.waitForFunction(() => document.querySelector('#assistant-status').textContent.includes('large.log 超过 50 MB'));
+  await count(0);
+  fs.truncateSync(largeFile, limit);
+  await page.locator('#assistant-file-input').setInputFiles([largeFile, zipPath]);
+  await count(1);
+  assert.match(await page.locator('#assistant-status').textContent(), /附件合计不能超过 50 MB/);
+  const large = [...app.assistantAttachments.items.values()].find(item => item.filename === 'large.log');
+  assert.equal(app.assistantAttachments.resolveMany([large.id], chatId)[0].size, limit);
+  assert.throws(() => app.assistantAttachments.resolveMany([large.id, attachments[0].id], chatId), /总大小不能超过 50 MB/);
   assert.deepEqual(errors, []);
 });

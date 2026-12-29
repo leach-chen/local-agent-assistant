@@ -36,6 +36,7 @@ class WorkerClient {
     this.onStatus = onStatus;
     this.reconnectMs = reconnectMs;
     this.socket = null;
+    this.developmentReplies = new Map();
     this.reconnectTimer = null;
     this.heartbeatTimer = null;
     this.stopped = true;
@@ -57,6 +58,8 @@ class WorkerClient {
     const socket = this.socket;
     this.socket = null;
     for (const controller of this.runningTasks.values()) controller.abort();
+    for (const pending of this.developmentReplies.values()) { clearTimeout(pending.timer); pending.reject(new Error('中央服务连接已停止')); }
+    this.developmentReplies.clear();
     if (socket && socket.readyState < WebSocket.CLOSING) socket.close(1000, 'worker stopped');
     this.setStatus(false, '');
   }
@@ -123,6 +126,14 @@ class WorkerClient {
     } catch {
       return;
     }
+    if (message.type === 'development-notify-result') {
+      const pending = this.developmentReplies.get(message.id);
+      if (pending && pending.socket === socket) {
+        clearTimeout(pending.timer); this.developmentReplies.delete(message.id);
+        if (message.ok) pending.resolve(); else pending.reject(new Error(message.error || '中央服务通知失败'));
+      }
+      return;
+    }
     if (message.type === 'accepted') {
       this.setStatus(true, '');
       return;
@@ -162,6 +173,7 @@ class WorkerClient {
       }
     }
     const input = {
+      robotCode: String(message.input.robotCode || ''),
       text: String(message.input.text || ''),
       quotedText: String(message.input.quotedText || ''),
       imageAttachments: transferredImages,
@@ -240,6 +252,18 @@ class WorkerClient {
       cancelled: taskController.signal.aborted,
       executionOutcome,
     }));
+  }
+
+  notifyDevelopment(relay, content, id) {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('中央服务尚未连接'));
+    if (this.developmentReplies.has(id)) return Promise.reject(new Error('该通知正在发送'));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.developmentReplies.delete(id); reject(new Error('中央服务通知超时')); }, 20000);
+      timer.unref?.();
+      this.developmentReplies.set(id, { socket, resolve, reject, timer });
+      socket.send(JSON.stringify({ type: 'development-notify', relay, content, id }));
+    });
   }
 }
 

@@ -39,6 +39,7 @@ class AssistantHistory {
     if (Buffer.byteLength(JSON.stringify(value)) > 3 * 1024 * 1024) throw invalid('会话进度数据过大');
     if (row && JSON.parse(row.value).projectId !== value.projectId) {
       require('./workbench-issues').detachIssueChat(this.db, this.profile, id);
+      this.db.prepare('DELETE FROM robot_development WHERE profile=? AND id=?').run(this.profile, 'task:' + id);
     }
     this.db.prepare(`INSERT INTO assistant_chats(profile,id,value,updated_at) VALUES(?,?,?,?)
       ON CONFLICT(profile,id) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).run(this.profile, id, JSON.stringify(value), value.updatedAt || now);
@@ -117,6 +118,7 @@ class AssistantHistory {
 
   remove(id) {
     return this.db.transaction(() => {
+      this.db.prepare('DELETE FROM robot_development WHERE profile=? AND id=?').run(this.profile, 'task:' + chatId(id));
       this.db.prepare('DELETE FROM assistant_chat_messages WHERE profile=? AND chat_id=?').run(this.profile, chatId(id));
       require('./workbench-issues').detachIssueChat(this.db, this.profile, id);
       this.db.prepare('DELETE FROM assistant_plans WHERE profile=? AND chat_id=?').run(this.profile, id);

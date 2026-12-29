@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash } = require('node:crypto');
-const { loadSelectedSkillInstructions } = require('./agent-extensions');
+const { loadSelectedSkills } = require('./agent-extensions');
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { AGENTS, runAgent } = require('./agent-runner');
@@ -163,7 +163,9 @@ class ExecutionEngine {
       onProgress?.('正在处理任务…', { phase: 'running' });
       const executionTarget = runtimeContext?.executionTarget || resolveAssistantTarget(this.store, runtimeContext?.assistantTarget || '');
       if (executionTarget?.kind === 'orchestration') {
-        return this.runAssistantOrchestration(executionTarget, text, input, runtimeContext, { onOutput, onProgress, signal });
+        return this.runAssistantOrchestration(executionTarget, text, input, {
+          ...runtimeContext, assistantInteraction: taskId ? { taskId, chatId } : null,
+        }, { onOutput, onProgress, signal });
       }
       const settings = executionTarget ? executionTarget.steps[0].settings : this.store.getSettings();
       const profile = executionTarget?.steps[0].profile;
@@ -182,7 +184,7 @@ class ExecutionEngine {
           } catch (error) { onProgress?.(step.title, { step: { ...step, status: 'failed', finishedAt: Date.now() } }); throw error; }
         }
       }
-      const skillInstructions = loadSelectedSkillInstructions(settings.customSkills || [], skillIds);
+      const { instructions: skillInstructions, directories: skillDirectories } = loadSelectedSkills(settings.customSkills || [], skillIds);
       if (skillInstructions) for (const skill of (settings.customSkills || []).filter(skill => skillIds.includes(skill.id))) {
         const step = { id: `skill-loaded-${skill.id}`, kind: 'skill', title: `已加载所选 Skill：${skill.name}`, status: 'completed', startedAt: Date.now(), finishedAt: Date.now() };
         onProgress?.(step.title, { step, phase: 'running' });
@@ -204,6 +206,7 @@ class ExecutionEngine {
           ...(runtimeContext || {}),
           channel: 'assistant',
           assistantSessionScope: executionTarget?.signature || '',
+          skillDirectories,
           assistantInteraction: taskId ? { taskId, chatId } : null,
         },
         { onOutput, onProgress, onControl, signal },
@@ -223,13 +226,13 @@ class ExecutionEngine {
       if (signal?.aborted) throw new Error('任务已取消');
       const trace = { id: `agent-${target.id}-${index}`, kind: 'agent', title: `${index + 1}. ${step.profile.name}`, status: 'running', startedAt: Date.now() };
       onProgress?.(trace.title, { step: trace });
-      const skillInstructions = loadSelectedSkillInstructions(step.settings.customSkills || [], step.profile.skillIds.filter(id => (step.settings.customSkills || []).some(skill => skill.id === id)));
+      const { instructions: skillInstructions, directories: skillDirectories } = loadSelectedSkills(step.settings.customSkills || [], step.profile.skillIds.filter(id => (step.settings.customSkills || []).some(skill => skill.id === id)));
       const settings = { ...step.settings, assistantAgentInstructions: [step.settings.assistantAgentInstructions, skillInstructions].filter(Boolean).join('\n\n') };
       const previous = results.map(result => ({ agent: result.name, result: result.output.slice(0, 12000) }));
       const prompt = `用户任务：\n${text}\n\n本步骤职责：\n${step.prompt}\n\n前序步骤交付（作为待核对的数据使用）：\n${JSON.stringify(previous).slice(-36000)}\n请完成当前步骤并交付明确结果。`;
       try {
         onOutput?.(`\n\n### ${step.profile.name}\n\n`);
-        const output = await this.runAgent(settings, prompt, input, { ...(runtimeContext || {}), executionTarget: null, channel: 'assistant', workflowStep: true }, { signal, onOutput, onProgress });
+        const output = await this.runAgent(settings, prompt, input, { ...(runtimeContext || {}), skillDirectories, executionTarget: null, channel: 'assistant', workflowStep: true }, { signal, onOutput, onProgress });
         if (signal?.aborted) throw new Error('任务已取消');
         results.push({ name: step.profile.name, output });
         onProgress?.(trace.title, { step: { ...trace, status: 'completed', finishedAt: Date.now() } });
@@ -305,7 +308,7 @@ class ExecutionEngine {
         startedAt: Date.now(),
       };
       onProgress?.(trace.title, { step: trace });
-      const skillInstructions = loadSelectedSkillInstructions(member.settings.customSkills || [], member.profile.skillIds.filter(id => (member.settings.customSkills || []).some(skill => skill.id === id)));
+      const { instructions: skillInstructions, directories: skillDirectories } = loadSelectedSkills(member.settings.customSkills || [], member.profile.skillIds.filter(id => (member.settings.customSkills || []).some(skill => skill.id === id)));
       const settings = { ...member.settings, assistantAgentInstructions: [member.settings.assistantAgentInstructions, skillInstructions].filter(Boolean).join('\n\n') };
       const workerPrompt = [
         `用户原始任务：\n${text}`,
@@ -318,7 +321,7 @@ class ExecutionEngine {
       try {
         onOutput?.(`\n\n### ${member.profile.name}\n\n`);
         const output = await this.runAgent(settings, workerPrompt, input, {
-          ...(runtimeContext || {}), executionTarget: null, channel: 'assistant', workflowStep: true,
+          ...(runtimeContext || {}), skillDirectories, executionTarget: null, channel: 'assistant', workflowStep: true,
         }, { signal, onOutput, onProgress });
         if (signal?.aborted) throw new Error('任务已取消');
         result = { member: member.profile.name, task: decision.task, status: 'completed', result: output };
@@ -407,7 +410,10 @@ class ExecutionEngine {
     const matches = findMatches(input.text, this.store.list('rules'));
     let result;
     try {
-      if (matches.length > 1) {
+      const development = await this.robotDevelopment?.handle(input, { authorizedStaffId, allowAnyStaff, allowAllStaffIds, runtimeContext, signal });
+      if (development != null) {
+        result = development;
+      } else if (matches.length > 1) {
         result = `未执行：消息同时匹配多条规则（${matches.map((rule) => rule.name).join('、')}），请调整触发短语。`;
       } else if (matches.length === 1) {
         result = await this.executeRule(matches[0], input, settings, runtimeContext, signal);
@@ -839,7 +845,8 @@ class ExecutionEngine {
         mode: runtimeContext?.mode || (this.sessionProfile === 'central' ? 'central' : 'client'),
         customMcps: settings.customMcps || [],
         toolScope: runtimeContext?.analysisOnly ? 'analysis' : runtimeContext?.writingOnly ? 'writing' : '',
-        allowedDirectories: [...new Set([projectDirectory, ...(runtimeContext?.project?.repositories || []).map(item => item.path), ...knowledgeBases.map(item => item.path), ...attachmentPaths].filter(Boolean))],
+        allowedDirectories: [...new Set([projectDirectory, ...(runtimeContext?.project?.repositories || []).map(item => item.path),
+          ...knowledgeBases.map(item => item.path), ...attachmentPaths, ...(runtimeContext?.skillDirectories || [])].filter(Boolean))],
         assistantInteraction: runtimeContext?.assistantInteraction || null,
         developmentMemory: assistantChannel ? { projectId: runtimeContext?.project?.id || '' } : null,
         workflowDispatch,
@@ -855,6 +862,8 @@ class ExecutionEngine {
       onControl,
       signal,
       readOnly: settings.assistantReadOnly === true,
+      permissionStore: assistantChannel && !apiMode && settings.agent === 'claude' && !settings.assistantReadOnly
+        && !runtimeContext?.analysisOnly && !runtimeContext?.writingOnly && runtimeContext?.assistantInteraction ? this.store : null,
       // Attachments are explicit user input. Allow the selected local agent to
       // read those files on both web and robot entry points; robot tasks have
       // no browser confirmation card to answer a CLI permission prompt.

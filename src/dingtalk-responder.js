@@ -208,6 +208,24 @@ class DingTalkResponder {
     return sent;
   }
 
+  async notifyDevelopment(context, content) {
+    const type = String(context?.conversationType || '');
+    if (!['1', '2'].includes(type) || !context.senderStaffId || (type === '2' && !context.conversation)) {
+      throw new Error('开发通知缺少原始机器人会话');
+    }
+    const { accessToken, clientId } = await this.getAccessToken();
+    if (context.robotCode && context.robotCode !== clientId) throw new Error('机器人身份已变更，通知未发送');
+    const response = await this.fetch(`${API_ROOT}/v1.0/robot/${type === '2' ? 'groupMessages/send' : 'oToMessages/batchSend'}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': accessToken },
+      body: JSON.stringify({ robotCode: clientId, msgKey: 'sampleMarkdown',
+        msgParam: JSON.stringify({ title: '开发任务进度', text: String(content).slice(0, 8000) }),
+        ...(type === '2' ? { openConversationId: context.conversation } : { userIds: [context.senderStaffId] }) }),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    return this.readResponse(response, '发送开发进度');
+  }
+
   async readResponse(response, action) {
     let result;
     try { result = await response.json(); }

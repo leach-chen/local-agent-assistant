@@ -152,17 +152,19 @@ function publicCustomMcps(value = []) {
   });
 }
 
-function loadSelectedSkillInstructions(configuredSkills = [], selectedIds = []) {
+function loadSelectedSkills(configuredSkills = [], selectedIds = []) {
   if (!Array.isArray(selectedIds) || selectedIds.length > MAX_SELECTED_SKILLS
     || selectedIds.some((id) => typeof id !== 'string')) {
     throw new Error(`每个会话最多选择 ${MAX_SELECTED_SKILLS} 个 Skill`);
   }
   const selected = [...new Set(selectedIds)];
+  const directories = [];
   const byId = new Map(configuredSkills.map((skill) => [skill.id, skill]));
   const sections = selected.map((id) => {
     const skill = byId.get(id);
     if (!skill) throw new Error('所选 Skill 已被删除，请重新选择');
     const skillPath = normalizeSkillPath(skill.path);
+    directories.push(path.dirname(skillPath));
     const content = fs.readFileSync(skillPath, 'utf8');
     return [
       `Skill：${skill.name}`,
@@ -174,8 +176,14 @@ function loadSelectedSkillInstructions(configuredSkills = [], selectedIds = []) 
       '</skill_instructions>',
     ].filter(Boolean).join('\n');
   });
-  if (!sections.length) return '';
-  return `当前网页会话明确选择了以下本机 Skill。按各 Skill 的说明完成任务；Skill 中引用的相对文件位于对应 Skill 根目录。\n\n${sections.join('\n\n')}`;
+  const instructions = sections.length
+    ? `当前网页会话明确选择了以下本机 Skill。按各 Skill 的说明完成任务；Skill 中引用的相对文件位于对应 Skill 根目录。使用完整路径访问配套资源，保留项目工作目录，勿修改 Skill 本身。\n\n${sections.join('\n\n')}`
+    : '';
+  return { instructions, directories };
+}
+
+function loadSelectedSkillInstructions(configuredSkills, selectedIds) {
+  return loadSelectedSkills(configuredSkills, selectedIds).instructions;
 }
 
 module.exports = {
@@ -184,4 +192,5 @@ module.exports = {
   normalizeCustomSkills,
   publicCustomMcps,
   loadSelectedSkillInstructions,
+  loadSelectedSkills,
 };

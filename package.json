@@ -1,6 +1,6 @@
 {
   "name": "local-agent-assistant",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "Local intelligent assistant with local CLI, MCP tools, and DingTalk worker modes",
   "type": "commonjs",
   "main": "src/index.js",

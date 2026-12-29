@@ -54,7 +54,7 @@ test('assistant attachment store rejects unsafe, oversized, and cross-chat files
     }), /不支持上传/);
     assert.throws(() => store.save({
       chatId: 'assistant-chat-12345678', filename: 'large.txt', mimeType: 'text/plain', bytes: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1),
-    }), /10 MB/);
+    }), /50 MB/);
     const item = store.save({
       chatId: 'assistant-chat-12345678', filename: 'safe.txt', mimeType: 'text/plain', bytes: Buffer.from('safe'),
     });

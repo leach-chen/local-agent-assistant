@@ -39,6 +39,7 @@ test('OpenAI-compatible API runner streams output, sends attachments, and resume
     attachments: [
       { path: textPath, filename: 'notes.txt', mimeType: 'text/plain' },
       { path: imagePath, filename: 'image.png', mimeType: 'image/png' },
+      ...Array.from({ length: 18 }, (_, i) => ({ path: textPath, filename: `note-${i + 3}.txt`, mimeType: 'text/plain' })),
     ],
   });
   assert.equal(first.output, '你好');
@@ -47,6 +48,7 @@ test('OpenAI-compatible API runner streams output, sends attachments, and resume
   assert.equal(requests[0].authorization, 'Bearer secret-key');
   assert.equal(requests[0].body.messages[0].role, 'system');
   assert.match(requests[0].body.messages.at(-1).content[0].text, /附件正文/);
+  assert.match(requests[0].body.messages.at(-1).content[0].text, /note-20\.txt/);
   assert.match(requests[0].body.messages.at(-1).content[1].image_url.url, /^data:image\/png;base64,/);
 
   await runModelApi({
