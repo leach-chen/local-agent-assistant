@@ -174,6 +174,10 @@ function parseDataBackup(buffer, store) {
     throw new Error(`备份数据库版本不兼容，当前需要版本 ${currentSchemaVersion}`);
   }
   const currentTables = new Set(databaseTables(store));
+  // Older installations have no Mock rules. Restoring one clears later rules.
+  if (currentTables.has('mock_rules') && !backup.database.tables.some(table => table?.name === 'mock_rules')) {
+    backup.database.tables.push({ name: 'mock_rules', rows: [] });
+  }
   const currentColumns = new Map([...currentTables].map((table) => [
     table,
     new Set(store.db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all().map((column) => column.name)),
@@ -191,6 +195,7 @@ function parseDataBackup(buffer, store) {
         throw new Error(`备份数据列无效：${table.name}`);
       }
       for (const column of columns) validateDatabaseValue(row[column], table.name, column);
+      if (table.name === 'mock_rules') require('./mock-rules').normalizeRule(JSON.parse(row.value));
     }
     backupTables.add(table.name);
   }

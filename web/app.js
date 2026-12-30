@@ -50,6 +50,7 @@ const ASSISTANT_COMMANDS = [
   { icon: '{ }', title: 'JSON格式化', detail: '在当前页面格式化 JSON 内容', href: '#json', tool: 'json', group: '本地工具箱', shortcut: 'J' },
   { icon: '▦', title: '二维码生成', detail: '在当前页面生成并预览二维码', href: '#qrcode', tool: 'qrcode', group: '本地工具箱', shortcut: 'Q' },
   { icon: '◷', title: '时间戳转换', detail: '在当前页面转换时间戳', href: '#timestamp', tool: 'timestamp', group: '本地工具箱', shortcut: 'D' },
+  { icon: '⇄', title: '代理抓包', detail: '调试本机或手机的 HTTP 请求和 HTTPS 连接', href: '#proxy-capture', tool: 'proxy-capture', group: '本地工具箱', shortcut: 'X' },
   { icon: '▤', title: 'Android日志', detail: '实时查看 adb logcat 并过滤应用日志', href: '#android-logcat', tool: 'android-logcat', group: '本地工具箱', shortcut: 'A' },
   { icon: '▣', title: '手机投屏', detail: '选择 Android 设备并在工作台内查看画面', href: '#android-mirroring', tool: 'android-mirroring', group: '本地工具箱', shortcut: 'S' },
 ];
@@ -61,6 +62,7 @@ for (const command of ASSISTANT_COMMANDS) {
 }
 
 const ASSISTANT_TOOL_LABELS = {
+  'proxy-capture': '代理抓包',
   schedules:'定时任务',
   git:'Git 改动',issues:'需求看板',preview:'项目预览',
   automation: '本地控制', terminal: '本机终端', qrcode: '二维码生成', logs: '文本工具', markdown: 'MD文档', network: '网络请求', 'file-browser': '本机目录',
@@ -1741,6 +1743,7 @@ function renderAssistantToolIndex() {
       button.type = 'button';
       if (command.tool === 'android-mirroring') button.id = 'assistant-mirroring-entry';
       if (command.tool === 'android-logcat') button.id = 'assistant-logcat-entry';
+      if (command.tool === 'proxy-capture') button.id = 'assistant-capture-entry';
       const icon = document.createElement('span'); icon.textContent = command.icon;
       const copy = document.createElement('span');
       const title = document.createElement('strong'); title.textContent = command.title;
@@ -2772,6 +2775,7 @@ async function renderAssistantMarkdownPreview(body, url, sequence = assistantFil
     preview.innerHTML = window.DOMPurify.sanitize(window.marked.parse(markdown, { gfm: true, breaks: false }), {
       USE_PROFILES: { html: true },
     });
+    window.MarkdownMath?.render(preview);
     enhanceAssistantMarkdownPreview(preview);
     body.replaceChildren(preview);
     if (loaded.truncated || loaded.text.length > markdown.length) prependAssistantPreviewLimit(body);
@@ -3010,6 +3014,7 @@ function assistantFileReferenceButton(reference, chat, text) {
 function renderAssistantReply(content, text, chat) {
   if (!window.AssistantFileReferences) {
     content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: false }), { USE_PROFILES: { html: true } });
+    window.MarkdownMath?.render(content);
     return;
   }
   const renderer = new window.marked.Renderer();
@@ -3020,6 +3025,7 @@ function renderAssistantReply(content, text, chat) {
     return `<a href="#" data-assistant-file-path="${escape(reference.path)}" data-assistant-file-line="${reference.line}">${this.parser.parseInline(token.tokens)}</a>`;
   };
   content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text, { gfm: true, breaks: false, renderer }), { USE_PROFILES: { html: true } });
+  window.MarkdownMath?.render(content);
   for (const anchor of content.querySelectorAll('a[data-assistant-file-path]')) {
     const reference = { path: anchor.dataset.assistantFilePath, line: Number(anchor.dataset.assistantFileLine) || 1 };
     anchor.replaceWith(assistantFileReferenceButton(reference, chat, anchor.textContent));
@@ -3031,7 +3037,7 @@ function renderAssistantReply(content, text, chat) {
   }
   const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
   const nodes = [];
-  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('a, button, pre, code, svg, .mermaid')) nodes.push(walker.currentNode);
+  while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('a, button, pre, code, svg, .mermaid, .markdown-math')) nodes.push(walker.currentNode);
   const filePattern = /(?:[A-Za-z]:[\/\\]|\.{1,2}[\/\\]|\/)?(?:[\p{L}\p{N}_.@+-]+[\/\\])*[\p{L}\p{N}_@+-]+\.(?:js|jsx|ts|tsx|py|java|kt|swift|go|rs|c|cpp|h|cs|vue|svelte|css|scss|html|json|xml|yaml|yml|toml|md|txt|log|sql|sh)(?:#L\d+|:\d+(?::\d+)?|\s*\(line\s*:?[ ]*\d+\))?(?![\p{L}\p{N}_])/giu;
   for (const node of nodes) {
     let position = 0; const fragment = document.createDocumentFragment();
@@ -4828,6 +4834,8 @@ async function refresh() {
       request('/api/conversations'),
     ]);
     latestStatus = status;
+    byId('assistant-capture-entry')?.toggleAttribute('data-capturing', Boolean(status.proxyCaptureActive));
+    byId('assistant-capture-entry')?.toggleAttribute('data-mocking', Boolean(status.mockServiceActive));
     const connectionText = status.connected ? '已连接'
       : status.connecting ? '正在连接'
         : status.manuallyDisconnected ? '已断开'
@@ -5484,6 +5492,7 @@ function updateMainTab() {
   const qrcode = window.location.hash === '#qrcode';
   const timestamp = window.location.hash === '#timestamp';
   const androidLogcat = window.location.hash === '#android-logcat';
+  const proxyCapture = window.location.hash === '#proxy-capture';
   const androidMirroring = window.location.hash === '#android-mirroring';
   const fileBrowser = window.location.hash === '#file-browser';
   const logs = window.location.hash === '#logs';
@@ -5503,6 +5512,7 @@ function updateMainTab() {
   mainContent.classList.toggle('qrcode-mode', qrcode);
   mainContent.classList.toggle('timestamp-mode', timestamp);
   mainContent.classList.toggle('android-logcat-mode', androidLogcat);
+  mainContent.classList.toggle('proxy-capture-mode', proxyCapture);
   mainContent.classList.toggle('android-mirroring-mode', androidMirroring);
   mainContent.classList.toggle('file-browser-mode', fileBrowser);
   mainContent.classList.toggle('logs-mode', logs);
@@ -5518,7 +5528,7 @@ function updateMainTab() {
     [terminal, '#terminal'], [json, '#json'], [markdown, '#markdown'],
     [qrcode, '#qrcode'], [timestamp, '#timestamp'], [androidLogcat, '#android-logcat'], [androidMirroring, '#android-mirroring'], [fileBrowser, '#file-browser'], [logs, '#logs'], [automation, '#automation'],
     [assistant, '#assistant'], [navigation, '#navigation'], [favorites, '#favorites'],
-    [experiences, '#experiences'], [network, '#network'],
+    [experiences, '#experiences'], [network, '#network'], [proxyCapture, '#proxy-capture'],
     [developmentKnowledge, '#development-knowledge'],
     [assistantAgents, '#assistant-agents'],
   ].find(([active]) => active)?.[1] || '#console';

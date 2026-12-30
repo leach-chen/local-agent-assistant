@@ -42,7 +42,7 @@ async function fixture(t, runner, steps = [{ title: '实现登录' }, { title: '
       calls.push(opts);
       if (opts.systemPrompt?.includes('只读开发计划助手'))
         return {
-          output: JSON.stringify({ title: '登录开发', steps }),
+          output: JSON.stringify({ title: '登录开发', steps: typeof steps === 'function' ? steps() : steps }),
         };
       if (runner) return runner(opts);
       opts.onProgress?.('更新文件：src/login.js', {
@@ -101,6 +101,36 @@ async function fixture(t, runner, steps = [{ title: '实现登录' }, { title: '
   };
   return { app, directory, history, project, input, send, tick, idle, outputs, notices, calls };
 }
+
+test('robot retries a missing plan once before creating a single development conversation', async t => {
+  let count = 0;
+  const f = await fixture(t, null, () => ++count === 1 ? undefined : [{ title: '开发并验证登录页面' }]);
+  await f.send('选择项目 商城');
+  assert.match(await f.send('开发：开发一个登录页面'), /已创建需求卡片和开发会话/);
+  await f.idle();
+  assert.equal(count, 2);
+  assert.equal(f.history.list().length, 1);
+  assert.equal(f.calls.filter(o => !o.readOnly).length, 1);
+});
+
+test('robot reports an empty plan separately from the step limit without running code', async t => {
+  const f = await fixture(t, null, []);
+  await f.send('选择项目 商城');
+  const reply = await f.send('开发：开发一个登录页面');
+  assert.match(reply, /未返回可执行步骤/);
+  assert.doesNotMatch(reply, /30 步/);
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls.every(o => o.readOnly));
+  assert.equal(f.history.list().length, 0);
+});
+
+test('robot only mentions the step limit for oversized plans', async t => {
+  const f = await fixture(t, null, Array.from({ length: 31 }, (_, i) => ({ title: '步骤' + i })));
+  await f.send('选择项目 商城');
+  assert.match(await f.send('开发：开发一个登录页面'), /最多 30 步/);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.history.list().length, 0);
+});
 
 test('TDDC robot drafts a tool-free plan then starts normal project execution', async t => {
   const f = await fixture(t);

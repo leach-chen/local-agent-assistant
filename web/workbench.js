@@ -449,6 +449,8 @@
     const collect = tools.includes('android-logcat') && android.collect === true;
     const network = tools.includes('network') && data.network && networkDraft(data.network);
     const details = ['打开' + labels + '？'];
+    const mock = tools.includes('proxy-capture') && data.mock;
+    if (mock) details.push('预览 Mock 草稿，保存后才生效。将替换未保存的编辑内容。\n' + JSON.stringify(mock, null, 2));
     if (qr && qr.length > 2000) throw Error('二维码内容超过 2000 字，请缩短。');
     if (qr) details.push('二维码内容：' + qr);
     if (json) {
@@ -477,6 +479,7 @@
       if (!stillHere()) return;
       if (name === 'qrcode' && qr) await w.workbenchQr(qr);
       if (name === 'network' && network) w.loadNetworkRequest(network);
+      if (name === 'proxy-capture' && mock) await w.openMockDraft(mock);
       if (name === 'json' && json) {
         w.document.getElementById('json-input').value = json;
         w.document.getElementById('json-format').click();

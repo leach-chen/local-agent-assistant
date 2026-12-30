@@ -29,6 +29,16 @@ async function fixture(t) {
     store: new ConfigStore(dir),
     updateChecker: { check: async () => ({}) },
     agentRunner: async (opts) => {
+      if (opts.prompt.includes('测试模拟订单接口')) {
+        const mock = { method: 'GET', url: '/api/orders', match:'path', scenarios: [
+          { name:'成功', body:{ orders: [] } }, { name:'异常', status:503, delay:10, body:{ error:'unavailable' } },
+        ] };
+        if (opts.readOnly) {
+          assert.deepEqual(opts.enabledMcps, []);
+          return { output: JSON.stringify(mock) };
+        }
+        return { output:'请核对订单接口。\nWORKBENCH_TOOLS: ' + JSON.stringify({ tools:['proxy-capture'], mock }) };
+      }
       if (opts.systemPrompt?.includes('只读开发计划助手')) {
         return {
           output: JSON.stringify({
@@ -79,7 +89,7 @@ async function fixture(t) {
     app.server.closeAllConnections();
     await new Promise((resolve) => app.server.close(resolve));
     app.automation.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   });
   async function post(action, params = {}, code = 200, route = '/api/workbench') {
     const res = await fetch(base + route, {
@@ -432,6 +442,59 @@ test(
     }
   }
 );
+
+test('Mock AI drafts from chat and tool require saving, serve selected scenarios and stop', {
+  skip: !executablePath, timeout: 60000,
+}, async t => {
+  const { base, post } = await fixture(t);
+  const browser = await chromium.launch({ executablePath, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width:1366, height:768 } });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(base);
+  await page.waitForFunction(() => window.workbench && assistantHistory.ready && assistantProjectsLoaded);
+  await page.locator('#assistant-input').fill('测试模拟订单接口');
+  await page.locator('#assistant-send').click();
+  const modal = page.locator('#site-dialog');
+  await modal.getByText(/预览 Mock 草稿/).waitFor();
+  await modal.getByRole('button', { name:'打开', exact:true }).click();
+  const frame = page.frameLocator('iframe[data-tool="proxy-capture"]');
+  const el = name => frame.locator('#pc-' + name);
+  await el('editor').waitFor();
+  assert.equal(await el('target').inputValue(), '/api/orders');
+  await el('close').click();
+  await el('ai').click();
+  await el('prompt').fill('测试模拟订单接口');
+  await el('generate').click();
+  await el('save').waitFor();
+  assert.equal((await post('rules', {}, 200, '/api/proxy-capture')).rules.length, 0);
+  assert.equal(await el('scenario').locator('option').count(), 2);
+  await el('save').click();
+  await el('rules').getByText('编辑').waitFor();
+  const server = require('node:net').createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  await el('mock-port').fill(String(port));
+  await el('serve').click();
+  await el('serve').filter({ hasText: '停止服务' }).waitFor();
+  const target = 'http://127.0.0.1:' + port + '/api/orders';
+  assert.deepEqual(await (await fetch(target)).json(), {orders:[]});
+  const selected = page.waitForResponse(res => res.url().endsWith('/api/proxy-capture') && res.request().postDataJSON()?.action === 'select');
+  await el('rules').locator('select').selectOption('1');
+  await selected;
+  assert.equal((await fetch(target)).status, 503);
+  await el('serve').click();
+  await el('serve').filter({ hasText: '启动服务' }).waitFor();
+  await el('records-tab').click();
+  await frame.locator('.pc-row.mocked').first().click();
+  await el('from-record').click();
+  await el('editor').waitFor();
+  assert.match(await el('body').inputValue(), /unavailable/);
+  assert.deepEqual(errors, []);
+});
 
 test('explicit tool requests confirm locally, use only supplied QR content and preserve ordinary chat', {
   skip: !executablePath, timeout: 60000,

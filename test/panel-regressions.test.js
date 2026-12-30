@@ -160,6 +160,51 @@ for (const panel of ['analysis', 'writing']) test(`${panel}: real confirmation M
   assert.ok(app.automation.getMarkdownDocument(document.id));
 });
 
+test('Markdown math works in documents, file previews and assistant replies while preserving code', { skip: !executable, timeout: 60000 }, async t => {
+  const { app, page, root, base } = await browserFixture(t, async () => ({ output: 'unused' }));
+  const content = [
+    '行内 $x_1+x_2$ 和 \\(a^2+b^2\\)。',
+    '$$\n\\frac{1}{2} < \\sqrt{2}\n$$',
+    '\\[\\sum_{i=1}^n i\\]',
+    '```math\nx^2\n```',
+    '价格 $10 和 $20，示例 `$a$`。',
+    '```js\nconst x = "$b$";\n```',
+    '$\\unknownFormula{x}$',
+  ].join('\n\n');
+  app.automation.saveMarkdownDocument({ title: '数学预览', content, categoryId: '' });
+  fs.writeFileSync(path.join(root, '公式.md'), content);
+  async function check(selector) {
+    const preview = page.locator(selector);
+    await preview.locator('.katex').first().waitFor({ timeout: 6000 });
+    assert.equal(await preview.locator('.katex').count(), 5);
+    assert.equal(await preview.locator('.katex-display').count(), 3);
+    assert.equal(await preview.locator('code .katex').count(), 0);
+    assert.match(await preview.textContent(), /价格 \$10 和 \$20/);
+    assert.match(await preview.locator('.math-invalid').textContent(), /unknownFormula/);
+  }
+  await page.goto(base + '/#markdown');
+  await page.getByTitle('打开 数学预览', { exact: true }).click();
+  await check('#markdown-preview');
+  assert.ok(await page.evaluate(async () => (await document.fonts.load('16px KaTeX_Main')).length > 0));
+  await page.goto(base + '/#file-browser');
+  await page.locator('#file-browser-open').click();
+  await page.locator('.file-browser-entry').filter({ hasText: '公式.md' }).click();
+  await check('.file-browser-markdown-preview');
+  await page.evaluate(text => {
+    const target = document.createElement('div');
+    target.id = 'formula-reply';
+    document.body.append(target);
+    renderAssistantReply(target, text, {});
+  }, content);
+  await check('#formula-reply');
+  await page.route('**/math-fixture.md', route => route.fulfill({ contentType: 'text/markdown', body: content }));
+  await page.evaluate(async () => {
+    document.getElementById('assistant-file-preview-dialog').showModal();
+    await renderAssistantMarkdownPreview(document.getElementById('assistant-file-preview-body'), '/math-fixture.md');
+  });
+  await check('#assistant-file-preview-body');
+});
+
 test('MD documents and native directory previews render Mermaid and keep invalid syntax readable', { skip: !executable, timeout: 60000 }, async t => {
   const { app, page, root, base } = await browserFixture(t, async () => ({ output: 'unused' }));
   const content = '```mermaid\ngraph TD\n A[开始] --> B[完成]\n```';

@@ -96,6 +96,7 @@
         else {
           const source = message.text.replace(/\]\(log-line:(\d+)\)/g, '](#text-ai-line-$1)').replace(/\]\(code-source:([\w-]+)\)/g, '](#text-ai-code-$1)');
           item.innerHTML = window.DOMPurify.sanitize(window.marked.parse(source), { FORBID_TAGS: ['img', 'video', 'audio', 'iframe', 'form', 'input', 'style'] });
+          window.MarkdownMath?.render(item);
           for (const link of item.querySelectorAll('a')) {
             const match = /^#text-ai-line-(\d+)$/.exec(link.getAttribute('href') || '');
             if (match) {

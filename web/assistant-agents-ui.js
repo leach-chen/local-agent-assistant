@@ -177,6 +177,7 @@
         USE_PROFILES: { html: true },
         FORBID_TAGS: ['img', 'video', 'audio', 'iframe', 'form', 'input', 'style'],
       });
+      window.MarkdownMath?.render(target);
     } else { target.classList.add('plain-text'); target.textContent = text; }
   }
 

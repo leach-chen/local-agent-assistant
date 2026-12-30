@@ -2,6 +2,7 @@
   'use strict';
   let sequence = 0, chain = Promise.resolve();
   function render(container, changed = () => {}) {
+    window.MarkdownMath?.render(container, changed);
     if (!window.mermaid) return Promise.resolve();
     const diagrams = [...container.querySelectorAll('pre > code.language-mermaid')].slice(0, 20).map(code => {
       const node = document.createElement('div'); node.className = 'markdown-mermaid-diagram';

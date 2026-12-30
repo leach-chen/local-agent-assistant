@@ -13,6 +13,8 @@
     <script src="/vendor/xterm.js" defer></script>
     <script src="/vendor/addon-fit.js" defer></script>
     <script src="/vendor/marked.js" defer></script>
+    <link rel="stylesheet" href="/vendor/katex.css">
+    <script src="/markdown-math.js" defer></script>
     <script src="/vendor/purify.js" defer></script>
     <script src="/vendor/mermaid.js" defer></script>
     <script src="/dialog.js" defer></script>
@@ -20,6 +22,9 @@
     <script src="/markdown-diagrams.js" defer></script>
     <script src="/terminal.js" defer></script>
     <script src="/android-logcat.js" defer></script>
+    <link rel="stylesheet" href="/proxy-capture.css">
+    <script src="/proxy-capture.js" defer></script>
+    <script src="/mock-rules.js" defer></script>
     <script src="/android-mirroring.js" defer></script>
     <script src="/json.js" defer></script>
     <script src="/markdown-scroll.js" defer></script>
@@ -128,6 +133,7 @@
               <a class="nav-item nav-subitem" href="#json" title="JSON格式化"><span class="nav-sub-icon">{ }</span>JSON格式化</a>
               <a class="nav-item nav-subitem" href="#qrcode" title="二维码生成"><span class="nav-sub-icon">▦</span>二维码生成</a>
               <a class="nav-item nav-subitem" href="#timestamp" title="时间戳转换"><span class="nav-sub-icon">◷</span>时间戳转换</a>
+              <a class="nav-item nav-subitem" href="#proxy-capture" title="代理抓包"><span class="nav-sub-icon">⇄</span>代理抓包</a>
               <a class="nav-item nav-subitem" href="#android-logcat" title="Android日志"><span class="nav-sub-icon">▤</span>Android日志</a>
             </div>
           </div>
@@ -905,6 +911,90 @@
             </div>
           </div>
           <div class="terminal-frame" id="terminal-frame"></div>
+        </section>
+        <section id="proxy-capture-page" aria-label="代理抓包">
+          <div class="pc-switch">
+            <button id="pc-records-tab" aria-pressed="true">抓包记录</button>
+            <button id="pc-rules-tab" aria-pressed="false">Mock 规则</button>
+            <span id="pc-services"></span>
+          </div>
+          <div id="pc-records">
+          <div class="pc-toolbar">
+            <strong id="pc-status">未启动</strong>
+            <select id="pc-mode" aria-label="抓包设备"><option value="local">本机</option><option value="mobile">手机 Wi-Fi</option></select>
+            <label>端口 <input id="pc-port" type="number" min="1024" max="65535" value="8888"></label>
+            <label><input id="pc-bodies" type="checkbox">预览正文</label>
+            <button id="pc-toggle" disabled>开始抓包</button>
+          </div>
+          <div id="pc-mobile" hidden>
+            <label>电脑网卡<select id="pc-host"></select></label>
+            <label>允许的手机 IP<input id="pc-client" placeholder="手机 Wi-Fi IPv4 地址" maxlength="15"></label>
+          </div>
+          <div class="pc-hint">
+            <div>HTTP 代理 <code id="pc-address"></code> <button id="pc-copy">复制地址</button></div>
+            <details id="pc-help"><summary>连接指南</summary>
+              <div id="pc-instructions"></div>
+              仅用于有权调试的设备和应用。HTTPS 仅记录连接信息，部分应用不使用系统代理。预览正文仅支持 32 KB 内的 HTTP JSON 和表单，已遮盖常见敏感字段，仍可能含隐私信息。结束后请关闭设备代理并清空记录。
+            </details>
+          </div>
+          <div id="pc-error" role="alert"></div>
+          <div class="pc-filter">
+            <input id="pc-query" type="search" placeholder="筛选域名、路径、方法或状态码" aria-label="筛选记录">
+            <select id="pc-kind" aria-label="协议和状态"><option value="all">全部</option><option>HTTP</option><option>HTTPS</option><option value="mock">Mock</option><option value="errors">异常</option></select>
+            <span id="pc-count">0 条</span><button id="pc-clear">清空</button>
+          </div>
+          <div class="pc-main">
+            <div id="pc-list"></div>
+            <section class="pc-detail">
+              <div id="pc-tabs"><button data-tab="info" aria-pressed="true">概览</button><button data-tab="request">请求</button><button data-tab="response">响应</button><button id="pc-from-record" disabled>创建 Mock</button><button id="pc-copy-detail">复制</button></div>
+              <pre id="pc-content" tabindex="0">选择一条记录查看详情</pre>
+            </section>
+          </div>
+          <div class="pc-note">仅内存保留最近 200 条 · 关闭抽屉后继续抓包，点击停止结束</div>
+          </div>
+          <div id="pc-mock" hidden>
+            <div class="pc-toolbar">
+              <strong>独立服务</strong>
+              <select id="pc-bind" aria-label="独立服务网卡"><option value="127.0.0.1">本机</option></select>
+              <input id="pc-phone" placeholder="允许的手机 IPv4" aria-label="允许的手机 IPv4" hidden>
+              <label>端口 <input id="pc-mock-port" type="number" value="8890" min="1024" max="65535"></label>
+              <button id="pc-serve" disabled>启动服务</button>
+            </div>
+            <div class="pc-hint" id="pc-mock-guide"></div>
+            <div class="pc-filter">
+              <input type="search" id="pc-find" placeholder="搜索接口或场景" aria-label="搜索接口或场景">
+              <button id="pc-ai">AI 生成</button><button id="pc-new" class="pc-primary">＋ 新建规则</button>
+            </div>
+            <div id="pc-rule-error" role="alert"></div>
+            <div id="pc-rules"></div>
+          </div>
+          <dialog id="pc-editor" aria-labelledby="pc-heading">
+            <div class="pc-switch"><strong id="pc-heading">新建规则</strong><button id="pc-close" aria-label="关闭编辑">×</button></div>
+            <div id="pc-create-ai" hidden>
+              <textarea id="pc-prompt" maxlength="24000" aria-label="接口需求" placeholder="粘贴接口文档或描述需求，例如为 POST /api/login 生成登录成功、密码错误和账号冻结三个场景"></textarea>
+              <p>将输入内容发送给全局模型。请先移除账号、凭据及其他敏感数据。</p>
+              <button id="pc-generate" class="pc-primary">生成草稿</button>
+            </div>
+            <div id="pc-form">
+              <div class="pc-line">
+                <select id="pc-method" aria-label="请求方法"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option></select>
+                <input id="pc-target" placeholder="/api/login 或 http://example.test/login" aria-label="接口地址" maxlength="2048">
+                <select id="pc-match" aria-label="匹配方式"><option value="path">忽略查询参数</option><option value="exact">精确匹配</option></select>
+              </div>
+              <p id="pc-scope"></p>
+              <div class="pc-line"><strong>响应场景</strong><select id="pc-scenario" aria-label="选择响应场景"></select><button id="pc-add">＋ 场景</button><button id="pc-drop">移除</button></div>
+              <div class="pc-line">
+                <input id="pc-name" maxlength="60" placeholder="场景名称" aria-label="场景名称">
+                <label>状态码 <input type="number" id="pc-code" min="200" max="599"></label>
+                <label>延迟 ms <input type="number" id="pc-delay" min="0" max="30000"></label>
+              </div>
+              <div class="pc-line"><strong>响应 JSON</strong><button id="pc-format">格式化</button></div>
+              <textarea id="pc-body" aria-label="响应 JSON" spellcheck="false"></textarea>
+              <p>保存时选中的场景将作为当前响应。请使用虚构数据，规则会保存在本机数据库。</p>
+            </div>
+            <div id="pc-editor-error" role="alert"></div>
+            <div id="pc-save-bar" class="pc-line"><label><input id="pc-enabled" type="checkbox">启用规则</label><button id="pc-save" class="pc-primary">保存规则</button></div>
+          </dialog>
         </section>
         <section class="android-logcat-page" id="android-logcat-page" aria-label="Android日志">
           <header class="android-logcat-header">

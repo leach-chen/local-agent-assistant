@@ -1517,6 +1517,10 @@ body.assistant-tool-resizing, body.assistant-tool-resizing * { cursor: ew-resize
 .ai-task-confirmation-dialog input { width: 100%; margin: 10px 0; }
 .ai-task-confirmation-choices { display: flex; gap: 8px; flex-wrap: wrap; }
 .markdown-mermaid-diagram { overflow: auto; padding: 12px 0; text-align: center; }
+.markdown-math.math-display { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: .25em 0; }
+.markdown-math .katex-display { margin: .6em 0; }
+.markdown-math .katex { font-size: 1.1em; white-space: nowrap; }
+.markdown-math.math-invalid { font-family: monospace; white-space: pre-wrap; color: var(--theme-text-red, #b14343); }
 .markdown-mermaid-diagram svg { max-width: 100%; height: auto; }
 .markdown-mermaid-diagram.diagram-error { white-space: pre-wrap; text-align: left; color: var(--theme-text-secondary, #829093); }
 .assistant-message-time { color: var(--theme-text-muted, #9aa5a7); font-size: 9px; font-variant-numeric: tabular-nums; }

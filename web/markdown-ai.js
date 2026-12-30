@@ -47,6 +47,7 @@
       const bubble = window.document.createElement('div'); bubble.className = `markdown-ai-message ${message.role}`;
       if (message.role === 'assistant') bubble.innerHTML = DOMPurify.sanitize(marked.parse(message.text || '', { gfm: true }));
       else bubble.textContent = message.text;
+      if (message.role === 'assistant') window.MarkdownMath?.render(bubble);
       window.AiPanelAttachments.renderMessage(bubble, message.attachments, message.attachmentChatId || data.chatId);
       for (const link of bubble.querySelectorAll('a')) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
       if (message.error) { const error = window.document.createElement('p'); error.className = 'error-text'; error.textContent = message.error; bubble.append(error); }

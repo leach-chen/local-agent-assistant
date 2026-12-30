@@ -33,6 +33,43 @@ async function openWorkbench(t) {
   return { page, errors, directory };
 }
 
+test('proxy capture drawer receives requests, filters, stays active when hidden and stops', browserOptions, async t => {
+  const { page, errors } = await openWorkbench(t);
+  const entry = page.locator('#assistant-capture-entry');
+  await entry.click();
+  const frame = page.frameLocator('iframe[data-tool="proxy-capture"]');
+  const toggle = frame.locator('#pc-toggle');
+  await frame.locator('#pc-mode').selectOption('mobile');
+  assert.ok(await frame.locator('#pc-client').isVisible());
+  await frame.locator('#pc-mode').selectOption('local');
+  const server = require('node:net').createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  await frame.locator('#pc-port').fill(String(port));
+  await toggle.click();
+  await frame.locator('#pc-status.live').waitFor();
+  await page.locator('#assistant-tool-close').click();
+  assert.match(await entry.locator('strong').evaluate(el => getComputedStyle(el, '::after').content), /抓包中/);
+  await new Promise((resolve, reject) => {
+    require('node:http').get({ host:'127.0.0.1', port, path:'http://proxy.test/' }, res => {
+      res.resume();
+      res.on('end', resolve);
+    }).on('error', reject);
+  });
+  await entry.click();
+  await frame.locator('.pc-row').click();
+  await frame.locator('#pc-content').filter({ hasText: 'proxy.test' }).waitFor();
+  await frame.locator('#pc-query').fill('nonexistent');
+  assert.equal(await frame.locator('.pc-row').count(), 0);
+  await frame.locator('#pc-query').fill('');
+  await toggle.click();
+  await frame.locator('#pc-status.live').waitFor({ state: 'hidden' });
+  await frame.locator('#pc-clear').click();
+  await frame.locator('.pc-row').waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
+
 test('workbench keeps tool drafts and network pane sizing across drawer closes and tool switches', browserOptions, async t => {
   const { page, errors } = await openWorkbench(t);
   const collapse = page.locator('#assistant-task-panel-collapse');
@@ -464,7 +501,8 @@ test('tool groups remember collapse independently and remain available in the na
   await page.locator('#assistant-tool-add').click();
   const menu = page.locator('#assistant-tool-menu');
   assert.deepEqual(await menu.locator('strong').allTextContents(), names);
-  assert.equal(await menu.locator('button').count(), 19);
+  assert.equal(await menu.locator('button').count(), 20);
+  assert.equal(await menu.locator('[data-tool="proxy-capture"]').count(), 1);
   assert.ok(await menu.evaluate(el => el.scrollWidth <= el.clientWidth));
   await menu.locator('[data-tool="console"]').click();
   await page.locator('iframe[data-tool="console"]').waitFor();
@@ -481,7 +519,8 @@ test('narrow drawer lists all tool groups and scrolls to the active tab', browse
   await page.locator('#assistant-all-tools button').filter({ hasText: '知识记忆' }).click();
   const tabs = drawer.locator('#assistant-tool-tabs');
   const all = await page.locator('#assistant-all-tools button strong').allTextContents();
-  assert.equal(all.length, 19);
+  assert.equal(all.length, 20);
+  assert.ok(all.includes('代理抓包'));
   assert.deepEqual(await tabs.getByRole('tab').allTextContents(), all);
   await tabs.hover();
   await page.mouse.wheel(0, 220);

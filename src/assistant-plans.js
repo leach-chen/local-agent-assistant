@@ -15,7 +15,8 @@ function field(value, max, label, optional = false) {
 }
 function definition(input, base, store, projectId) {
   const done = base?.steps.filter(step => step.status === 'completed') || [];
-  check(Array.isArray(input.steps) && input.steps.length && input.steps.length + done.length <= 30, '请添加待执行步骤，每份计划最多 30 步');
+  check(Array.isArray(input.steps) && input.steps.length, '请至少添加一个待执行步骤');
+  check(input.steps.length + done.length <= 30, '每份计划最多 30 步，含已完成步骤');
   const steps = input.steps.map((item,index) => {
     const rework=Number(item.rework||0);
     check(Number.isInteger(rework)&&rework>=0&&rework<=done.length+index,'返工目标必须是前面的步骤');

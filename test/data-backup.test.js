@@ -27,6 +27,23 @@ function readBackupFile(backup, filename) {
   return file ? Buffer.from(file.data, 'base64').toString('utf8') : '';
 }
 
+test('Mock rules round-trip with backups and pre-Mock backups restore without stale routes', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-import-'));
+  const store = new ExecutionStore(directory);
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive:true, force:true }); });
+  const old = createDataBackup({ store, directory });
+  const rules = new (require('../src/mock-rules').MockRules)(store.db, 'client');
+  rules.save({ method:'GET', url:'/api/login', enabled:true, scenarios:[{ name:'成功', body:{ ok:true } }] });
+  const saved = parseDataBackup(createDataBackup({ store, directory }), store);
+  const empty = parseDataBackup(old, store);
+  restoreDataBackup({ store, directory, backup:empty, safetyBackup:saved });
+  rules.reload();
+  assert.equal(rules.list().length, 0);
+  restoreDataBackup({ store, directory, backup:saved, safetyBackup:empty });
+  rules.reload();
+  assert.equal(rules.list()[0].url, '/api/login');
+});
+
 test('data backup exports and restores database records and managed files', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-backup-core-'));
   const store = new ExecutionStore(directory);
