@@ -307,7 +307,7 @@
   });
   const at = button('@ 引用', mention, 'assistant-skill-button');
   at.title = '引用文件、文档或工具内容';
-  get('plan-button').before(at);
+  get('assistant-skill-toggle').after(at);
   get('assistant-project-run-close').before(
     button(
       '引用到对话',
@@ -520,7 +520,7 @@
   }
   let searchTimer;
   const search = get('assistant-command-search');
-  search.placeholder = '搜索工具、会话、消息、文档和需求…';
+  search.placeholder = '搜索工具、规则、工作流、项目和会话…';
   search.addEventListener('input', () => {
     clearTimeout(searchTimer);
     const term = search.value.trim(),

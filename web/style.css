@@ -1852,6 +1852,13 @@ body.assistant-tool-resizing, body.assistant-tool-resizing * { cursor: ew-resize
 .assistant-project-actions button:hover, .assistant-project-actions button:focus-visible { background: var(--theme-tint-green, #eaf6f3); color: var(--theme-text-teal, #08786f); }
 .assistant-project-actions svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .assistant-project-actions b { font-size: 10px; font-variant-numeric: tabular-nums; }
+.assistant-chat-actions + #assistant-project-actions { margin-left: -4px; }
+#assistant-task-summary-button[data-state="running"] { color: var(--theme-text-teal,#08786f); background: var(--theme-tint-teal,#eaf6f4); }
+#assistant-task-summary-button[data-state="completed"] svg { color: var(--theme-text-teal,#08786f); }
+#assistant-task-summary-button[data-state="failed"] { color: var(--theme-text-red,#ba3e42); }
+@container chat (max-width: 390px) {
+  #assistant-task-summary-button b { display: none; }
+}
 .assistant-project-actions .has-changes { color: var(--theme-text-teal, #08786f); background: var(--theme-tint-green, #eaf6f3); }
 #assistant-project-preview.running::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #23ae74; }
 @container chat (max-width: 620px) {
@@ -2150,12 +2157,18 @@ body.assistant-tool-resizing, body.assistant-tool-resizing * { cursor: ew-resize
 .automation-row h3 { grid-column: 1; }
 .automation-row p { min-width: 0; overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
 .automation-row .automation-card-head .automation-card-actions { grid-column: 4; grid-row: 1 / span 2; }
-.automation-row .automation-state { grid-column: 1; grid-row: 2; width: fit-content; margin-top: 0; }
+.automation-row .automation-meta { grid-column: 1 / 4; grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.automation-meta .automation-state { margin: 0; }
+.automation-schedule { display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 4px; padding: 3px 5px; background: transparent; color: var(--theme-text-secondary,#607071); font-size: 11px; text-align: left; }
+.automation-schedule::before { content: ""; width: 10px; height: 10px; flex: none; border-radius: 50%; border: 1.3px solid currentColor; background: linear-gradient(currentColor,currentColor) 50% 28% / 1px 4px,linear-gradient(currentColor,currentColor) 70% 55% / 3px 1px; background-repeat: no-repeat; }
+.automation-schedule.scheduled, .automation-schedule:enabled:hover { color: var(--theme-text-teal,#08786f); background-color: var(--theme-tint-teal,#eaf6f4); }
+.automation-schedule:enabled:hover { text-decoration: underline; }
+.automation-schedule:disabled { opacity: .55; }
 .workflow-row { grid-template-columns: minmax(150px, .55fr) minmax(220px, 1.55fr) auto; }
 .workflow-row .automation-card-head .automation-card-actions { grid-column: 3; grid-row: 1 / span 2; }
 .workflow-row .automation-card-head h3 { grid-column: 1; grid-row: 1; }
-.workflow-row .automation-state { grid-column: 1; grid-row: 2; }
-.workflow-row > p { grid-column: 2; grid-row: 1 / span 2; display: -webkit-box; max-height: 3.2em; -webkit-box-orient: vertical; white-space: pre-wrap; -webkit-line-clamp: 2; }
+.workflow-row .automation-meta { grid-column: 1 / 3; }
+.workflow-row > p { grid-column: 2; grid-row: 1; display: -webkit-box; max-height: 3.2em; -webkit-box-orient: vertical; white-space: pre-wrap; -webkit-line-clamp: 2; }
 .automation-dialog { width: min(640px, calc(100vw - 32px)); max-height: min(88vh, 900px); overflow: auto; border: 1px solid var(--theme-border, #d5dede); border-radius: 7px; padding: 0; background: var(--theme-surface-muted, #f7f9f9); color: var(--theme-text, #202c30); box-shadow: 0 18px 60px rgb(20 34 38 / 24%); }
 .automation-dialog::backdrop { background: rgb(18 30 33 / 46%); }
 .workflow-dialog { width: min(760px, calc(100vw - 32px)); }
@@ -2758,7 +2771,7 @@ body.assistant-tool-resizing, body.assistant-tool-resizing * { cursor: ew-resize
   .automation-row h3, .workflow-row .automation-card-head h3 { grid-column: 1; grid-row: 1; }
   .automation-row .automation-card-head .automation-card-actions, .workflow-row .automation-card-head .automation-card-actions { grid-column: 2; grid-row: 1 / span 3; flex-wrap: wrap; justify-content: flex-end; }
   .automation-row p, .workflow-row > p { grid-column: 1; grid-row: auto; max-width: 100%; }
-  .automation-row .automation-state, .workflow-row .automation-state { grid-column: 1; grid-row: auto; }
+  .automation-row .automation-meta { grid-column: 1 / -1; grid-row: 4; }
   .automation-dialog, .workflow-dialog { width: calc(100vw - 20px); max-height: 92vh; }
   .automation-form.dialog-form { padding: 14px; }
   .dialog-actions { flex-wrap: wrap; }

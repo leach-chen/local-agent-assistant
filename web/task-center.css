@@ -1,0 +1,28 @@
+#task-center-open svg {width:16px;height:16px;stroke:currentColor;stroke-width:1.6;fill:none}
+#task-center-open {display:inline-flex;align-items:center;gap:4px;white-space:nowrap;color:var(--theme-text-secondary,#516360);font-size:12px;background:transparent;border:0;border-radius:6px;padding:5px 7px}
+#task-center-open:hover,.tc-tabs button.active {color:var(--theme-text-teal,#147467);background:var(--theme-tint-teal,#e5f3f0)}
+.tc-center {width:min(660px,96vw);padding:18px;background:var(--theme-surface,#fff);font-size:13px;overflow-wrap:anywhere}
+.tc-center[open],.tc-body,.tc-fields {display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.tc-tabs,.tc-line,.tc-row {display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.tc-tabs button,.tc-row button,.tc-body button {min-height:29px;padding:0 9px;font-size:12px}
+.tc-body {max-height:58vh;overflow:auto;gap:8px}
+.tc-body pre,.tc-params p,.tc-body p {margin:0;background:var(--theme-surface-muted,#f6f8f8);padding:12px;border-radius:6px;white-space:pre-wrap;line-height:1.65;font-size:12px;user-select:text}
+.tc-row {padding:8px 0 12px;border-bottom:1px solid var(--theme-border,#dce4e3);justify-content:space-between}
+.tc-row>div:first-child {flex:1 1 200px;min-width:0;display:grid;gap:5px}
+.tc-row small {color:var(--theme-text-secondary,#687678);line-height:1.5}
+.tc-fields:empty {display:none}
+.tc-params summary {cursor:pointer;color:var(--theme-text-teal,#18786c);font-size:12px;padding:5px 0}
+.tc-params .tc-line {margin:6px 0}
+.tc-line label {display:inline-flex;gap:4px;align-items:center}
+.tc-line input:not([type=checkbox]),.tc-line select,.tc-center textarea,.tc-params textarea {min-width:0;max-width:100%;flex:1 1 95px;background:var(--theme-surface,#fff);color:inherit;border:1px solid var(--theme-border,#d6dfdf);border-radius:5px;padding:6px;font:inherit}
+.tc-line input[type=number] {width:70px}
+.tc-line input[type=checkbox] {width:15px;height:15px;margin:0;accent-color:#167e71}
+.tc-params textarea {width:100%}
+.tc-notice.secondary-button {position:fixed;bottom:22px;right:22px;z-index:99999;background:var(--theme-surface,#fff);color:var(--theme-text-teal,#116b60);padding:12px 18px;max-width:80vw;height:auto;white-space:normal;box-shadow:0 5px 28px #0002}
+@media(max-width:950px){#task-center-open span{display:none}}
+.tc-center select {min-width:0;width:100%;border:1px solid var(--theme-border,#d6dfdf);padding:9px;background:var(--theme-surface,#fff);color:inherit;border-radius:5px}
+.tc-center.tc-standalone[open] {position:fixed;inset:0;max-height:none;height:100%;width:100%;max-width:none;margin:0;border:0;border-radius:0;box-shadow:none;grid-template-rows:auto auto minmax(0,1fr);padding:18px max(15px,calc((100vw - 1000px)/2))}
+.tc-standalone .tc-body {max-height:none;align-content:start}
+.tc-standalone .tc-tabs button:nth-child(3) {margin-left:auto;background:var(--theme-text-teal,#08786f);color:var(--theme-surface,#fff)}
+#tc-recipient-field {min-width:0}
+#tc-recipient-field select {width:100%;min-width:0}

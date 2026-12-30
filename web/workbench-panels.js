@@ -249,7 +249,7 @@
         make('strong', name || '全部改动'),
         btn('引用差异', () => wb.attach('文件差异', data.diff))
       );
-      if (id && data.diff)
+      if (id && (data.diff || data.expected==='missing'))
         tools.append(
           btn(
             '还原本文件',
@@ -274,7 +274,7 @@
       note.textContent = '正在核对检查点…';
       const { files } = await api('compare', { id });
       if (token !== view) return;
-      note.textContent = '对比创建时已存在的文本文件。期间的手动改动也包含在内，请逐个核对。';
+      note.textContent = '可查看修改、恢复已删除文本文件。包含手动改动，请逐个核对。';
       body.replaceChildren(
         row(
           btn('‹ 返回', load),

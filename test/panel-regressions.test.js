@@ -62,6 +62,43 @@ async function browserFixture(t, agentRunner) {
   return { app, page, root, base: `http://127.0.0.1:${app.server.address().port}` };
 }
 
+test('Claude session approval survives page reload and can be revoked from the conversation menu', { skip: !executable, timeout: 60000 }, async t => {
+  const { createClaudePermissions } = require('../src/claude-permissions');
+  let turns = 0;
+  const { app, page, base } = await browserFixture(t, options => new Promise((resolve, reject) => {
+    const bridge = createClaudePermissions({
+      ...options.mcpContext.assistantInteraction, store: options.permissionStore, scope: options.permissionScope,
+      cwd: options.cwd, onError: reject, send: message => resolve({ output: message.response.response.behavior + ++turns }),
+    });
+    options.signal.addEventListener('abort', () => { bridge.close(); reject(new Error('cancelled')); }, { once: true });
+    bridge.consume({ type: 'control_request', request_id: 'req', request: {
+      subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'cp report.html copy.html' },
+    } });
+  }));
+  app.automation.saveSettings({ agent: 'claude', enabled: false, enabledMcps: [] });
+  await page.goto(base + '/#assistant');
+  const send = async () => {
+    await page.locator('#assistant-input').fill('复制报告');
+    await page.locator('#assistant-send').click();
+  };
+  await send();
+  await page.locator('.assistant-interaction-choice:enabled').filter({ hasText: '本会话允许' }).click();
+  await page.getByText('allow1', { exact: true }).first().waitFor();
+  await page.reload();
+  await page.getByText('allow1', { exact: true }).first().waitFor();
+  await send();
+  await page.getByText('allow2', { exact: true }).first().waitFor();
+  assert.equal(app.automation.listAssistantInteractions().length, 1);
+  const row = page.locator('.assistant-conversation-row:has([aria-current="true"])');
+  await row.hover();
+  await row.locator('.assistant-conversation-more').click();
+  await page.getByRole('menuitem', { name: '撤销 Claude 授权' }).click();
+  await page.locator('.assistant-conversation-menu').waitFor({ state: 'hidden' });
+  await send();
+  await page.locator('.assistant-interaction-choice:enabled').filter({ hasText: '拒绝' }).click();
+  await page.getByText('deny3', { exact: true }).first().waitFor();
+});
+
 for (const panel of ['analysis', 'writing']) test(`${panel}: real confirmation MCP opens a dialog and timestamps and execution persist after reload`, { skip: !executable, timeout: 60000 }, async t => {
   const { app, page, base } = await browserFixture(t, async options => {
     options.onProgress?.('正在检查当前文档');

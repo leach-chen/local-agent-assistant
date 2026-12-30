@@ -212,35 +212,36 @@ class DingTalkResponder {
     return sent;
   }
 
-  async notifyDevelopment(context, content) {
+  async notifyDevelopment(context, content, title, markdown=true) {
     const type = String(context?.conversationType || '');
-    if (!['1', '2'].includes(type) || !context.senderStaffId || (type === '2' && !context.conversation)) {
-      throw new Error('开发通知缺少原始机器人会话');
+    if (!['1', '2'].includes(type) || (type === '1' ? !context.senderStaffId : !context.conversation)) {
+      throw new Error('机器人通知缺少接收人或群 ID');
     }
     const { accessToken, clientId } = await this.getAccessToken();
     if (context.robotCode && context.robotCode !== clientId) throw new Error('机器人身份已变更，通知未发送');
     try {
-      return await this.sendDevelopmentNotice(context, content, type, clientId, accessToken);
+      return await this.sendDevelopmentNotice(context, content, type, clientId, accessToken, title, markdown);
     } catch (error) {
       // The active reply URL is short-lived and stays in memory on the receiving host.
+      if (title) throw error;
       const webhook = this.sessions?.developmentWebhook?.(context);
       if (!webhook) throw error;
       return this.replyMarkdown(webhook, content, '开发任务进度');
     }
   }
 
-  async sendDevelopmentNotice(context, content, type, clientId, accessToken) {
+  async sendDevelopmentNotice(context, content, type, clientId, accessToken, title = '开发任务进度', markdown=true) {
     const response = await this.fetch(`${API_ROOT}/v1.0/robot/${type === '2' ? 'groupMessages/send' : 'oToMessages/batchSend'}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-acs-dingtalk-access-token': accessToken },
-      body: JSON.stringify({ robotCode: clientId, msgKey: 'sampleMarkdown',
-        msgParam: JSON.stringify({ title: '开发任务进度', text: String(content).slice(0, 8000) }),
+      body: JSON.stringify({ robotCode: clientId, msgKey: markdown?'sampleMarkdown':'sampleText',
+        msgParam: JSON.stringify(markdown?{ title, text: String(content).slice(0, 8000) }:{content:String(content)}),
         ...(type === '2' ? { openConversationId: context.conversation } : { userIds: [context.senderStaffId] }) }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    const result = await this.readResponse(response, '发送开发进度');
+    const result = await this.readResponse(response, '发送'+title);
     if (type === '1' && (result.invalidStaffIdList?.length || result.flowControlledStaffIdList?.length)) {
-      throw new Error('开发进度未送达，请检查机器人可见范围或钉钉限流状态');
+      throw new Error(title+'未送达，请检查机器人可见范围或钉钉限流状态');
     }
     return result;
   }

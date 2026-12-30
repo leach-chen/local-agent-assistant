@@ -696,8 +696,7 @@ function createProjectMcpRuntime({
           mode: settings.playwrightBrowserSource === 'daily' ? '连接执行端日常浏览器；无头和全新会话设置不适用' : settings.playwrightHeadless === true ? '无头模式，不显示窗口' : '显示执行端的浏览器窗口',
           note: '这是配置状态，不表示已打开浏览器。窗口位于实际执行智能体的电脑，中央服务执行时显示在中央服务所在电脑。' },
         supportedRuleActions: [
-          { id: 'system.info', name: '本机环境信息' },
-          { id: 'git.status', name: '项目 Git 概况（只读）' },
+          ...Object.entries(LOCAL_ACTIONS).map(([id,entry])=>({id,name:entry.name})),
           { id: 'http', name: '调用 HTTP 接口' },
           { id: 'reply', name: '回复固定文本' },
           { id: 'workflow', name: '运行工作流' },

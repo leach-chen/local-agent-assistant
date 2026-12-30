@@ -667,6 +667,7 @@ function runAgent(options) {
     const eventReader = createAgentEventReader(maxOutputBytes);
     const send = value => child.stdin.write(JSON.stringify(value) + '\n');
     const permissions = interactivePermissions ? createClaudePermissions({
+      scope: options.permissionScope, projectDirectory: options.permissionProjectDirectory,
       store: options.permissionStore, taskId: interaction.taskId, chatId: interaction.chatId, cwd, send, onError: error => requestStop(error),
     }) : null;
     const plainText = [];

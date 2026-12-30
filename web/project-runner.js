@@ -26,9 +26,12 @@ function createProjectRunner({ request, editProject }) {
     const group=document.createElement('textarea');group.rows=3;group.placeholder='每行一条命令，最多 8 条，同时启动';group.setAttribute('aria-label','组合命令');
     for(const [value,label] of Object.entries({command:'普通命令',static:'静态 HTML',web:'Web 项目',backend:'后端服务',android:'Android',group:'组合运行'}))type.append(new Option(label,value));
     type.value=config.type||'command';url.value=config.url||'';group.value=config.type==='group'?config.command:'';
-    row.append(type,url,group);
+    row.append(type,url);
     type.onchange=()=>{
-      url.hidden=type.value!=='web';group.hidden=type.value!=='group';command.hidden=!group.hidden;
+      url.hidden=type.value!=='web';
+      command.hidden=type.value==='group';
+      if (command.hidden) row.append(group);
+      else group.remove();
       command.placeholder=({static:'相对路径，如 index.html',android:'编译安装命令，如 gradlew installDebug',web:'启动命令，如 npm run dev',backend:'服务启动命令'})[type.value]||'例如 npm test';
     };
     type.onchange();
@@ -103,6 +106,10 @@ function createProjectRunner({ request, editProject }) {
     logs.hidden = !snapshot.runId || active;
     logs.setAttribute('aria-expanded', String(!panel.hidden));
     get('assistant-project-run-command-label').textContent = snapshot.command || config?.command || '';
+    if (snapshot.status==='failed' && snapshot.runId && panel.dataset.reported!==snapshot.runId && snapshot.output?.length) {
+      panel.dataset.reported=snapshot.runId;
+      window.taskCenter?.anomaly('项目运行失败',snapshot.name+'\n'+snapshot.output.join('\n'));
+    }
     status.textContent = labels[snapshot.status] || '未运行';
     status.classList.toggle('failed', snapshot.status === 'failed');
     if (panel.hidden || !snapshot.output) return;
@@ -117,7 +124,7 @@ function createProjectRunner({ request, editProject }) {
     clearTimeout(timer);
     const token = ++revision;
     try {
-      const data = await request(endpoint() + '/status' + (panel.hidden ? '?output=0' : ''));
+      const data = await request(endpoint() + '/status' + (panel.hidden && localStorage.getItem('tc-sense')!=='1' ? '?output=0' : ''));
       if (token !== revision) return;
       snapshot = data;
       render();

@@ -35,6 +35,7 @@ const ASSISTANT_COMMANDS = [
   { icon: '◇', title: '智能体配置', detail: '创建智能体与协作编排', href: '#assistant-agents', tool: 'assistant-agents', group: '助手管理', shortcut: 'A' },
   { icon: '⌕', title: '知识记忆', detail: '管理开发规则与项目经验', href: '#development-knowledge', tool: 'development-knowledge', group: '助手管理', shortcut: 'K' },
   { icon: '⌘', title: '本地控制', detail: '在当前页面打开本地控制', href: '#automation', tool: 'automation', group: '智能工具箱', shortcut: 'L' },
+  { icon: '◷', title: '定时任务', detail: '管理定时提醒、规则和工作流', href: '#schedules', tool: 'schedules', group: '智能工具箱', shortcut: '' },
   { icon: '≡', title: '文本工具', detail: '在当前页面打开文本工具和日志分析', href: '#logs', tool: 'logs', group: '智能工具箱', shortcut: 'T' },
   { icon: 'M↓', title: 'MD文档', detail: '在当前页面打开 Markdown 文档工具', href: '#markdown', tool: 'markdown', group: '智能工具箱', shortcut: 'M' },
   { icon: '⌖', title: '网址导航', detail: '在当前页面管理网址导航', href: '#navigation', tool: 'navigation', group: '智能工具箱', shortcut: 'G' },
@@ -60,6 +61,7 @@ for (const command of ASSISTANT_COMMANDS) {
 }
 
 const ASSISTANT_TOOL_LABELS = {
+  schedules:'定时任务',
   git:'Git 改动',issues:'需求看板',preview:'项目预览',
   automation: '本地控制', terminal: '本机终端', qrcode: '二维码生成', logs: '文本工具', markdown: 'MD文档', network: '网络请求', 'file-browser': '本机目录',
   json: 'JSON格式化', timestamp: '时间戳转换', 'android-logcat': 'Android日志', 'android-mirroring': '手机投屏', navigation: '网址导航', favorites: '用户收藏', experiences: '问题沉淀',
@@ -1020,6 +1022,44 @@ function renderAssistantWorkbench() {
   }
 }
 
+function assistantTurnStatus(message) {
+  const outcome = message?.executionTrace?.outcome;
+  if (!message) return 'idle';
+  if (['stopped','disconnected'].includes(outcome)) return 'stopped';
+  return message.role === 'error' || outcome === 'failed' ? 'failed' : 'completed';
+}
+
+function updateTaskSummaryButton() {
+  if (embeddedToolName) return;
+  const chat = activeAssistantChat();
+  const request = assistantRequestStates.get(chat.id);
+  const plan = window.assistantPlans?.current(chat.id);
+  const button = byId('assistant-task-summary-button');
+  const runningPlan = window.assistantPlans?.running(chat.id);
+  const message = chat.messages.findLast(m => m.role === 'assistant' || m.role === 'error');
+  const state = request || runningPlan ? 'running' : plan?.status==='failed' ? 'failed' : assistantTurnStatus(message);
+  const label = {idle:'任务详情', running:'执行中', failed:'执行失败', completed:'任务详情', stopped:'已终止'}[state];
+  if (button.dataset.state !== state) {
+    button.dataset.state = state;
+    button.querySelector('span').textContent = label;
+    button.querySelector('path').setAttribute('d', {
+      idle:'M4 2h12v16H4ZM7 6h6M7 10h6M7 14h4',
+      running:'M10 2a8 8 0 1 0 0.01 0M10 6v4l3 2',
+      completed:'M3 10l5 5 9-10',
+      failed:'M10 2a8 8 0 1 0 0.01 0M10 6v5M10 14h.01',
+      stopped:'M4 4h12v12H4Z',
+    }[state]);
+    button.title='任务详情 · '+({completed:'已完成',idle:'当前会话'}[state] || label);
+  }
+  const timer = button.querySelector('b');
+  timer.hidden = state!=='running';
+  if (!timer.hidden) {
+    const elapsed = request ? Date.now()-request.startedAt : plan.steps.reduce((sum,s)=>sum+(s.elapsedMs||0)+(s.status==='running'?Date.now()-s.startedAt:0),0);
+    const seconds=Math.max(0,Math.floor((elapsed||0)/1000));
+    timer.textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+  }
+}
+
 function assistantTaskSnapshot(chat, latestAssistant, request) {
   const trace = latestAssistant?.executionTrace || null;
   const steps = request?.executionSteps || trace?.steps || [];
@@ -1034,9 +1074,7 @@ function assistantTaskSnapshot(chat, latestAssistant, request) {
     if (file.path) files.set(file.path, { path: file.path, line: 1, action: 'add', status: 'completed', generated: true, generatedFile: file });
   }
   const elapsedMs = request ? Math.max(0, Date.now() - request.startedAt) : Number(trace?.elapsedMs) || 0;
-  const status = request ? '执行中' : !latestAssistant ? '空闲'
-    : latestAssistant.role === 'error' || trace?.outcome === 'failed' ? '失败'
-    : ['stopped', 'disconnected'].includes(trace?.outcome) ? '已终止' : '已完成';
+  const status = request ? '执行中' : {idle:'空闲',failed:'失败',stopped:'已终止',completed:'已完成'}[assistantTurnStatus(latestAssistant)];
   return { chat, request, latestAssistant, trace, steps, files: [...files.values()], elapsedMs, status };
 }
 
@@ -1526,7 +1564,7 @@ function createAssistantToolDrawer() {
 
   function toggleDrawerShortcut(event) {
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.isComposing || event.key.toLowerCase() !== 'j') return;
-    if (!panes.length || !drawer.closest('.assistant-mode') || document.querySelector('dialog[open]') || event.currentTarget.querySelector('dialog[open]')) return;
+    if (!panes.length || !drawer.closest('.assistant-mode') || document.querySelector('dialog[open]') || event.currentTarget.querySelector('dialog[open]:not(.tc-standalone)')) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.repeat) return;
@@ -1722,7 +1760,7 @@ function renderAssistantCommandList(query = '') {
   const list = byId('assistant-command-list');
   if (!list) return;
   const normalized = String(query || '').trim().toLocaleLowerCase();
-  const commands = ASSISTANT_COMMANDS.filter(command => projectToolAvailable(command.tool)).filter(command => !normalized
+  const commands = [...(window.taskCenter?.commands() || []), ...ASSISTANT_COMMANDS.filter(command => projectToolAvailable(command.tool))].filter(command => !normalized
     || `${command.title} ${command.detail}`.toLocaleLowerCase().includes(normalized));
   list.replaceChildren();
   if (!commands.length) {
@@ -1744,6 +1782,7 @@ function renderAssistantCommandList(query = '') {
     button.append(icon, copy, shortcut);
     button.addEventListener('click', () => {
       byId('assistant-command-palette')?.close();
+      if (command.run) return command.run();
       if (command.tool) openAssistantToolDrawer(command.tool);
       else window.location.hash = command.href;
     });
@@ -1786,6 +1825,32 @@ async function deleteAssistantConversation(chat, trigger) {
     byId('assistant-status').textContent = `删除失败：${error.message}`;
     trigger.disabled = false;
   }
+}
+
+async function addClaudeRevokeAction(chatId, menu, trigger) {
+  const url = `/api/assistant/claude-permissions?chatId=${encodeURIComponent(chatId)}`;
+  const status = await request(url).catch(() => null);
+  if (!status?.active || !menu.isConnected) return;
+  const revoke = document.createElement('button');
+  revoke.type = 'button';
+  revoke.setAttribute('role', 'menuitem');
+  revoke.innerHTML = '<span aria-hidden="true">↺</span><span>撤销 Claude 授权</span>';
+  revoke.title = '清除此会话记住的全部 Claude Code 操作权限，后续请求将重新确认';
+  revoke.addEventListener('click', async () => {
+    revoke.disabled = true;
+    try {
+      await request(url, { method: 'DELETE' });
+      assistantConversationMenuChatId = '';
+      renderAssistantConversations();
+      byId('assistant-status').textContent = '已撤销该会话的 Claude Code 授权。';
+    } catch (error) {
+      revoke.disabled = false;
+      await window.siteDialog.alert(error.message, { title: '撤销授权失败', tone: 'danger' });
+    }
+  });
+  menu.style.width = '156px';
+  menu.insertBefore(revoke, menu.lastElementChild);
+  positionAssistantMenu(menu, trigger);
 }
 
 function positionAssistantMenu(menu, trigger) {
@@ -1958,6 +2023,7 @@ function createAssistantConversationRow(chat) {
     menu.append(rename, remove);
     actions.append(menu);
     positionAssistantMenu(menu, more);
+    void addClaudeRevokeAction(chat.id, menu, more);
   }
   row.append(open, actions);
   return row;
@@ -3181,6 +3247,7 @@ function updateAssistantAttachmentControls() {
     byId('assistant-input').placeholder = '补充计划要求，本步结束后暂停并调整后续步骤…';
   }
   byId('plan-button').disabled = historyLoading;
+  updateTaskSummaryButton();
   byId('assistant-skill-toggle').disabled = activeBusy || planBusy;
   byId('assistant-project-select').disabled = activeBusy || planBusy || assistantUploadsInFlight > 0;
   byId('assistant-skill-options').querySelectorAll('input').forEach((input) => { input.disabled = activeBusy || planBusy; });
@@ -3582,6 +3649,7 @@ function createAssistantExecutionTrace(trace, requestState, chat = activeAssista
 }
 
 setInterval(() => {
+  if (byId('assistant-task-summary-button').dataset.state==='running') updateTaskSummaryButton();
   if (!assistantRequestStates.size) return;
   for (const elapsed of document.querySelectorAll('[data-assistant-elapsed]')) {
     const state = assistantRequestStates.get(elapsed.dataset.assistantElapsed);
@@ -3858,7 +3926,7 @@ async function streamAssistantMessage(chatId, text, attachmentIds = [], skillIds
   const response = await fetch('/api/assistant/chat', {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, workbenchState: window.workbench?.snapshot(), requestId: assistantRequestStates.get(chatId)?.requestId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
+    body: JSON.stringify({ chatId, text, attachmentIds, skillIds, projectId, acceptance:assistantRequestStates.get(chatId)?.acceptance, workbenchState: window.workbench?.snapshot(), requestId: assistantRequestStates.get(chatId)?.requestId, ...(assistantTarget === 'project' ? {} : { assistantTarget }) }),
   });
   if (!response.ok) {
     const data = await response.json();
@@ -4144,6 +4212,8 @@ byId('assistant-form').addEventListener('submit', async (event) => {
     status.textContent = '请等待智能体加载完成，或重新选择可用的智能体。';
     return;
   }
+  const acceptance = window.taskCenter?.acceptance(chat.projectId);
+  if (acceptance && !confirm('本轮完成后将在项目目录运行以下验收命令，输出会写入对话。'+(acceptance.repair?'失败后允许智能体修复并重新验收一次。':'')+'\n\n'+acceptance.command))return;
   if(window.workbench?.needsPoint()){
     if(sendButton.dataset.checkpoint)return;
     sendButton.dataset.checkpoint='true';sendButton.disabled=true;
@@ -4161,7 +4231,7 @@ byId('assistant-form').addEventListener('submit', async (event) => {
   chat.updatedAt = new Date().toISOString();
   const initialProgress = '正在处理任务…';
   assistantRequestStates.set(chat.id, {
-    projectId: chat.projectId, requestId,
+    projectId: chat.projectId, requestId, acceptance,
     streamedText: '',
     status: initialProgress,
     progressSteps: [initialProgress],
@@ -4486,7 +4556,9 @@ document.querySelectorAll('[data-assistant-tool-href]').forEach(button => {
 });
 function openAssistantCommandPalette() {
   const dialog = byId('assistant-command-palette');
+  byId('assistant-command-search').value='';
   renderAssistantCommandList();
+  window.taskCenter?.refreshCommands();
   dialog.showModal();
   const input = byId('assistant-command-search');
   input.value = ''; input.focus();
@@ -4708,7 +4780,7 @@ function renderConversations(conversations) {
     select.append(option);
   }
   if (conversations.some((item) => item.conversation === selected)) select.value = selected;
-  byId('send-test').disabled = conversations.length === 0;
+  byId('send-test').disabled = !select.disabled && conversations.length === 0;
 }
 
 function renderDevices(devices) {
@@ -5015,6 +5087,16 @@ byId('simulate-test').addEventListener('click', async () => {
   }
 });
 
+byId('test-target-type').onchange = event => {
+  const recent = event.target.value==='recent';
+  const select=byId('conversation-select'), input=byId('test-target-id');
+  select.disabled=select.parentElement.hidden=!recent;
+  input.disabled=input.parentElement.hidden=recent;
+  input.required=!recent;
+  input.value='';
+  input.placeholder=event.target.value==='group'?'openConversationId':'当前企业的 userId';
+  byId('send-test').disabled=recent && select.options.length<2;
+};
 testForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = byId('send-test');
@@ -5023,10 +5105,15 @@ testForm.addEventListener('submit', async (event) => {
   message.textContent = '发送中…';
   message.className = 'form-message';
   try {
+    const type=byId('test-target-type').value;
+    const value=byId('test-target-id').value.trim();
+    const target=type==='recent'?null:{type,value,robotCode:byId('client-id').value.trim()};
+    if(target && !target.robotCode)throw Error('请先配置本机机器人。');
     await request('/api/send-message', {
       method: 'POST',
       body: JSON.stringify({
-        conversation: byId('conversation-select').value,
+        conversation: target ? '' : byId('conversation-select').value,
+        target,
         text: byId('test-text').value,
         markdown: byId('test-markdown').checked,
       }),

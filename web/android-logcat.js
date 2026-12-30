@@ -96,6 +96,10 @@
     }));
     pending = [];
     const removed = lines.splice(0, Math.max(0, lines.length + entries.length - historyLimit));
+    if (localStorage.getItem('tc-sense')==='1') {
+      const crash=entries.findIndex(e=>/FATAL EXCEPTION|Fatal signal \d+|ANR in /.test(e.text));
+      if(crash>=0)window.taskCenter?.anomaly('Android 崩溃',entries.slice(crash,crash+14).map(e=>e.text).join('\n'));
+    }
     lines.push(...entries);
     const expired = removed.filter(matches).length;
     if (expired) {

@@ -52,6 +52,7 @@ async function start({ mode = 'worker', host = mode === 'central' ? '0.0.0.0' : 
   }
 
   const shutdown = async () => {
+    app.taskCenter.close();
     app.robotDevelopment?.close();
     closeSystemWindows();
     await shutdownAgentProcesses();

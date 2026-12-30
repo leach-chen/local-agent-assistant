@@ -48,6 +48,8 @@
     <script src="/assistant-history.js" defer></script>
     <script src="/project-runner.js" defer></script>
     <script src="/app.js" defer></script>
+    <script src="/task-center.js" defer></script>
+    <link rel="stylesheet" href="/task-center.css">
     <script src="/assistant-plans.js" defer></script>
     <link rel="stylesheet" href="/workbench.css">
     <script src="/workbench.js" defer></script>
@@ -287,9 +289,11 @@
 
           <section class="content-section config-panel robot-config-panel test-section" id="test">
             <div class="section-heading">
-              <div><span class="config-kicker">消息测试</span><h2>发送消息到钉钉会话</h2><p>选择最近收到消息的群聊或单聊，以机器人身份发送自定义内容。</p></div>
+              <div><span class="config-kicker">消息测试</span><h2>发送消息到钉钉会话</h2><p>选择最近会话，或直接指定接收人、群聊。</p></div>
             </div>
             <form id="test-form" class="test-form">
+              <label class="field"><span>接收方式</span><select id="test-target-type"><option value="recent">最近会话</option><option value="user">单聊 · 用户 ID</option><option value="group">群聊 · 群 ID</option></select></label>
+              <label class="field" hidden><span>接收 ID</span><input id="test-target-id" maxlength="256" disabled></label>
               <label class="field">
                 <span>目标会话</span>
                 <select id="conversation-select" name="conversation" required>
@@ -309,7 +313,7 @@
                 </div>
               </div>
             </form>
-            <div class="notice"><span class="notice-icon">i</span><span>会话地址由钉钉在机器人收到消息时提供，并会过期。列表为空时，请先在目标群或单聊里给机器人发一条消息。网页发送的内容会显示为机器人消息。</span></div>
+            <div class="notice"><span class="notice-icon">i</span><span>最近会话地址会过期。使用用户 ID 或群 ID 主动发送无需历史消息，请确保机器人具备发送权限且接收对象在可见范围内。</span></div>
           </section>
 
           <section class="content-section config-panel robot-config-panel ai-card-config-section" id="ai-card-config">
@@ -495,6 +499,7 @@
             <nav class="automation-tabs" role="tablist" aria-label="自动化配置">
               <button class="automation-tab active" id="automation-tab-rules" type="button" role="tab" aria-selected="true" data-automation-tab="rules">本地规则 <span id="rule-count">0</span></button>
               <button class="automation-tab" id="automation-tab-workflows" type="button" role="tab" aria-selected="false" data-automation-tab="workflows">工作流 <span id="workflow-count">0</span></button>
+              <button class="automation-tab" type="button" id="automation-tasks">任务中心</button>
               <button class="automation-tab" id="automation-tab-preview" type="button" role="tab" aria-selected="false" data-automation-tab="preview">匹配测试</button>
             </nav>
 
@@ -518,11 +523,37 @@
           <dialog closedby="closerequest" class="automation-dialog" id="automation-run-dialog" aria-labelledby="automation-run-title">
             <form id="automation-run-form" class="automation-form dialog-form">
               <div class="dialog-heading"><div><h2 id="automation-run-title"></h2><p id="automation-run-target"></p></div></div>
+              <label class="field" id="tc-name-field" hidden><span>提醒名称</span><input id="tc-reminder-name" maxlength="80" placeholder="例如 每日填写工时"></label>
               <label class="field" id="automation-run-field"><span>输入消息（可选）</span><textarea id="automation-run-text" rows="3" maxlength="8000" placeholder="填写本次任务内容或参数"></textarea></label>
+              <div id="task-inputs" class="tc-fields"></div>
+              <div class="tc-line" id="tc-timing">
+                <select aria-label="执行时间" id="tc-repeat"><option value="">立即执行</option><option value="once">指定日期</option><option value="daily">每天</option><option value="weekdays">周一至周五</option><option value="weekly">每周</option><option value="interval">间隔执行</option></select>
+                <input aria-label="日期" id="tc-date" type="date" hidden>
+                <select aria-label="星期" id="tc-day" hidden><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select>
+                <input aria-label="时间" id="tc-time" type="time" value="09:00" hidden>
+                <label hidden>每 <input aria-label="间隔分钟" id="tc-minutes" type="number" min="1" max="43200" value="60"> 分钟</label>
+              </div>
+              <label class="field" id="tc-notify-field" hidden><span>钉钉结果通知</span>
+                <select id="tc-notify"><option value="none">不通知</option><option value="always">每次执行后</option><option value="success">仅执行成功时</option><option value="failure">仅执行失败时</option></select>
+              </label>
+              <div class="field" id="tc-recipient-field" hidden>
+                <span>接收对象</span>
+                <select aria-label="接收方式" id="tc-address-type">
+                  <option value="recent">最近会话</option>
+                  <option value="user">单聊 · 填写用户 ID</option>
+                  <option value="group">群聊 · 填写群 ID</option>
+                  <option value="search">群聊 · 通过 dws 搜索</option>
+                </select>
+                <div class="tc-line" id="tc-group-search" hidden><input id="tc-keyword" aria-label="群名" placeholder="输入群名或留空" maxlength="100"><button class="secondary-button" type="button" id="tc-search-groups">查询群聊</button></div>
+                <select aria-label="接收会话" id="tc-recipient"></select>
+                <input id="tc-address" aria-label="钉钉接收 ID" maxlength="256" hidden>
+                <small id="tc-recipient-help"></small>
+              </div>
               <p id="automation-run-note">确认后将在本机实际执行，结果仅在此显示。取消无法撤销已执行的操作。</p>
               <pre id="automation-run-output" hidden></pre>
               <div class="dialog-actions">
                 <span class="form-message" id="automation-run-status" role="status"></span>
+                <button class="secondary-button" type="button" id="tc-cancel" hidden>取消执行</button>
                 <button class="secondary-button" type="button" id="automation-run-close">取消</button>
                 <button class="primary-button" type="submit" id="automation-run-start">确认执行</button>
               </div>
@@ -536,7 +567,7 @@
               <label class="field"><span>触发短语</span><textarea id="rule-triggers" rows="3" required placeholder="查看项目状态&#10;当前设备环境"></textarea><small>每行一个短语，最多 20 个。</small></label>
               <div class="form-row"><label class="field"><span>匹配方式</span><select id="rule-match-mode"><option value="exact">精确匹配</option><option value="contains">消息包含短语</option></select></label><label class="field"><span>执行目标</span><select id="rule-action-type"><option value="command">自定义命令行</option><option value="reply">回复固定文本</option><option value="workflow">工作流</option><option value="http">调用HTTP接口</option><option value="local">内置本地能力</option></select></label></div>
               <label class="field" id="rule-local-field"><span>内置本地能力</span><select id="rule-capability"><option value="system.info">本机环境信息</option><option value="git.status">项目 Git 概况（只读）</option></select></label>
-              <label class="field" id="rule-local-directory-field" hidden><span>Git 仓库目录</span><input id="rule-local-directory" type="text" maxlength="2048" placeholder="填写仓库绝对路径，例如 C:\\Projects\\app"><small>仅读取当前分支和工作区变更，不会修改仓库。</small></label>
+              <label class="field" id="rule-local-directory-field" hidden><span>Git 仓库目录</span><input id="rule-local-directory" type="text" maxlength="2048" placeholder="填写仓库绝对路径，例如 C:\\Projects\\app"><small>仅读取仓库信息，不会修改文件。</small></label>
               <div class="http-action-fields" id="rule-http-fields" hidden></div>
               <label class="field" id="rule-reply-field" hidden><span>回复文本</span><textarea id="rule-reply-text" rows="5" maxlength="4000" placeholder="输入命中规则后发送给用户的固定文本"></textarea><small>命中规则后将把这段文本回复到原钉钉会话。</small></label>
               <div class="custom-command-fields" id="rule-command-fields" hidden><label class="field"><span>命令行命令</span><textarea id="rule-command-line" rows="4" maxlength="4096" placeholder="例如：git status --short&#10;或：scrcpy"></textarea><small>支持当前系统命令行的管道和组合语法。</small></label><label class="field"><span>运行方式</span><select id="rule-command-run-mode"><option value="background" selected>后台启动后立即回复</option><option value="wait">等待命令执行完成</option></select><small>投屏、开发服务器等持续运行的程序请选择“后台启动”，程序不会在 30 秒后被关闭。</small></label><div class="command-warning">命令会以运行服务的当前用户权限执行。请只配置可信命令，并确认机器人配置中的授权工号正确。</div></div>
@@ -549,6 +580,7 @@
               <div class="dialog-heading"><div><h2 id="workflow-dialog-title">新建工作流</h2><p>按顺序添加本地能力、HTTP 请求或智能体步骤。</p></div><button class="dialog-close" type="button" data-close-dialog="workflow-dialog" aria-label="关闭">×</button></div>
               <input id="workflow-id" type="hidden">
               <label class="field"><span>工作流名称</span><input id="workflow-name" maxlength="80" required placeholder="例如：检查并分析项目状态"></label>
+              <details class="tc-params"><summary>运行参数（可选）</summary><p>每行写一个参数名或 名称=默认值，必填参数在名称前加 *。在提示词、HTTP 请求头、查询参数或正文中用 {{param.名称}} 引用。请勿填写密钥。</p><textarea id="tc-params" rows="3" placeholder="环境=测试&#10;*版本号"></textarea></details>
               <div class="workflow-step-heading"><span>执行步骤</span><button class="secondary-button" id="add-workflow-step" type="button">＋ 添加步骤</button></div>
               <p class="workflow-data-flow-hint">后续步骤可使用前序结果：智能体会自动收到紧邻上一步的结果；HTTP 请求可在查询参数、请求头或请求体中用 <code>{{step1}}</code> 至 <code>{{step10}}</code> 引用指定步骤（不能放在 URL 中）。可用“响应路径”提取 HTTP 返回值中的字段。本地动作不接收输入。</p>
               <div class="workflow-steps" id="workflow-steps"></div>
@@ -585,15 +617,16 @@
                     </div>
                     <div id="project-run-menu" hidden>
                       <div id="project-run-options"></div>
+                      <button type="button" id="tc-accept">设置自动验收</button>
                       <button id="project-run-edit" type="button">编辑运行配置</button>
                     </div>
                     <button id="assistant-project-run-stop" type="button" title="停止运行" aria-label="停止运行" hidden>■</button>
                     <button id="project-run-logs" type="button" title="查看运行日志" aria-controls="assistant-project-run-panel" hidden>日志</button>
                   </div>
+                  <button type="button" id="task-center-open" title="任务中心 · Ctrl / ⌘ K 打开快捷操作"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 5v5l3 2"/></svg><span>任务中心</span></button>
                   <button id="workbench-more" type="button" title="更多操作" aria-label="更多操作" aria-controls="workbench-secondary" aria-expanded="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path stroke-width="3" d="M4 10h.1M10 10h.1M16 10h.1"/></svg></button>
                   <div id="workbench-secondary">
                     <button type="button" id="workbench-terminal" title="打开终端" aria-label="终端"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="m5 7 3 3-3 3m5 0h5"/></svg><span>终端</span></button>
-                    <button type="button" id="assistant-task-summary-button" title="任务详情" aria-label="任务详情"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="2" width="14" height="16" rx="2"/><path d="M6 6h8M6 10h8M6 14h5"/></svg><span>任务详情</span></button>
                     <button type="button" id="assistant-exit-workbench" title="打开系统设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3.5 10 2h4l.5 2.5 2 .9 2.3-1.2 2.1 3.6-1.9 1.7v5l1.9 1.7-2.1 3.6-2.3-1.2-2 .9L14 22h-4l-.5-2.5-2-.9-2.3 1.2-2.1-3.6L5 14.5v-5L3.1 7.8l2.1-3.6 2.3 1.2 2-.9Z"/><circle cx="12" cy="12" r="3.3"/></svg><span>设置</span></button>
                     <button id="assistant-tool-restore" type="button" aria-controls="assistant-tool-drawer" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span>展开工具</span></button>
                   </div>
@@ -622,6 +655,15 @@
                     <label class="assistant-project-picker"><span aria-hidden="true">▱</span><span class="visually-hidden">当前项目</span><select id="assistant-project-select" title="选择当前会话所属项目"><option value="">未归属</option></select></label>
                     <label class="assistant-project-picker"><span class="visually-hidden">当前智能体或协作编排</span><select id="assistant-target-select" aria-label="当前智能体或协作编排"><option value="project">通用助手</option></select></label>
                     <span class="assistant-project-branch" id="assistant-project-branch" hidden><span aria-hidden="true">⑂</span><span></span></span>
+                    <div class="assistant-project-actions assistant-chat-actions">
+                      <button id="plan-button" type="button" title="创建或查看本次会话的开发计划" aria-label="开发计划">
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 5 1.5 1.5L6 3.5M9 5h9M2 11l1.5 1.5L6 9.5M9 11h9M3 16h2m4 0h9"/></svg><span>开发计划</span>
+                      </button>
+                      <button type="button" id="assistant-task-summary-button" title="任务详情" aria-label="任务详情">
+                        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM6 6h8M6 10h8M6 14h5"/></svg>
+                        <span>任务详情</span><b hidden></b>
+                      </button>
+                    </div>
                     <div class="assistant-project-actions" id="assistant-project-actions" hidden>
                       <button type="button" id="assistant-project-git" title="Git 改动" aria-label="Git 改动" hidden>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7v10M19 17V7M8 12h8M12 8v8"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="19" r="2"/></svg>
@@ -641,7 +683,6 @@
                     <div class="assistant-composer-tools">
                       <button class="assistant-attach-button" id="assistant-attach" type="button" title="添加图片或文件，每条消息最多 20 个附件，合计不超过 50 MB"><span aria-hidden="true">＋</span>附件</button>
                       <button class="assistant-skill-button" id="assistant-skill-toggle" type="button" title="选择当前会话使用的 Skill"><span aria-hidden="true">◇</span><span id="assistant-skill-label">Skill</span></button>
-                      <button class="assistant-skill-button" id="plan-button" type="button" title="创建或查看本次会话的开发计划"><span aria-hidden="true">☷</span>计划</button>
                       <span class="assistant-status" id="assistant-status" role="status" aria-live="polite"></span>
                       <button class="log-text-button" id="assistant-history-retry" type="button" hidden>重试保存</button>
                     </div>

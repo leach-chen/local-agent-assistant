@@ -167,8 +167,21 @@ class Checkpoints {
     }
     const entry = point.entries.find((e) => e.name === body.name);
     if (!entry) throw new Error('检查点没有该文件');
-    const current = await readText(root, entry.name);
+    let missing = false;
+    const current = await readText(root, entry.name).catch(e=>{
+      if(e.code !== 'ENOENT')throw e;
+      missing=true;
+      return '';
+    });
     if (body.action === 'restore') {
+      if (missing) {
+        if (body.expected !== 'missing') throw Error('文件在查看差异后已发生变化，请重新核对');
+        const file = relativeFile(root, entry.name);
+        const parent = path.dirname(file);
+        if (path.relative(parent,await fs.realpath(parent))) throw Error('不支持链接目录');
+        await fs.writeFile(file,entry.before,{mode:0o600,flag:'wx'});
+        return {ok:true};
+      }
       if (digest(current) !== body.expected) throw new Error('文件在查看差异后已发生变化，请重新核对');
       const file = await checked(root, entry.name);
       const stat = await fs.lstat(file);
@@ -188,7 +201,7 @@ class Checkpoints {
       await fs.writeFile(path.join(dir, 'before'), entry.before);
       await fs.writeFile(path.join(dir, 'after'), current);
       return {
-        expected: digest(current),
+        expected: missing ? 'missing' : digest(current),
         diff: (
           await git(dir, 'diff', '--no-index', '--no-ext-diff', '--no-textconv', '--', 'before', 'after')
         ).slice(0, 180000),

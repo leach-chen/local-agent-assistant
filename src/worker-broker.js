@@ -226,7 +226,8 @@ class WorkerBroker {
         if (this.developmentNotices.has(message.id)) throw new Error('该通知正在发送');
         this.developmentNotices.add(message.id);
         try {
-          await this.responder.notifyDevelopment(relay.context, message.content);
+          const title = ['定时提醒','定时任务完成','定时任务失败'].includes(message.title) ? message.title : undefined;
+          await this.responder.notifyDevelopment(relay.context, message.content, title);
           const current = this.store.db.prepare("SELECT value FROM robot_development WHERE profile='central' AND id=?").get(message.relay.id);
           const prior = current ? JSON.parse(current.value).notices || [] : [];
           relay.notices = [...new Set([...prior, message.id])].slice(-100);

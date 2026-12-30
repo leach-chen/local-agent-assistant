@@ -37,6 +37,7 @@
     actions.append(button(label, handler, primary ? 'primary-button' : 'secondary-button'));
   }
   function paintStrip() {
+    updateTaskSummaryButton();
     const p = plan();
     strip.hidden = !p;
     if (!p) return;
@@ -402,6 +403,6 @@
   get('plan-button').onclick = get('plan-open').onclick = open;
   get('plan-close').onclick = () => dialog.close();
   dialog.onclose = () => { generation++; editing = false; };
-  window.assistantPlans = { open, activate, running, supplement, resume, refresh, badge, has: id => Boolean(cache.get(id)?.plan) };
+  window.assistantPlans = { open, activate, running, supplement, resume, refresh, badge, current: id => cache.get(id)?.plan, has: id => Boolean(cache.get(id)?.plan) };
   activate(activeAssistantChat());
 })();

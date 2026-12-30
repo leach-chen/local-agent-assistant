@@ -477,6 +477,7 @@ networkById('network-send-form').addEventListener('submit', async (event) => {
       method: 'POST', body: JSON.stringify(config),
     });
     networkState.result = result;
+    if(!result.ok)window.taskCenter?.anomaly('网络请求异常',config.method+' '+config.url.split('?')[0]+' HTTP '+result.status+'\n'+String(result.body).slice(0,1500));
     networkById('network-response-status').textContent = `${result.status} ${result.statusText || ''}`.trim();
     networkById('network-response-status').className = result.ok ? 'success' : 'failure';
     networkById('network-response-duration').textContent = `${result.durationMs} ms`;
@@ -488,6 +489,7 @@ networkById('network-send-form').addEventListener('submit', async (event) => {
     clearNetworkResponse();
     networkById('network-response-status').textContent = '请求失败';
     networkById('network-response-status').className = 'failure';
+    window.taskCenter?.anomaly('网络请求异常',error.message);
     networkById('network-response-body').textContent = error.message;
     setNetworkNotice(error.message, true);
   } finally {

@@ -4,7 +4,7 @@ const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const RESERVED_HEADERS = new Set(['connection', 'content-length', 'host', 'transfer-encoding']);
 const SAVED_SECRET = '••••••••';
 const SECRET_KEY = /authorization|token|secret|api[-_]?key|cookie|credential|password/i;
-const TOKEN_PATTERN = /\{\{(message|messageArgs|staffId|sender|step[1-9]|step10)\}\}/g;
+const TOKEN_PATTERN = /\{\{(message|messageArgs|staffId|sender|param\.[^{}]+|step[1-9]|step10)\}\}/g;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -71,6 +71,7 @@ function normalizeHttpAction(candidate) {
 function interpolate(value, input, previousResults) {
   if (typeof value === 'string') {
     return value.replace(TOKEN_PATTERN, (token, key) => {
+      if (key.startsWith('param.')) return input.params?.[key.slice(6)] ?? '';
       if (key === 'message') return input.text || '';
       if (key === 'messageArgs') return input.messageArgs || '';
       if (key === 'staffId') return input.senderStaffId || '';

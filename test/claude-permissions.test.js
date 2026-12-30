@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createClaudePermissions } = require('../src/claude-permissions');
+const { createClaudePermissions, hasClaudePermissions, clearClaudePermissions } = require('../src/claude-permissions');
 const { ExecutionStore } = require('../src/execution-store');
 const { ExecutionEngine } = require('../src/execution-engine');
 const { createMcpInvocation } = require('../src/builtin-mcp-registry');
@@ -40,6 +40,10 @@ test('Claude gets only selected Skill roots, including paths with spaces', async
   assert.deepEqual(args.slice(args.indexOf('--add-dir') + 1), [fs.realpathSync(skills[0].path)]);
   assert.deepEqual(calls[1].mcpContext.allowedDirectories, []);
   assert.equal(calls[0].permissionStore, store);
+  assert.ok(calls[0].permissionScope);
+  assert.deepEqual(calls[0].permissionScope, calls[1].permissionScope);
+  await engine.assistantChat('test', chatId, { robotRequest: true }, { taskId });
+  assert.equal(calls[2].permissionScope, null);
   assert.ok(buildArgs('claude', '', 'test', '', false, [], { interactivePermissions: true }).includes('--permission-prompt-tool'));
   assert.ok(!buildArgs('claude', '', 'test', '', false, [], { interactivePermissions: true, readOnly: true }).includes('--permission-prompt-tool'));
 });
@@ -47,7 +51,7 @@ test('Claude gets only selected Skill roots, including paths with spaces', async
 test('Claude permission cards only approve the original input once and handle denial and cancellation', { timeout: 6000 }, async t => {
   const { store, dir } = fixture(t);
   const replies = [];
-  const bridge = createClaudePermissions({ store, chatId, taskId, cwd: dir,
+  const bridge = createClaudePermissions({ store, chatId, taskId, cwd: dir, scope: 'test',
     send: message => replies.push(message.response), onError: assert.fail });
   t.after(() => bridge.close());
   const input = { command: 'node example.js' };
@@ -67,10 +71,76 @@ test('Claude permission cards only approve the original input once and handle de
   while (replies.length < 2) await new Promise(resolve => setTimeout(resolve, 50));
   assert.deepEqual(replies[0], { subtype: 'success', request_id: 'one', response: { behavior: 'allow', updatedInput: input } });
   assert.equal(replies[1].response.behavior, 'deny');
+  assert.equal(hasClaudePermissions(store, chatId), false);
   request('four');
   bridge.close();
   assert.equal(store.listAssistantInteractions({ taskId, status: 'pending' }).length, 0);
   const events = readAgentEvents(JSON.stringify({ type: 'result', result: 'done', permission_denials: [{ tool_name: 'Bash' }] }));
   assert.equal(events.permissionDenied, true);
   assert.deepEqual(events.deniedTools, ['Bash']);
+});
+
+function sessionFixture(t) {
+  const { store, dir } = fixture(t);
+  const cwd = path.join(dir, 'project');
+  fs.mkdirSync(cwd);
+  let sequence = 0;
+  async function turn(tool, input, choice, overrides = {}) {
+    const context = { store, chatId, taskId: taskId + ++sequence, cwd, projectDirectory: cwd, scope: 'profile', ...overrides };
+    let resolveAnswer;
+    const answer = new Promise(resolve => { resolveAnswer = resolve; });
+    const bridge = createClaudePermissions({ ...context, send: message => resolveAnswer(message.response.response), onError: assert.fail });
+    try {
+      bridge.consume({ type: 'control_request', request_id: 'req', request: { subtype: 'can_use_tool', tool_name: tool, input } });
+      const [card] = store.listAssistantInteractions({ taskId: context.taskId, status: 'pending' });
+      if (choice === 'prompt') { assert.ok(card); return card; }
+      if (choice) {
+        assert.ok(card?.options.some(option => option.id === choice));
+        store.respondAssistantInteraction(card.id, context.chatId, { choiceId: choice });
+      } else assert.equal(card, undefined);
+      assert.deepEqual(await answer, { behavior: 'allow', updatedInput: input });
+      return card;
+    } finally { bridge.close(); }
+  }
+  return { store, dir, cwd, turn };
+}
+
+test('Claude remembers exact Bash only for the same conversation, scope, cwd and parameters until revoked', { timeout: 6000 }, async t => {
+  const { store, dir, turn } = sessionFixture(t);
+  const input = { command: 'cp report.html report-copy.html && echo done', timeout: 5000 };
+  await turn('Bash', input, 'allow-session');
+  assert.ok(hasClaudePermissions(store, chatId));
+  await turn('Bash', { timeout: 5000, command: input.command, description: 'another turn' });
+  await turn('Bash', { ...input, command: input.command + ' && echo extra' }, 'prompt');
+  await turn('Bash', { ...input, timeout: 10000 }, 'prompt');
+  for (const overrides of [{ chatId: chatId + '2' }, { cwd: dir }, { scope: 'profile-2' }, { scope: null }]) {
+    await turn('Bash', input, 'prompt', overrides);
+  }
+  for (const [tool, args] of [['Bash', { ...input, dangerouslyDisableSandbox: true }], ['mcp__other', input]]) {
+    const card = await turn(tool, args, 'prompt');
+    assert.deepEqual(card.options.map(item => item.id), ['allow', 'deny']);
+  }
+  clearClaudePermissions(store, chatId);
+  await turn('Bash', input, 'prompt');
+});
+
+test('Claude file grants distinguish tool, immediate project directory, linked paths and external files', { timeout: 6000 }, async t => {
+  const { store, dir, cwd, turn } = sessionFixture(t);
+  fs.mkdirSync(path.join(cwd, 'sub'));
+  const outside = path.join(dir, 'external.txt');
+  fs.writeFileSync(outside, 'external');
+  fs.linkSync(outside, path.join(cwd, 'linked.txt'));
+  const file = name => ({ file_path: path.join(cwd, name) });
+  await turn('Read', file('a.md'), 'allow-session');
+  await turn('Read', file('b.md'));
+  await turn('Edit', file('a.md'), 'prompt');
+  for (const name of ['sub/a.md', '.env', 'linked.txt', 'secret.key']) await turn('Read', file(name), 'prompt');
+  await turn('Read', file('a.md'), 'prompt', { projectDirectory: '' });
+  const external = { file_path: path.join(dir, 'other.txt') };
+  await turn('Read', external, 'allow-session');
+  await turn('Read', external);
+  await turn('Read', { file_path: outside }, 'prompt');
+  new ExecutionEngine({ store }).resetAssistantChat(chatId);
+  assert.equal(hasClaudePermissions(store, chatId), false);
+  await turn('Read', file('a.md'), 'prompt');
 });

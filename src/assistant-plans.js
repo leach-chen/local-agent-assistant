@@ -161,7 +161,7 @@ class AssistantPlans {
     } else check(action === 'run' && ['draft','paused'].includes(plan.status), '当前无法开始执行');
     const controller = new AbortController();
     const taskId = 'plan-' + randomUUID();
-    const task = { chatId: id, controller, plan, progress: null };
+    const task = { chatId: id, startedAt:Date.now(), controller, plan, progress: null };
     plan.status = 'running'; plan.notice = ''; plan.taskId = taskId; plan.pauseAfterReview = false;
     plan.target = chat.assistantTarget || 'project';
     plan.skillIds = chat.skillIds || [];

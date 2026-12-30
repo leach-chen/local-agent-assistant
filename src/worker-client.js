@@ -254,7 +254,7 @@ class WorkerClient {
     }));
   }
 
-  notifyDevelopment(relay, content, id) {
+  notifyDevelopment(relay, content, id, title) {
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('中央服务尚未连接'));
     if (this.developmentReplies.has(id)) return Promise.reject(new Error('该通知正在发送'));
@@ -262,7 +262,7 @@ class WorkerClient {
       const timer = setTimeout(() => { this.developmentReplies.delete(id); reject(new Error('中央服务通知超时')); }, 20000);
       timer.unref?.();
       this.developmentReplies.set(id, { socket, resolve, reject, timer });
-      socket.send(JSON.stringify({ type: 'development-notify', relay, content, id }));
+      socket.send(JSON.stringify({ type: 'development-notify', relay, content, id, title }));
     });
   }
 }

@@ -61,10 +61,12 @@ function handleAgentConfigEdit(event) {
   setAgentConfigDirty(true);
 }
 
+const localCapabilities = {'system.info':'本机环境信息','system.resources':'CPU 与内存概况','android.devices':'Android 设备列表','git.status':'项目 Git 概况（只读）','git.log':'最近 10 条提交','git.diff':'Git 改动统计'};
+autoById('rule-capability').replaceChildren(...Object.entries(localCapabilities).map(([id,label])=>new Option(label,id)));
+function localSummary(a) { return localCapabilities[a.capability]+(a.directory ? ' · '+a.directory : ''); }
+
 function actionLabel(action) {
-  if (action.type === 'local') return action.capability === 'git.status'
-    ? `本地能力：项目 Git 概况（${action.directory}）`
-    : '本地能力：本机环境信息';
+  if (action.type === 'local') return '本地能力：'+localSummary(action);
   if (action.type === 'command') {
     const runMode = action.runMode === 'background' ? '后台启动' : '等待完成';
     return `自定义命令行（${runMode}）：${action.commandLine || [action.command, ...(action.args || [])].join(' ')}`;
@@ -105,80 +107,19 @@ function addRunAction(parent, kind, entry) {
   if (button.disabled) button.title = entry.enabled ? '本机执行功能已停用' : '请先启用此项';
 }
 
-async function runAutomationEntry(body, signal, onStep) {
-  const response = await fetch('/api/automation/run', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
-  });
-  if (!response.ok) throw new Error((await response.json()).error || '执行请求失败');
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let pending = '';
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) throw new Error('连接已断开，未收到执行结果');
-    const lines = (pending + value).split('\n');
-    pending = lines.pop();
-    for (const line of lines) {
-      const event = JSON.parse(line);
-      if (event.type === 'step') onStep(event);
-      if (event.type === 'error') throw new Error(event.text);
-      if (event.type === 'result') return event.text;
-    }
-  }
+function openAutomationRun(kind,entry) {
+  window.taskCenter.run(kind,entry);
 }
 
-function openAutomationRun(kind, entry) {
-  const dialog = autoById('automation-run-dialog');
-  const start = autoById('automation-run-start');
-  const close = autoById('automation-run-close');
-  const field = autoById('automation-run-field');
-  const input = autoById('automation-run-text');
-  const output = autoById('automation-run-output');
-  const background = entry.action?.runMode === 'background';
-  let controller;
-  autoById('automation-run-title').textContent = `立即执行 · ${entry.name}`;
-  autoById('automation-run-target').textContent = entry.action ? actionLabel(entry.action) : `工作流 · 共 ${entry.steps.length} 步`;
-  field.hidden = !!entry.action && !['http', 'workflow'].includes(entry.action.type);
-  input.value = entry.triggers?.[0] || '';
-  output.hidden = true;
-  output.textContent = '';
-  setFormMessage('automation-run-status', '');
-  start.hidden = false;
-  close.textContent = '取消';
-  close.onclick = () => controller ? controller.abort() : dialog.close();
-  dialog.oncancel = event => { if (controller) event.preventDefault(); };
-  autoById('automation-run-form').onsubmit = async event => {
-    event.preventDefault();
-    if (start.hidden) return;
-    controller = new AbortController();
-    field.hidden = start.hidden = true;
-    close.hidden = background;
-    close.textContent = '取消执行';
-    setFormMessage('automation-run-status', background ? '正在后台启动…' : '正在执行…');
-    let failedStep = '';
-    try {
-      const result = await runAutomationEntry({ kind, id: entry.id, text: input.value }, controller.signal, step => {
-        if (step.status === 'running') setFormMessage('automation-run-status', step.title);
-        if (step.status === 'failed') failedStep = step.title;
-      });
-      output.textContent = result || '执行成功，没有输出。';
-      output.hidden = false;
-      setFormMessage('automation-run-status', background ? '已在后台启动' : '执行完成');
-    } catch (error) {
-      if (controller.signal.aborted) {
-        setFormMessage('automation-run-status', '已请求取消');
-      } else {
-        output.textContent = error.message;
-        output.hidden = false;
-        setFormMessage('automation-run-status', failedStep ? `${failedStep}失败` : '执行失败', true);
-      }
-    } finally {
-      controller = null;
-      close.hidden = false;
-      close.textContent = '关闭';
-      close.focus();
-    }
-  };
-  dialog.showModal();
+function automationMeta(kind,entry) {
+  const meta=document.createElement('div');
+  meta.className='automation-meta';
+  const state=document.createElement('span');
+  state.className='automation-state'+(entry.enabled?' enabled':'');
+  state.textContent=entry.enabled?'已启用':'已停用';
+  meta.append(state);
+  window.taskCenter?.addScheduleButton(meta,kind,entry);
+  return meta;
 }
 
 async function renderModelOptions(agent, value = '') {
@@ -308,10 +249,7 @@ function renderRules() {
     trigger.textContent = `${rule.matchMode === 'contains' ? '包含匹配' : '精确匹配'} · ${rule.triggers.join(' / ')}`;
     const target = document.createElement('p');
     target.textContent = actionLabel(rule.action);
-    const state = document.createElement('span');
-    state.className = `automation-state${rule.enabled ? ' enabled' : ''}`;
-    state.textContent = rule.enabled ? '已启用' : '已停用';
-    card.append(head, trigger, target, state);
+    card.append(head, trigger, target, automationMeta('rules',rule));
     list.append(card);
   }
 }
@@ -344,7 +282,7 @@ function renderWorkflows() {
     head.append(title, actions);
     const steps = document.createElement('p');
     steps.textContent = workflow.steps.map((step, index) => {
-      if (step.type === 'local') return `${index + 1}. ${step.capability === 'git.status' ? `Git 概况：${step.directory}` : '本机环境信息'}`;
+      if (step.type === 'local') return (index+1)+'. '+localSummary(step);
       if (step.type === 'http') return `${index + 1}. HTTP：${step.method} ${step.url}`;
       if (step.type === 'assistant') {
         const target = automationData.assistantTargets?.find((item) => item.id === step.assistantTarget);
@@ -352,10 +290,7 @@ function renderWorkflows() {
       }
       return `${index + 1}. 智能体：${step.prompt}`;
     }).join('\n');
-    const state = document.createElement('span');
-    state.className = `automation-state${workflow.enabled ? ' enabled' : ''}`;
-    state.textContent = workflow.enabled ? '已启用' : '已停用';
-    card.append(head, steps, state);
+    card.append(head, steps, automationMeta('workflows',workflow));
     list.append(card);
   }
   const select = autoById('rule-workflow');
@@ -816,6 +751,7 @@ async function loadAutomation() {
     renderSettings();
     renderRules();
     renderWorkflows();
+    window.taskCenter?.refreshSchedules();
     await loadSessionTargets();
     return true;
   } catch (error) {
@@ -982,7 +918,7 @@ async function saveAiCardSettings(event) {
 function setActionFields() {
   const type = autoById('rule-action-type').value;
   autoById('rule-local-field').hidden = type !== 'local';
-  const localNeedsDirectory = type === 'local' && autoById('rule-capability').value === 'git.status';
+  const localNeedsDirectory = type === 'local' && autoById('rule-capability').value.startsWith('git.');
   autoById('rule-local-directory-field').hidden = !localNeedsDirectory;
   autoById('rule-local-directory').required = localNeedsDirectory;
   autoById('rule-http-fields').hidden = type !== 'http';
@@ -1197,7 +1133,7 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
   const capability = document.createElement('select');
   capability.className = 'workflow-step-capability';
   capability.setAttribute('aria-label', '本地能力');
-  for (const [value, label] of [['system.info', '本机环境信息'], ['git.status', '项目 Git 概况（只读）']]) {
+  for (const [value, label] of Object.entries(localCapabilities)) {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = label;
@@ -1226,7 +1162,7 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
   httpFields.classList.add('workflow-http-fields');
   const update = () => {
     capability.hidden = type.value !== 'local';
-    localDirectory.hidden = type.value !== 'local' || capability.value !== 'git.status';
+    localDirectory.hidden = type.value !== 'local' || !capability.value.startsWith('git.');
     localDirectory.required = !localDirectory.hidden;
     prompt.hidden = !['agent', 'assistant'].includes(type.value);
     prompt.placeholder = type.value === 'assistant' ? '说明这次调用协作编排要完成的任务' : '描述智能体要完成的任务';
@@ -1238,12 +1174,27 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
   type.addEventListener('change', update);
   capability.addEventListener('change', update);
   fields.append(capability, localDirectory, prompt, target, httpFields);
+  const options = document.createElement('details');
+  options.className='tc-params';
+  options.innerHTML='<summary>条件与重试</summary><div class="tc-line"><input aria-label="判断来源" placeholder="step1 / message / param.环境"><select aria-label="判断关系"><option value="contains">包含</option><option value="excludes">不包含</option><option value="equals">等于</option><option value="passed">执行成功</option><option value="failed">执行失败</option></select><input aria-label="比较值" placeholder="比较值"></div><div class="tc-line"><label>失败重试 <input type="number" min="0" max="3"> 次</label><label><input type="checkbox">失败后继续</label></div><p>来源留空则始终执行。重试会重复调用，请确认操作可安全重复。</p>';
+  const [source,op,value,retries,cont] = options.querySelectorAll('input,select');
+  source.value=step.condition?.source || '';
+  op.value=step.condition?.op || 'contains';
+  value.value=step.condition?.value || '';
+  retries.value=step.retries || 0;
+  cont.checked=!!step.continueOnError;
+  op.onchange=()=>value.hidden=['failed','passed'].includes(op.value);
+  op.onchange();
+  options.open=!!(step.condition||step.retries||step.continueOnError);
+  row.optionsData=()=>({condition:source.value.trim()?{source:source.value.trim(),op:op.value,value:value.value}:undefined,retries:Number(retries.value),continueOnError:cont.checked});
+  fields.append(options);
   row.append(type, remove, fields);
   update();
   autoById('workflow-steps').append(row);
 }
 
 function editWorkflow(workflow) {
+  autoById('tc-params').value=(workflow.parameters||[]).map(p=>(p.required?'*':'')+p.name+'='+p.value).join('\n');
   autoById('workflow-id').value = workflow.id;
   autoById('workflow-name').value = workflow.name;
   autoById('workflow-steps').replaceChildren();
@@ -1256,15 +1207,19 @@ function editWorkflow(workflow) {
 function workflowPayload(extra = {}) {
   const steps = [...document.querySelectorAll('.workflow-step')].map((row) => {
     const type = row.querySelector('.workflow-step-type').value;
-    if (type === 'local') return { type, capability: row.querySelector('.workflow-step-capability').value, directory: row.querySelector('.workflow-step-directory').value.trim() };
-    if (type === 'assistant') return { type, assistantTarget: row.querySelector('.workflow-step-assistant-target').value, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
-    if (type === 'http') return { type, ...readHttpFields(row.querySelector('.workflow-http-fields')) };
-    return { type, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
+    if (type === 'local') return { ...row.optionsData(),type, capability: row.querySelector('.workflow-step-capability').value, directory: row.querySelector('.workflow-step-directory').value.trim() };
+    if (type === 'assistant') return { ...row.optionsData(),type, assistantTarget: row.querySelector('.workflow-step-assistant-target').value, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
+    if (type === 'http') return { ...row.optionsData(),type, ...readHttpFields(row.querySelector('.workflow-http-fields')) };
+    return { ...row.optionsData(),type, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
   });
   return {
     id: autoById('workflow-id').value || undefined,
     name: autoById('workflow-name').value.trim(),
-    enabled: true,
+    enabled: automationData.workflows.find(w=>w.id===autoById('workflow-id').value)?.enabled ?? true,
+    parameters:autoById('tc-params').value.split('\n').map(s=>s.trim()).filter(Boolean).map(s=>{
+      const [name,...rest]=s.split('=');
+      return {name:name.replace(/^\*/,'').trim(),value:rest.join('='),required:name.startsWith('*')};
+    }),
     steps,
     ...extra,
   };
@@ -1426,6 +1381,7 @@ autoById('new-rule').addEventListener('click', () => {
   autoById('rule-name').focus();
 });
 autoById('new-workflow').addEventListener('click', () => {
+  autoById('tc-params').value='';
   autoById('workflow-form').reset();
   autoById('workflow-id').value = '';
   autoById('workflow-steps').replaceChildren();
