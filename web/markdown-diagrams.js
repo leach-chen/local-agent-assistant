@@ -1,7 +1,29 @@
 (() => {
   'use strict';
+  // Some editors replace table separators with full-width bars and long dashes.
+  // Run inside the block lexer so fenced and indented code stays literal.
+  window.marked?.use({ extensions: [{
+    name: 'localizedTable', level: 'block',
+    tokenizer(source) {
+      const head = /^ {0,3}[|｜][^\n]*\n( {0,3}[|｜][|｜:：—–－\- \t]+)(?:\n|$)/.exec(source);
+      if (!head || !/[｜：—–－]/.test(head[1])) return;
+      const body = /^(?: {0,3}[|｜][^\n]*(?:\n|$))*/.exec(source.slice(head[0].length))[0];
+      const raw = head[0] + body;
+      const normalized = (head[0].replace(head[1], line => line.replace(/[—–－]/g, '-').replaceAll('：', ':')) + body).replaceAll('｜', '|');
+      const token = this.lexer.tokenizer.table(normalized);
+      if (token) return { ...token, raw: raw.slice(0, token.raw.length) };
+    },
+  }] });
   let sequence = 0, chain = Promise.resolve();
   function render(container, changed = () => {}) {
+    for (const table of container.querySelectorAll('table')) {
+      if (table.parentElement.classList.contains('md-table-scroll')) continue;
+      const wrap = document.createElement('div');
+      wrap.className = 'md-table-scroll';
+      wrap.tabIndex = 0;
+      table.replaceWith(wrap);
+      wrap.append(table);
+    }
     window.MarkdownMath?.render(container, changed);
     if (!window.mermaid) return Promise.resolve();
     const diagrams = [...container.querySelectorAll('pre > code.language-mermaid')].slice(0, 20).map(code => {

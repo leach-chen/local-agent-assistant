@@ -26,3 +26,16 @@
 .tc-standalone .tc-tabs button:nth-child(3) {margin-left:auto;background:var(--theme-text-teal,#08786f);color:var(--theme-surface,#fff)}
 #tc-recipient-field {min-width:0}
 #tc-recipient-field select {width:100%;min-width:0}
+.tc-group {min-width:0;overflow-wrap:anywhere}
+.tc-group summary {cursor:pointer;padding:9px 12px;border-radius:6px;background:var(--theme-surface-muted,#f0f5f5);font-weight:600;font-size:12px}
+.tc-group[data-group="执行中"] summary {color:var(--theme-text-teal,#08786f)}
+.tc-group .tc-row {padding:12px 10px}
+.tc-group .tc-row:last-child {border-bottom:0}
+#tc-day:not([hidden]) {display:flex;flex-wrap:wrap;gap:6px;width:100%;order:2}
+#tc-day label {cursor:pointer;background:var(--theme-surface-muted,#f1f5f5);padding:6px;border-radius:5px}
+#tc-day label:has(:checked) {color:var(--theme-text-teal,#06746a)}
+#tc-selected .tc-line {padding:5px 0;justify-content:space-between}
+#tc-selected .tc-line span {flex:1;min-width:0;overflow-wrap:anywhere}
+#tc-at-options small {flex-basis:100%}
+#tc-at-options input {flex-basis:200px}
+#tc-recipient-field button {min-height:28px;padding:3px 10px;justify-self:start}

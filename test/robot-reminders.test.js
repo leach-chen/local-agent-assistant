@@ -76,6 +76,58 @@ test('dws group lookup scopes results and rejects unsupported command syntax',as
   assert.deepEqual(result.groups,[{id:'cid1',name:'test'}]);
   await assert.rejects(searchGroups('mock','',async()=>''),/无法指定/);
 });
+test('weekly reminders can notify distinct chats and keep delivering after a failed group',async t=>{
+  const {tc,user,sent,responder}=fixture(t);
+  for(const senderStaffId of ['a','b'])tc.reminders.handle({...user,senderStaffId,conversationTitle:'项目组',text:'问候'});
+  const groups=tc.reminders.targets();
+  assert.equal(groups.length,1);
+  assert.equal(groups[0].label,'群聊 · 项目组');
+  assert.equal(groups[0].group,true);
+  const recipients=[
+    {to:groups[0].id,at:['a','b','a']},
+    {to:{type:'user',robotCode:'mock',value:'u1'}},
+    {to:{type:'group',robotCode:'mock',value:'cid2'},at:'all'},
+  ];
+  const spec={kind:'reminder',name:'日报',text:'填写日报',repeat:'weekly',days:[1,3,5],time:'09:00',recipients};
+  assert.throws(()=>tc.schedule({...spec,days:[]}),/至少选择一天/);
+  assert.throws(()=>tc.schedule({...spec,recipients:[...recipients,{to:{type:'group',robotCode:'mock',value:'group1'}}]}),/重复/);
+  assert.throws(()=>tc.schedule({...spec,recipients:[{...recipients[1],at:'all'}]}),/只有群聊/);
+  const s=tc.schedule(spec,false,+new Date(2026,0,2,16));
+  assert.equal(s.next,+new Date(2026,0,5,9));
+  const send=responder.notifyDevelopment;
+  responder.notifyDevelopment=async(ctx,...args)=>{
+    await send(ctx,...args);
+    if(ctx.conversation==='group1')throw Error('无法访问群聊');
+  };
+  tc.tick(s.next);await flush();
+  assert.equal(tc.get(s.id).next,+new Date(2026,0,7,9));
+  assert.equal(sent.length,3);
+  assert.deepEqual(sent[0].context.at,['a','b']);
+  assert.equal(sent[1].context.senderStaffId,'u1');
+  assert.equal(sent[2].context.at,'all');
+  assert.match(tc.list('history')[0].output,/2\/3.*项目组.*无法访问群聊/);
+});
+test('dws account lookup and bot mentions use the current command format',async()=>{
+  const {searchGroups,sendMention}=require('../src/dingtalk-groups');
+  for(const keyword of ['','项目']){
+    const data=await searchGroups('mock',keyword,async()=>{throw Object.assign(Error(),{code:'UNSUPPORTED'});},async args=>{
+      assert.equal(args[0],keyword?'+chat-search':'+chat-list');
+      assert.ok(args.includes(keyword?'--query=项目':'group'));
+      return JSON.stringify({chats:[{openConversationId:'cid1',title:'项目组'},{conversationType:'direct',conversationId:'user'}]});
+    });
+    assert.equal(data.account,true);
+    assert.deepEqual(data.groups,[{id:'cid1',name:'项目组'}]);
+  }
+  const group={conversationType:'2',conversation:'cid',robotCode:'mock'};
+  for(const at of [['a','b'],'all']){
+    await sendMention({...group,at},'通知','正文',async args=>{
+      assert.deepEqual(args.slice(0,2),['message','send-by-bot']);
+      assert.ok(args.includes(at==='all'?'--at-all':'--at-user-ids=a,b'));
+      return '{"success":true}';
+    });
+  }
+  await assert.rejects(sendMention({...group,at:'all'},'通知','正文',async()=>'{"executed":false}'),/未成功/);
+});
 test('relative reminders, weekdays and weekly times',()=>{
   const now=+new Date(2026,0,2,16);
   assert.equal(nextRun(parseTime('10分钟后',now),now),now+600000);

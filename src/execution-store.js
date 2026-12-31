@@ -603,7 +603,10 @@ class ExecutionStore {
   deleteAssistantAgent(id) {
     if (this.listAssistantAgents().some(item => item.kind === 'orchestration'
       && (item.mode === 'autonomous' ? item.members.includes(id) : item.steps.some(step => step.agentId === id)))) throw new Error('此智能体仍被协作编排引用，请先调整编排或停用智能体');
-    if (this.list('workflows').some(workflow => workflow.steps.some(step => step.assistantTarget === id))) throw new Error('此编排仍被本地工作流引用，请先调整工作流');
+    if (this.list('workflows').some(workflow => workflow.steps.some(step => step.assistantTarget === id))) {
+      const kind = this.getAssistantAgent(id)?.kind === 'agent' ? '智能体' : '编排';
+      throw new Error(`此${kind}仍被本地工作流引用，请先调整工作流`);
+    }
     return this.db.prepare('DELETE FROM assistant_agents WHERE id = ?').run(id).changes > 0;
   }
 

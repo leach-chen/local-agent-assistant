@@ -9,6 +9,16 @@ const timeLabel = ts => {
   return dateKey(d)+' '+pad(d.getHours())+':'+pad(d.getMinutes());
 };
 const weekdays = '日一二三四五六';
+function targetKey(context) {
+  return key([context.robotCode, context.conversationType, context.conversationType==='2'?context.conversation:context.senderStaffId]);
+}
+function mentions(value) {
+  if (!value || value==='none') return null;
+  if (value==='all') return value;
+  if (!Array.isArray(value) || !value.length || value.length>20 ||
+      value.some(id=>typeof id!=='string'||!/^[a-zA-Z0-9_.@+-]{1,128}$/.test(id))) throw Error('请填写 1 到 20 个有效的钉钉 userId');
+  return [...new Set(value)];
+}
 const help = '请说明提醒时间和内容，例如“明天下午3点提醒我参加评审”“每个工作日17:30提醒我填工时”“10分钟后提醒我开会”。';
 
 function parseTime(value, now) {
@@ -56,12 +66,37 @@ class RobotReminders {
   }
   targets() {
     const list = this.db.prepare('SELECT id,value FROM reminder_contacts WHERE profile=? ORDER BY updated DESC').all(this.profile);
+    const seen=new Set();
     return list.flatMap(({id,value})=>{
       const target=JSON.parse(value);
-      return this.allowed(target)?[{id,label:target.label}]:[];
+      const identity=targetKey(target.context);
+      if(!this.allowed(target)||seen.has(identity))return [];
+      seen.add(identity);
+      const group=target.context.conversationType==='2';
+      return [{id,label:group?this.groupLabel(target):target.label,group}];
     });
   }
+  groupLabel(target) {
+    const suffix=' · '+target.context.senderStaffId;
+    return target.label.endsWith(suffix)?target.label.slice(0,-suffix.length):target.label;
+  }
   resolve(id) {
+    if(Array.isArray(id)){
+      if(!id.length||id.length>20)throw Error('请选择 1 到 20 个接收对象');
+      const seen=new Set(),recipient=[],labels=[];
+      for(const item of id){
+        if(!item || Array.isArray(item.to))throw Error('无效的接收对象');
+        const dest=this.resolve(item.to);
+        const identity=targetKey(dest.context);
+        if(seen.has(identity))throw Error('接收对象重复，请移除相同的单聊或群聊');
+        seen.add(identity);
+        const at=mentions(item.at);
+        if(at && dest.context.conversationType!=='2')throw Error('只有群聊可使用 @ 提醒');
+        recipient.push({to:dest.recipient||item.to,at,label:dest.label});
+        labels.push(dest.label+(at==='all'?' @所有人':at?' @'+at.join('、'):''));
+      }
+      return {recipient,label:labels.join('，')};
+    }
     if (id && typeof id==='object') {
       const robotCode=this.directRobot();
       if(!robotCode || robotCode!==id.robotCode)throw Error('当前机器人不可用或身份已变化，请重新选择接收人');
@@ -76,9 +111,23 @@ class RobotReminders {
     const row=typeof id==='string' && this.db.prepare('SELECT value FROM reminder_contacts WHERE profile=? AND id=?').get(this.profile,id);
     const target=row && JSON.parse(row.value);
     if(!target || !this.allowed(target)) throw Error('接收会话不可用，请检查机器人身份、工号权限及回复开关');
+    if(target.context.conversationType==='2')target.label=this.groupLabel(target);
     return target;
   }
   async send(id,title,text,noticeId) {
+    if(Array.isArray(id)){
+      const failed=[];
+      for(const [i,item] of id.entries()){
+        try{
+          const target=this.resolve(item.to);
+          const at=mentions(item.at);
+          if(at && target.context.conversationType!=='2')throw Error('只能在群聊中 @ 成员');
+          await this.deliver({...target,at},title,text,noticeId+'-'+i);
+        }catch(e){failed.push(item.label+'：'+e.message);}
+      }
+      if(failed.length)throw Error('已提交 '+(id.length-failed.length)+'/'+id.length+'，失败 · '+failed.join('；'));
+      return;
+    }
     const target=this.resolve(id);
     await this.deliver(target,title,text,noticeId);
   }
@@ -128,4 +177,4 @@ class RobotReminders {
     }catch(e){return '未创建提醒。'+e.message;}
   }
 }
-module.exports={RobotReminders,parseTime,dateKey};
+module.exports={RobotReminders,parseTime,dateKey,mentions};

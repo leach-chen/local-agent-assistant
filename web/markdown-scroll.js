@@ -28,9 +28,21 @@
       const top = expected.get(node);
       expected.delete(node);
       if (top !== undefined && Math.abs(node.scrollTop - top) < 1) return;
+      // Replacing the preview or loading a diagram can clamp its scrollTop.
+      // Only a user gesture in the preview may steer the editor.
+      if (node === preview && source === editor) return schedule(editor);
       schedule(node);
     }
-    function onUserInput(event) { expected.delete(event.currentTarget); }
+    function onUserInput(event) {
+      source = event.currentTarget;
+      expected.delete(source);
+    }
+    function onEdit() {
+      expected.delete(editor);
+      schedule(editor);
+    }
+    editor.addEventListener('input', onEdit, true);
+    editor.addEventListener('beforeinput', onEdit, true);
     for (const node of [editor, preview]) {
       node.addEventListener('scroll', onScroll, { passive: true });
       for (const type of ['wheel', 'pointerdown', 'touchstart', 'keydown']) node.addEventListener(type, onUserInput, { passive: true });
@@ -47,6 +59,8 @@
         disposed = true;
         cancelAnimationFrame(frame);
         observer?.disconnect();
+        editor.removeEventListener('input', onEdit, true);
+        editor.removeEventListener('beforeinput', onEdit, true);
         preview.removeEventListener('load', onLoad, true);
         for (const node of [editor, preview]) {
           node.removeEventListener('scroll', onScroll);

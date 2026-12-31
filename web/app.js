@@ -5485,6 +5485,32 @@ byId('data-backup-file').addEventListener('change', async (event) => {
   }
 });
 
+for (const [selector, name] of [['.markdown-layout','文档列表'],['.network-layout','请求列表'],['.file-browser-workspace','目录列表']]) {
+  const layout = document.querySelector(selector);
+  const sidebar = layout?.querySelector(':scope > aside');
+  if (!sidebar) continue;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'library-toggle';
+  sidebar.id ||= selector.slice(1) + '-library';
+  toggle.setAttribute('aria-controls',sidebar.id);
+  sidebar.after(toggle);
+  const key = 'library-collapsed-' + sidebar.id;
+  function setCollapsed(collapsed) {
+    layout.classList.toggle('library-collapsed',collapsed);
+    toggle.title = (collapsed?'展开':'收起') + name;
+    toggle.setAttribute('aria-label',toggle.title);
+    toggle.setAttribute('aria-expanded',String(!collapsed));
+    toggle.innerHTML = collapsed ? '<span>›</span>' : '<span>‹</span>';
+  }
+  setCollapsed(localStorage.getItem(key)==='1');
+  toggle.onclick = () => {
+    const collapsed = !layout.classList.contains('library-collapsed');
+    setCollapsed(collapsed);
+    localStorage.setItem(key,collapsed?'1':'0');
+  };
+}
+
 function updateMainTab() {
   const terminal = window.location.hash === '#terminal';
   const json = window.location.hash === '#json';

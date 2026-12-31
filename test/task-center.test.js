@@ -64,6 +64,71 @@ test('scheduled runs fire once, survive request closure and skip changed targets
   assert.equal(app.taskCenter.get(item.id).next,null);
 });
 
+test('workflow steps isolate their selected role across manual, scheduled and robot execution',async t=>{
+  const calls=[];
+  const {app,post,finished}=await fixture(t,async opts=>{
+    calls.push(opts);
+    return {output:opts.readOnly?'步骤交付':'总结完成'};
+  });
+  const store=app.automation;
+  const profile=store.saveAssistantAgent({name:'审核员',engine:'claude',model:'review-model',accessMode:'read-only',instructions:'检查测试覆盖率'});
+  const steps=[{type:'agent',assistantTarget:profile.id,prompt:'检查代码'},{type:'agent',prompt:'汇总'}];
+  const save=steps=>post({name:'审核流程',steps},'/api/automation/workflows');
+  const {workflow}=await save(steps);
+  assert.equal(workflow.steps[0].assistantTarget,profile.id);
+  assert.equal(workflow.steps[1].assistantTarget,undefined);
+  const run={kind:'workflows',targetId:workflow.id};
+  const job=await post({...run,action:'run'});
+  const record=await finished(job.id);
+  assert.equal(record.status,'completed');
+  assert.match(record.steps[0].title,/审核员/);
+  const scheduled=await post({...run,action:'schedule',repeat:'interval',minutes:5});
+  app.taskCenter.tick(scheduled.next);
+  await new Promise(resolve=>setImmediate(resolve));
+  store.save('rules',{name:'审核',triggers:['开始审核'],enabled:true,action:{type:'workflow',workflowId:workflow.id}});
+  const reply=await app.executionEngine.process({source:'dingtalk',senderStaffId:'a',text:'开始审核'},{allowAnyStaff:true});
+  assert.match(reply,/总结完成/);
+  assert.equal(calls.length,6);
+  for(const index of [0,2,4]){
+    const first=calls[index],second=calls[index+1];
+    assert.equal(first.agent,'claude');
+    assert.equal(first.model,'review-model');
+    assert.equal(first.readOnly,true);
+    assert.deepEqual(first.enabledMcps,[]);
+    assert.match(first.prompt,/检查测试覆盖率/);
+    assert.equal(first.scheduled,index===2);
+    assert.equal(second.agent,'codex');
+    assert.equal(second.readOnly,false);
+    assert.deepEqual(second.enabledMcps,['local-agent']);
+    assert.match(second.prompt,/步骤交付/);
+    assert.doesNotMatch(second.prompt,/检查测试覆盖率/);
+  }
+  assert.throws(()=>store.deleteAssistantAgent(profile.id),/智能体仍被本地工作流引用/);
+  store.saveAssistantAgent({...profile,enabled:false});
+  await assert.rejects(save(steps),/已启用的智能体/);
+  const failed=await finished((await post({...run,action:'run'})).id);
+  assert.equal(failed.status,'failed');
+  assert.match(failed.output,/停用/);
+  assert.equal(calls.length,6);
+});
+
+test('scheduled Claude workflows receive web tool guidance and report denied access as failure',async t=>{
+  const calls=[];
+  const {app,post}=await fixture(t,async options=>{
+    calls.push(options);
+    throw Error('定时任务工具授权失败');
+  });
+  app.automation.saveSettings({enabled:true,agent:'claude'});
+  const {workflow}=await post({name:'网页汇总',steps:[{type:'agent',prompt:'获取热门项目'}]},'/api/automation/workflows');
+  const schedule=await post({action:'schedule',kind:'workflows',targetId:workflow.id,repeat:'interval',minutes:5});
+  app.taskCenter.tick(schedule.next);
+  const {history}=await post({action:'list'});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].scheduled,true);
+  assert.match(calls[0].prompt,/WebSearch 和 WebFetch/);
+  assert.equal(history[0].status,'failed');
+});
+
 test('saved workflow arguments, retry, conditions, execution history and cancellation',async t=>{
   let attempts=0;
   const {post,finished}=await fixture(t,async ({prompt,signal})=>{

@@ -86,7 +86,7 @@ const { validateMarkdownChat, createMarkdownWritingTools } = require('./markdown
 const { knowledgeChoices, selectedKnowledge, createAnalysisTools, experienceRequested, isGreeting } = require('./text-analysis-tools');
 const { publicStep, label: progressLabel } = require('./execution-progress');
 const { readAssistantFilePreview } = require('./assistant-file-preview');
-const { agentResources, resolveAssistantTarget, publicAssistantTarget } = require('./assistant-agents');
+const { agentResources, normalizeWorkflowAgent, resolveAssistantTarget, publicAssistantTarget } = require('./assistant-agents');
 const { ensureAppDirectories } = require('./app-paths');
 const packageInfo = require('../package.json');
 
@@ -544,10 +544,10 @@ function createApp({
       if (mode==='worker' && connectionMode==='central') return !!relay;
       return !relay && context.robotCode===configStore.read()?.clientId;
     },
-    async ({context,relay},title,text,id) => {
-      if (!relay) return responder.notifyDevelopment(context,text,title);
+    async ({context,relay,at},title,text,id) => {
+      if (!relay) return responder.notifyDevelopment(at?{...context,at}:context,text,title);
       if (!workerClient) throw Error('中央服务尚未连接');
-      return workerClient.notifyDevelopment(relay,text,id,title);
+      return workerClient.notifyDevelopment(relay,text,id,title,at);
     },
     () => {
       if (mode==='worker' && connectionMode==='central') return '';
@@ -2969,7 +2969,8 @@ function createApp({
           try { steps.push({ type: 'local', ...normalizeLocalAction(step) }); }
           catch (error) { return sendJson(response, 400, { error: error.message }); }
         } else if (step?.type === 'agent' && typeof step.prompt === 'string' && step.prompt.trim() && step.prompt.length <= 2000) {
-          steps.push({ type: 'agent', prompt: step.prompt.trim() });
+          try { steps.push(normalizeWorkflowAgent(step, automation)); }
+          catch (error) { return sendJson(response, 400, { error: error.message }); }
         } else if (step?.type === 'assistant') {
           const target = automation.getAssistantAgent(step.assistantTarget);
           if (!target || target.kind !== 'orchestration' || !target.enabled) return sendJson(response, 400, { error: '请选择已启用的协作编排' });

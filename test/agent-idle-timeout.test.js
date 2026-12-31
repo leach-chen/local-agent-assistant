@@ -30,6 +30,11 @@ function fakeAgent(t, source) {
   return { agent: 'claude', prompt: 'test', cwd: directory, mcpContext: { directory }, timeoutMs: 500, progressIntervalMs: 50 };
 }
 
+test('scheduled Claude permission denial with a text result fails the task',async t=>{
+  const options=fakeAgent(t, `console.log(JSON.stringify({type:'result',result:'请批准',permission_denials:[{tool_name:'Bash'}]}))`);
+  await assert.rejects(runAgent({...options,timeoutMs:6000,scheduled:true}),/定时任务工具授权失败.*Bash/);
+});
+
 for (const stream of ['stdout', 'stderr']) {
   test(`CLI ${stream} activity extends execution beyond the initial timeout`, async (t) => {
     const options = fakeAgent(t, `

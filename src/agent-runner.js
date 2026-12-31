@@ -307,9 +307,16 @@ async function listAgentModels(agent, directory) {
 function buildArgs(agent, model, prompt, sessionId = '', resumeSession = Boolean(sessionId), extraArgs = [], options = {}) {
   if (agent === 'claude') {
     if (options.readOnly) extraArgs = [...extraArgs, '--tools', 'Read', 'Glob', 'Grep'];
-    const input = options.interactivePermissions && !options.readOnly
+    if (options.scheduled && !options.readOnly) {
+      extraArgs = [...extraArgs];
+      const tools = extraArgs.indexOf('--allowedTools');
+      if (tools < 0) extraArgs.push('--allowedTools', 'WebFetch,WebSearch');
+      else extraArgs[tools + 1] += ',WebFetch,WebSearch';
+    }
+    const unattended = options.readOnly || options.scheduled;
+    const input = options.interactivePermissions && !unattended
       ? ['--input-format', 'stream-json', '--permission-prompt-tool', 'stdio'] : [prompt];
-    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', ...input, '--output-format', 'stream-json', '--verbose', ...(options.readOnly ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'acceptEdits'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
+    return [resumeSession ? '--resume' : '--session-id', ...(sessionId ? [sessionId] : [randomUUID()]), '-p', ...input, '--output-format', 'stream-json', '--verbose', ...(unattended ? ['--permission-mode', 'dontAsk'] : options.autoApprovePermissions ? ['--permission-mode', 'acceptEdits'] : []), ...(model ? ['--model', model] : []), ...extraArgs];
   }
   if (agent === 'opencode') {
     const args = ['run', ...(sessionId ? ['--session', sessionId] : []), '--format', 'json'];
@@ -646,11 +653,12 @@ function runAgent(options) {
   return agentProcessQueue.run(() => new Promise((resolve, reject) => {
     const initialSessionId = agent === 'claude' && !sessionId ? randomUUID() : sessionId;
     const interaction = mcpContext.assistantInteraction;
-    const interactivePermissions = agent === 'claude' && !readOnly && !mcpContext.toolScope
+    const interactivePermissions = agent === 'claude' && !readOnly && !options.scheduled && !mcpContext.toolScope
       && Boolean(options.permissionStore && interaction?.taskId && interaction?.chatId);
     const invocation = resolveCliInvocation(command, buildArgs(agent, model, prompt, initialSessionId, Boolean(sessionId), mcp.args, {
       cwd: agent === 'tddc' ? cwd : '',
       interactivePermissions,
+      scheduled: options.scheduled,
       readOnly,
       autoApprovePermissions: !readOnly && ['tddc', 'claude', 'codex'].includes(agent) && autoApprovePermissions,
     }));
@@ -779,7 +787,12 @@ function runAgent(options) {
       cleanup();
       const events = eventReader.snapshot();
       let output = events.output || (!events.structured ? plainText.join('\n').trim() : '') || stderr.trim();
-      if (agent === 'claude' && events.permissionDenied && events.output) {
+      if (agent === 'claude' && events.permissionDenied && (events.output || options.scheduled)) {
+        if (options.scheduled) {
+          reject(new Error('Claude Code 定时任务工具授权失败（' + (events.deniedTools?.join('、') || '未知工具') +
+            '）。后台无法等待人工授权。查询网页请使用 WebFetch、WebSearch，或配置 HTTP 请求步骤。'));
+          return;
+        }
         output += `\n\n工作台提示：本轮有工具调用未获授权（${events.deniedTools?.join('、') || 'Claude Code'}）。本轮已结束，没有待处理的授权弹窗。`;
       }
       if (code !== 0 || events.error) {

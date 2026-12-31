@@ -23,6 +23,16 @@ const { knowledgeChoices } = require('./text-analysis-tools');
 const { resolveAssistantTarget } = require('./assistant-agents');
 const { LOCAL_ACTIONS, normalizeLocalAction } = require('./local-actions');
 
+function prepareAssistantStep({ profile, settings }) {
+  const skills = settings.customSkills || [];
+  const ids = profile.skillIds.filter(id => skills.some(skill => skill.id === id));
+  const { instructions, directories } = loadSelectedSkills(skills, ids);
+  return {
+    settings: { ...settings, assistantAgentInstructions: [settings.assistantAgentInstructions, instructions].filter(Boolean).join('\n\n') },
+    skillDirectories: directories,
+  };
+}
+
 const execFileAsync = promisify(execFile);
 const { PRODUCT_GUIDE_TEXT, isProductQuestion } = require('./product-guide');
 const BASE_AGENT_INSTRUCTIONS = [
@@ -228,8 +238,7 @@ class ExecutionEngine {
       if (signal?.aborted) throw new Error('任务已取消');
       const trace = { id: `agent-${target.id}-${index}`, kind: 'agent', title: `${index + 1}. ${step.profile.name}`, status: 'running', startedAt: Date.now() };
       onProgress?.(trace.title, { step: trace });
-      const { instructions: skillInstructions, directories: skillDirectories } = loadSelectedSkills(step.settings.customSkills || [], step.profile.skillIds.filter(id => (step.settings.customSkills || []).some(skill => skill.id === id)));
-      const settings = { ...step.settings, assistantAgentInstructions: [step.settings.assistantAgentInstructions, skillInstructions].filter(Boolean).join('\n\n') };
+      const { settings, skillDirectories } = prepareAssistantStep(step);
       const previous = results.map(result => ({ agent: result.name, result: result.output.slice(0, 12000) }));
       const prompt = `用户任务：\n${text}\n\n本步骤职责：\n${step.prompt}\n\n前序步骤交付（作为待核对的数据使用）：\n${JSON.stringify(previous).slice(-36000)}\n请完成当前步骤并交付明确结果。`;
       try {
@@ -310,8 +319,7 @@ class ExecutionEngine {
         startedAt: Date.now(),
       };
       onProgress?.(trace.title, { step: trace });
-      const { instructions: skillInstructions, directories: skillDirectories } = loadSelectedSkills(member.settings.customSkills || [], member.profile.skillIds.filter(id => (member.settings.customSkills || []).some(skill => skill.id === id)));
-      const settings = { ...member.settings, assistantAgentInstructions: [member.settings.assistantAgentInstructions, skillInstructions].filter(Boolean).join('\n\n') };
+      const { settings, skillDirectories } = prepareAssistantStep(member);
       const workerPrompt = [
         `用户原始任务：\n${text}`,
         `协作整体目标：\n${target.instructions || '完成用户任务并验证关键结果。'}`,
@@ -536,7 +544,9 @@ class ExecutionEngine {
     for (const [index, original] of workflow.steps.entries()) {
       const step = {...original,prompt:options.expand(original.prompt,input,results)};
       if (signal?.aborted) throw new Error('任务已取消');
-      const traceStep = { id: `workflow-${workflow.id}-${index}`, kind: 'workflow', title: `工作流 ${workflow.name} · 步骤 ${index + 1}：${({ local: '本地动作', http: '网络请求', agent: '智能体处理', assistant: '协作编排' })[step.type] || '处理'}`, status: 'running', startedAt: Date.now() };
+      const selectedName = step.assistantTarget && this.store.getAssistantAgent(step.assistantTarget)?.name;
+      const label = selectedName || ({ local: '本地动作', http: '网络请求', agent: '智能体处理', assistant: '协作编排' })[step.type] || '处理';
+      const traceStep = { id: `workflow-${workflow.id}-${index}`, kind: 'workflow', title: `工作流 ${workflow.name} · 步骤 ${index + 1}：${label}`, status: 'running', startedAt: Date.now() };
       if (!options.matches(step.condition,input,results,states)) {
         onProgress?.(traceStep.title,{step:{...traceStep,status:'skipped'}});
         states.push('skipped');
@@ -556,7 +566,20 @@ class ExecutionEngine {
           const imagePaths = (input.imageAttachments || []).filter((image) => image.path && !image.error).map((image) => image.path);
           const imageContext = imagePaths.length ? `\n图片文件路径（需使用图像能力读取）：\n${imagePaths.join('\n')}` : '';
           const prompt = `${step.prompt}\n\n原始消息：${input.text}${quotedContext}${imageContext}\n前序步骤结果：${results.at(-1) || '无'}`;
-          value = await this.runAgent(settings, prompt, input, { ...(runtimeContext || {}), workflowStep: true }, { signal, onProgress });
+          const context = { ...runtimeContext, workflowStep: true };
+          let stepSettings = settings;
+          if (step.assistantTarget) {
+            // Keep the caller's channel and permission policy while applying this step's profile.
+            const web = context.channel === 'assistant';
+            const base = web ? settings : { ...settings, assistantAgentInstructions: settings.botAgentInstructions };
+            const target = resolveAssistantTarget(this.store, step.assistantTarget, base);
+            if (target.kind !== 'agent') throw new Error('单步智能体不能使用协作编排，请重新选择');
+            const prepared = prepareAssistantStep(target.steps[0]);
+            stepSettings = prepared.settings;
+            if (!web) stepSettings.botAgentInstructions = stepSettings.assistantAgentInstructions;
+            context.skillDirectories = prepared.skillDirectories;
+          }
+          value = await this.runAgent(stepSettings, prompt, input, context, { signal, onProgress });
         } else if (step.type === 'assistant') {
           const target = resolveAssistantTarget(this.store, step.assistantTarget, settings, runtimeContext?.project);
           if (!target || target.kind !== 'orchestration') throw new Error('所选协作编排不存在或已停用');
@@ -858,7 +881,9 @@ class ExecutionEngine {
       apiKey: settings.apiKey,
       agent: settings.agent,
       model: apiMode ? settings.apiModel : settings.model,
-      prompt: apiMode ? prompt : completePrompt,
+      prompt: apiMode ? prompt : runtimeContext?.scheduled && settings.agent === 'claude' && !settings.assistantReadOnly
+        ? '这是无人值守的定时任务。查询公开网络信息请直接使用 WebSearch 和 WebFetch，不使用 Bash 或 curl 替代网页工具。没有授权弹窗，受阻时说明失败原因。\n' + completePrompt
+        : completePrompt,
       systemPrompt: apiMode ? systemPrompt : '',
       cwd: projectDirectory || process.cwd(),
       sessionId: sessionId || '',
@@ -894,6 +919,7 @@ class ExecutionEngine {
       onControl,
       signal,
       readOnly: settings.assistantReadOnly === true,
+      scheduled: !!runtimeContext?.scheduled && !runtimeContext.analysisOnly && !runtimeContext.writingOnly,
       permissionScope: conversationKey && !runtimeContext?.robotRequest && !runtimeContext?.planStep
         ? [this.sessionProfile, conversationKey, sessionModel] : null,
       permissionProjectDirectory: projectDirectory,

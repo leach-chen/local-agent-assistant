@@ -13,11 +13,13 @@ function nextRun(schedule, now = Date.now()) {
     if (!(at.getTime() > now) || require('./robot-reminders').dateKey(at)!==schedule.date) throw Error('请选择将来的时间');
     return at.getTime();
   }
+  const days = schedule.days ?? [schedule.day];
+  if (schedule.repeat === 'weekly' && (!Array.isArray(days) || !days.length || !days.every(d => Number.isInteger(d) && d>=0 && d<=6))) throw Error('每周至少选择一天');
   const date = new Date(now);
   date.setHours(...schedule.time.split(':').map(Number), 0, 0);
   for (let i = 0; i < 8; i++) {
     if (date.getTime() > now && (schedule.repeat !== 'weekdays' || ![0,6].includes(date.getDay())) &&
-        (schedule.repeat !== 'weekly' || schedule.day === date.getDay())) return date.getTime();
+        (schedule.repeat !== 'weekly' || days.includes(date.getDay()))) return date.getTime();
     date.setDate(date.getDate() + 1);
   }
   throw Error('请选择星期');
@@ -87,7 +89,7 @@ class TaskCenter {
     const notify=reminder?'always':body.notify||'none';
     if(!['none','always','success','failure'].includes(notify))throw Error('通知方式无效');
     if(notify!=='none'){
-      const dest=this.reminders.resolve(body.recipient);
+      const dest=this.reminders.resolve(body.recipients ?? body.recipient);
       Object.assign(spec,{recipient:dest.recipient||body.recipient,recipientLabel:dest.label,notify});
     }
     const existing=this.list('schedule');
@@ -98,6 +100,10 @@ class TaskCenter {
     }
     const {repeat,time,date,day,minutes}=body;
     const timing={repeat,time,date,day,minutes,...(robot?{at:body.at}:{})};
+    if (repeat==='weekly' && body.days!==undefined) {
+      if (!Array.isArray(body.days)) throw Error('请选择星期');
+      timing.days=[...new Set(body.days)];
+    }
     return this.put({...spec,type:'schedule',id:randomUUID(),created:now,...timing,next:nextRun(timing,now)});
   }
   tick(now = Date.now()) {
@@ -127,7 +133,7 @@ class TaskCenter {
       sender:scheduleId ? '本地定时执行' : '本地手动执行', senderStaffId:'' };
     const fn = spec.kind === 'rules' ? 'executeRule' : 'runWorkflow';
     const notify=scheduleId ? {notify:body.notify,recipient:body.recipient,recipientLabel:body.recipientLabel} : {};
-    return this.launch({...spec,scheduleId,...notify}, (signal,onProgress) => this.engine[fn](entry,input,this.store.getSettings(),{mode:this.profile},signal,{onProgress}));
+    return this.launch({...spec,scheduleId,...notify}, (signal,onProgress) => this.engine[fn](entry,input,this.store.getSettings(),{mode:this.profile,scheduled:!!scheduleId},signal,{onProgress}));
   }
   launch(data, execute) {
     if (this.running.size >= 8) throw Error('同时运行的后台任务已达 8 个');

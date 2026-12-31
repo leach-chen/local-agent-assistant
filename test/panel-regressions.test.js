@@ -62,6 +62,114 @@ async function browserFixture(t, agentRunner) {
   return { app, page, root, base: `http://127.0.0.1:${app.server.address().port}` };
 }
 
+test('Markdown tables scroll inside both previews and tool sidebars collapse independently', { skip: !executable, timeout: 60000 }, async t => {
+  const { app, page, root, base } = await browserFixture(t, async () => ({ output: 'unused' }));
+  page.setDefaultTimeout(6000);
+  const content = ['|字段'.repeat(26)+'|', '|---'.repeat(26)+'|', '|值'.repeat(25)+'|$x^2$|', '',
+    '｜字段｜状态｜','｜——｜——｜','｜名称｜已保存｜','','```', '｜a｜b｜', '｜——｜——｜', '```'].join('\n');
+  app.automation.saveMarkdownDocument({ title:'表格预览', content, categoryId:'' });
+  fs.writeFileSync(path.join(root, '表格.md'),content);
+  for (const tool of ['markdown','file-browser','network']) {
+    await page.goto(base+'/#'+tool);
+    if (tool==='markdown') await page.getByTitle('打开 表格预览', { exact:true }).click();
+    if (tool==='file-browser') {
+      await page.locator('#file-browser-open').click();
+      await page.locator('.file-browser-entry').filter({hasText:'表格.md'}).click();
+    }
+    if(tool!=='network'){
+      const box=page.locator(tool==='markdown'?'#markdown-preview':'.file-browser-markdown-preview');
+      await box.locator('td .katex').waitFor();
+      assert.equal(await box.locator('th').count(),28);
+      assert.equal(await box.locator('td').last().textContent(),'已保存');
+      assert.ok(await box.locator('.md-table-scroll').first().evaluate(el=>el.scrollWidth>el.clientWidth && el.clientWidth>0));
+    }
+    const toggle=page.locator('.library-toggle:visible');
+    const side=page.locator('aside:has(+ .library-toggle:visible)');
+    for(const width of [1500,680]){
+      await page.setViewportSize({width,height:960});
+      assert.equal(await side.isVisible(),true,tool);
+      await toggle.click();
+      assert.equal(await side.isVisible(),false,tool);
+      await toggle.click();
+    }
+    await toggle.click();
+    await page.setViewportSize({width:1500,height:960});
+  }
+});
+
+test('single workflow steps select only enabled agents and retain their choice when edited', {skip:!executable,timeout:45000},async t=>{
+  const {app,page,base}=await browserFixture(t,async()=>({output:'unused'}));
+  const a=app.automation.saveAssistantAgent({name:'检查助手'});
+  app.automation.saveAssistantAgent({name:'停用助手',enabled:false});
+  app.automation.saveAssistantAgent({name:'编排',kind:'orchestration',steps:[{agentId:a.id,prompt:'检查'}]});
+  page.setDefaultTimeout(8000);
+  await page.goto(base+'/#automation');
+  await page.click('#automation-tab-workflows');
+  app.automation.saveAssistantAgent({name:'新建助手'});
+  await page.click('#new-workflow');
+  await page.fill('#workflow-name','单步选择测试');
+  const select=page.locator('.workflow-step-agent-target').first();
+  const choices=await select.locator('option').allTextContents();
+  assert.equal(choices[0],'跟随全局配置');
+  assert.deepEqual(choices.slice(1).sort(),['新建助手','检查助手'].sort());
+  assert.equal(await select.inputValue(),'');
+  await select.selectOption(a.id);
+  await page.selectOption('.workflow-step-type','assistant');
+  assert.equal(await select.isVisible(),false);
+  await page.selectOption('.workflow-step-type','agent');
+  await page.fill('.workflow-step-prompt','检查内容');
+  await page.click('#workflow-form button[type="submit"]');
+  await page.locator('#workflow-dialog').waitFor({state:'hidden'});
+  const row=page.locator('.workflow-row').filter({hasText:'单步选择测试'});
+  assert.match(await row.textContent(),/检查助手/);
+  await row.locator('button[title="编辑 单步选择测试"]').click();
+  await select.waitFor({state:'visible'});
+  assert.equal(await select.inputValue(),a.id);
+  await select.selectOption('');
+  await page.click('#workflow-form button[type="submit"]');
+  await page.locator('#workflow-dialog').waitFor({state:'hidden'});
+  assert.equal(app.automation.list('workflows')[0].steps[0].assistantTarget,undefined);
+});
+
+test('schedule dialog creates a multi-day reminder for a group and a direct chat', { skip: !executable, timeout: 40000 },async t=>{
+  const { app,page,base }=await browserFixture(t,async()=>({output:'unused'}));
+  app.store.write({clientId:'mock',clientSecret:'mock'});
+  clearInterval(app.taskCenter.timer);
+  const common={type:'schedule',kind:'reminder',name:'测试',created:Date.now()-1000,next:null};
+  app.taskCenter.put({...common,id:'paused',repeat:'daily'});
+  app.taskCenter.put({...common,id:'done',repeat:'once',date:'2020-01-01',time:'09:00'});
+  app.taskCenter.put({...common,id:'pending',repeat:'once',next:Date.now()+3600000});
+  app.taskCenter.put({...common,id:'active',repeat:'daily',next:Date.now()+86400000});
+  app.taskCenter.put({...common,id:'active-job',type:'running',scheduleId:'active',status:'running'});
+  for(const senderStaffId of ['a','b'])app.taskCenter.reminders.handle({
+    source:'dingtalk',robotCode:'mock',conversation:'cid1',conversationTitle:'团队群',conversationType:'2',senderStaffId,text:'消息'
+  });
+  page.setDefaultTimeout(7000);
+  await page.goto(base+'/?embedded=1&tool=schedules#schedules');
+  await page.locator('.tc-group[data-group="执行中"] .tc-row').waitFor();
+  assert.deepEqual(await page.locator('.tc-group').evaluateAll(groups=>groups.map(g=>[g.dataset.group,g.open])),
+    [['执行中',true],['单次待执行',true],['已暂停',false],['已结束',false]]);
+  await page.getByRole('button',{name:/新建定时任务/}).click();
+  await page.getByRole('button',{name:'下一步'}).click();
+  await page.fill('#tc-reminder-name','周报');
+  await page.fill('#automation-run-text','内容');
+  await page.selectOption('#tc-recipient',{label:'群聊 · 团队群'});
+  assert.equal(await page.locator('#tc-recipient option').count(),2);
+  await page.selectOption('#tc-at','all');
+  await page.selectOption('#tc-repeat','weekly');
+  await page.check('#tc-day input[value="3"]');
+  await page.click('#tc-add-recipient');
+  await page.selectOption('#tc-address-type','user');
+  assert.equal(await page.isVisible('#tc-at-options'),false);
+  await page.fill('#tc-address','u1');
+  await page.click('#automation-run-start');
+  await page.locator('.tc-group[data-group="周期任务"] .tc-row').waitFor();
+  const row=app.taskCenter.list('schedule').find(s=>s.repeat==='weekly');
+  assert.deepEqual(row.days,[1,3]);
+  assert.equal(row.recipient.length,2);
+  assert.equal(row.recipient[0].at,'all');
+});
+
 test('Claude session approval survives page reload and can be revoked from the conversation menu', { skip: !executable, timeout: 60000 }, async t => {
   const { createClaudePermissions } = require('../src/claude-permissions');
   let turns = 0;
@@ -158,6 +266,62 @@ for (const panel of ['analysis', 'writing']) test(`${panel}: real confirmation M
   assert.match(await messages.textContent(), /正在检查当前文档[\s\S]*确认完成，继续处理/);
   assert.match(await messages.textContent(), /已选择：采用当前方案/);
   assert.ok(app.automation.getMarkdownDocument(document.id));
+});
+
+test('split Markdown editing retains caret and scroll through preview layout changes and saves', { skip: !executable, timeout: 60000 }, async t => {
+  const { app, page, root, base } = await browserFixture(t, async () => ({ output: 'unused' }));
+  const content = ['# 标题', '$$x^2$$', ...Array.from({length: 180}, (_, i) => '正文第' + i + '段')].join('\n\n');
+  app.automation.saveMarkdownDocument({ title: '双栏定位', content, categoryId: '' });
+  fs.writeFileSync(path.join(root, '定位.md'), content);
+  async function check(editorSelector, previewSelector) {
+    const editor = page.locator(editorSelector);
+    const preview = page.locator(previewSelector);
+    const settle = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))));
+    await preview.locator('.katex').waitFor();
+    const position = content.indexOf('正文第90段');
+    await editor.evaluate((e, pos) => {
+      e.focus();
+      e.setSelectionRange(pos, pos);
+      e.scrollTop = (e.scrollHeight - e.clientHeight) / 2;
+    }, position);
+    await settle();
+    const before = await editor.evaluate(e => e.scrollTop);
+    assert.ok(before > 500);
+    assert.ok(await preview.evaluate(e => e.scrollTop > 500));
+    const saved = editorSelector === '#markdown-input' ? page.waitForResponse(r =>
+      r.url().endsWith('/api/markdown-documents') && r.request().method() === 'POST') : null;
+    await page.keyboard.insertText('继续编辑');
+    // A replaced preview can temporarily collapse while rich blocks are pending.
+    await preview.evaluate(e => {
+      const children = [...e.childNodes];
+      e.replaceChildren();
+      void e.scrollHeight;
+      e.append(...children);
+    });
+    await settle();
+    await saved;
+    const after = await editor.evaluate(e => [e.scrollTop, e.selectionStart, e.selectionEnd, document.activeElement === e]);
+    assert.deepEqual(after, [before, position + 4, position + 4, true]);
+    assert.ok(await preview.evaluate(e => e.scrollTop > 500));
+    await preview.hover();
+    await page.mouse.wheel(0, 400);
+    await page.waitForFunction(([selector, top]) => document.querySelector(selector).scrollTop > top,
+      [editorSelector, before], { timeout: 3000 });
+    await settle();
+    await editor.evaluate(e => { e.focus(); e.setSelectionRange(e.value.indexOf('正文第100段'), e.value.indexOf('正文第100段')); });
+    const top = await editor.evaluate(e => e.scrollTop);
+    await page.keyboard.insertText('再编辑');
+    await settle();
+    assert.equal(await editor.evaluate(e => e.scrollTop), top);
+  }
+  await page.goto(base + '/#markdown');
+  await page.getByTitle('打开 双栏定位', { exact: true }).click();
+  await check('#markdown-input', '#markdown-preview');
+  await page.goto(base + '/#file-browser');
+  await page.locator('#file-browser-open').click();
+  await page.locator('.file-browser-entry').filter({ hasText: '定位.md' }).click();
+  await check('.file-browser-editor', '.file-browser-markdown-preview');
 });
 
 test('Markdown math works in documents, file previews and assistant replies while preserving code', { skip: !executable, timeout: 60000 }, async t => {

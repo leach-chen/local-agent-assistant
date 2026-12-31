@@ -38,6 +38,15 @@ test('project MCP reads current config and creates disabled validated rules and 
   });
   assert.equal(workflowResult.workflow.enabled, false);
   assert.equal(runtime.store.get('workflows', workflowResult.workflow.id).steps.length, 3);
+  const role = runtime.store.saveAssistantAgent({ name: '审查', instructions: '内部行为要求' });
+  const roleStep = { type: 'agent', prompt: '复核上一步', assistantTarget: role.id };
+  const review = runtime.callTool('local_agent_create_workflow', { name: '复核', steps: [roleStep] });
+  assert.equal(review.workflow.steps[0].assistantTarget, role.id);
+  const overview = runtime.callTool('local_agent_list_automations');
+  assert.equal(overview.workflows.find(row => row.id === review.workflow.id).steps[0].assistantTarget, role.id);
+  assert.doesNotMatch(JSON.stringify(overview), /内部行为要求/);
+  runtime.store.saveAssistantAgent({ ...role, enabled: false });
+  assert.throws(() => runtime.callTool('local_agent_create_workflow', { name: '停用', steps: [roleStep] }), /已启用的智能体/);
 
   const apiRule = runtime.callTool('local_agent_create_rule', {
     name: '查询接口', triggers: ['查接口'],

@@ -10,6 +10,16 @@ const { ExecutionStore } = require('../src/execution-store');
 const { ExecutionEngine } = require('../src/execution-engine');
 const { createMcpInvocation } = require('../src/builtin-mcp-registry');
 const { buildArgs, readAgentEvents } = require('../src/agent-runner');
+test('scheduled Claude keeps existing MCP approvals and only adds web tools outside read-only mode',()=>{
+  const extra=['--allowedTools','mcp__test__read'];
+  for(const readOnly of [false,true]){
+    const args=buildArgs('claude','','test','',false,extra,{scheduled:true,readOnly,autoApprovePermissions:true});
+    assert.equal(args.filter(a=>a==='--permission-mode').length,1);
+    assert.equal(args[args.indexOf('--permission-mode')+1],'dontAsk');
+    assert.equal(args.filter(a=>a==='--allowedTools').length,1);
+    assert.equal(args[args.indexOf('--allowedTools')+1],extra[1]+(readOnly?'':',WebFetch,WebSearch'));
+  }
+});
 
 const chatId = 'assistant-chat-12345678';
 const taskId = 'assistant-task-12345678';

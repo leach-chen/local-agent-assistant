@@ -288,7 +288,9 @@ function renderWorkflows() {
         const target = automationData.assistantTargets?.find((item) => item.id === step.assistantTarget);
         return `${index + 1}. 协作编排：${target?.name || '已删除的编排'}${step.prompt ? ` · ${step.prompt}` : ''}`;
       }
-      return `${index + 1}. 智能体：${step.prompt}`;
+      const agent = automationData.assistantTargets?.find(item => item.id === step.assistantTarget && item.kind === 'agent');
+      const name = step.assistantTarget ? agent?.name || '智能体已停用或不存在' : '跟随全局配置';
+      return `${index + 1}. 智能体：${name} · ${step.prompt}`;
     }).join('\n');
     card.append(head, steps, automationMeta('workflows',workflow));
     list.append(card);
@@ -1153,11 +1155,27 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
   prompt.placeholder = '描述智能体要完成的任务';
   prompt.setAttribute('aria-label', '智能体任务');
   prompt.value = step.prompt || '';
+  const agent = document.createElement('select');
+  agent.className = 'workflow-step-agent-target';
+  agent.setAttribute('aria-label', '执行智能体');
+  agent.append(new Option('跟随全局配置', ''));
   const target = document.createElement('select');
   target.className = 'workflow-step-assistant-target'; target.setAttribute('aria-label', '选择已保存的协作编排');
-  target.append(new Option(automationData.assistantTargets?.length ? '选择协作编排' : '请先在智能体管理中创建编排', ''));
-  for (const item of automationData.assistantTargets || []) if (item.kind === 'orchestration') target.append(new Option(item.name, item.id));
-  target.value = step.assistantTarget || '';
+  target.append(new Option('选择协作编排', ''));
+  for (const item of automationData.assistantTargets || []) {
+    (item.kind === 'agent' ? agent : target).append(new Option(item.name, item.id));
+  }
+  if (target.options.length === 1) target.options[0].textContent = '请先在智能体配置中创建编排';
+  if (step.type === 'agent' && step.assistantTarget) {
+    agent.value = step.assistantTarget;
+    if (!agent.value) {
+      const missing = new Option('智能体已停用或不存在，请重新选择', step.assistantTarget);
+      missing.disabled = true;
+      agent.append(missing);
+      missing.selected = true;
+    }
+  }
+  if (step.type === 'assistant') target.value = step.assistantTarget || '';
   const httpFields = createHttpFields(step.type === 'http' ? step : {});
   httpFields.classList.add('workflow-http-fields');
   const update = () => {
@@ -1165,6 +1183,7 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
     localDirectory.hidden = type.value !== 'local' || !capability.value.startsWith('git.');
     localDirectory.required = !localDirectory.hidden;
     prompt.hidden = !['agent', 'assistant'].includes(type.value);
+    agent.hidden = type.value !== 'agent';
     prompt.placeholder = type.value === 'assistant' ? '说明这次调用协作编排要完成的任务' : '描述智能体要完成的任务';
     prompt.setAttribute('aria-label', type.value === 'assistant' ? '协作编排任务说明' : '智能体任务');
     target.hidden = type.value !== 'assistant'; target.required = type.value === 'assistant';
@@ -1173,7 +1192,7 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
   };
   type.addEventListener('change', update);
   capability.addEventListener('change', update);
-  fields.append(capability, localDirectory, prompt, target, httpFields);
+  fields.append(capability, localDirectory, agent, target, prompt, httpFields);
   const options = document.createElement('details');
   options.className='tc-params';
   options.innerHTML='<summary>条件与重试</summary><div class="tc-line"><input aria-label="判断来源" placeholder="step1 / message / param.环境"><select aria-label="判断关系"><option value="contains">包含</option><option value="excludes">不包含</option><option value="equals">等于</option><option value="passed">执行成功</option><option value="failed">执行失败</option></select><input aria-label="比较值" placeholder="比较值"></div><div class="tc-line"><label>失败重试 <input type="number" min="0" max="3"> 次</label><label><input type="checkbox">失败后继续</label></div><p>来源留空则始终执行。重试会重复调用，请确认操作可安全重复。</p>';
@@ -1193,7 +1212,19 @@ function addWorkflowStep(step = { type: 'agent', capability: 'system.info', prom
   autoById('workflow-steps').append(row);
 }
 
-function editWorkflow(workflow) {
+async function refreshWorkflowTargets() {
+  // The workbench keeps tool drawers alive while agents are edited elsewhere.
+  try {
+    const { targets } = await automationRequest('/api/assistant/targets');
+    automationData.assistantTargets = targets;
+  } catch {
+    setFormMessage('workflow-message', '智能体列表刷新失败，暂时使用上次加载的列表。', true);
+  }
+}
+
+async function editWorkflow(workflow) {
+  await refreshWorkflowTargets();
+  if (autoById('workflow-dialog').open) return;
   autoById('tc-params').value=(workflow.parameters||[]).map(p=>(p.required?'*':'')+p.name+'='+p.value).join('\n');
   autoById('workflow-id').value = workflow.id;
   autoById('workflow-name').value = workflow.name;
@@ -1210,7 +1241,8 @@ function workflowPayload(extra = {}) {
     if (type === 'local') return { ...row.optionsData(),type, capability: row.querySelector('.workflow-step-capability').value, directory: row.querySelector('.workflow-step-directory').value.trim() };
     if (type === 'assistant') return { ...row.optionsData(),type, assistantTarget: row.querySelector('.workflow-step-assistant-target').value, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
     if (type === 'http') return { ...row.optionsData(),type, ...readHttpFields(row.querySelector('.workflow-http-fields')) };
-    return { ...row.optionsData(),type, prompt: row.querySelector('.workflow-step-prompt').value.trim() };
+    const assistantTarget = row.querySelector('.workflow-step-agent-target').value;
+    return { ...row.optionsData(), type, ...(assistantTarget ? { assistantTarget } : {}), prompt: row.querySelector('.workflow-step-prompt').value.trim() };
   });
   return {
     id: autoById('workflow-id').value || undefined,
@@ -1380,7 +1412,9 @@ autoById('new-rule').addEventListener('click', () => {
   autoById('rule-dialog').showModal();
   autoById('rule-name').focus();
 });
-autoById('new-workflow').addEventListener('click', () => {
+autoById('new-workflow').addEventListener('click', async () => {
+  await refreshWorkflowTargets();
+  if (autoById('workflow-dialog').open) return;
   autoById('tc-params').value='';
   autoById('workflow-form').reset();
   autoById('workflow-id').value = '';

@@ -535,7 +535,7 @@
               <div class="tc-line" id="tc-timing">
                 <select aria-label="执行时间" id="tc-repeat"><option value="">立即执行</option><option value="once">指定日期</option><option value="daily">每天</option><option value="weekdays">周一至周五</option><option value="weekly">每周</option><option value="interval">间隔执行</option></select>
                 <input aria-label="日期" id="tc-date" type="date" hidden>
-                <select aria-label="星期" id="tc-day" hidden><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select>
+                <div role="group" aria-label="每周执行日" id="tc-day" hidden></div>
                 <input aria-label="时间" id="tc-time" type="time" value="09:00" hidden>
                 <label hidden>每 <input aria-label="间隔分钟" id="tc-minutes" type="number" min="1" max="43200" value="60"> 分钟</label>
               </div>
@@ -553,6 +553,13 @@
                 <div class="tc-line" id="tc-group-search" hidden><input id="tc-keyword" aria-label="群名" placeholder="输入群名或留空" maxlength="100"><button class="secondary-button" type="button" id="tc-search-groups">查询群聊</button></div>
                 <select aria-label="接收会话" id="tc-recipient"></select>
                 <input id="tc-address" aria-label="钉钉接收 ID" maxlength="256" hidden>
+                <div class="tc-line" id="tc-at-options" hidden>
+                  <select id="tc-at" aria-label="群内提醒"><option value="">不 @</option><option value="people">@ 指定成员</option><option value="all">@ 所有人</option></select>
+                  <input id="tc-at-ids" aria-label="成员 userId" placeholder="钉钉 userId，多个用逗号分隔" hidden>
+                  <small>群内 @ 需发送端安装并登录 dws，正文手写 @ 不会触发提醒。</small>
+                </div>
+                <button type="button" id="tc-add-recipient" class="secondary-button">＋ 添加接收对象</button>
+                <div id="tc-selected"></div>
                 <small id="tc-recipient-help"></small>
               </div>
               <p id="automation-run-note">确认后将在本机实际执行，结果仅在此显示。取消无法撤销已执行的操作。</p>

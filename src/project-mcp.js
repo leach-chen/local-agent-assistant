@@ -107,7 +107,7 @@ const TOOL_DEFINITIONS = [
               capability: { type: 'string', enum: Object.keys(LOCAL_ACTIONS) },
               directory: { type: 'string', maxLength: 2048 },
               prompt: { type: 'string', maxLength: 2000 },
-              assistantTarget: { type: 'string', minLength: 8, maxLength: 80 },
+              assistantTarget: { type: 'string', minLength: 8, maxLength: 80, description: 'agent 步骤可指定已启用的智能体 ID，省略时跟随全局配置。assistant 步骤需填写协作编排 ID。' },
             ...HTTP_ACTION_PROPERTIES,
             },
             additionalProperties: false,
@@ -459,7 +459,7 @@ function normalizeRule(input, store) {
   };
 }
 
-function normalizeWorkflow(input) {
+function normalizeWorkflow(input, store) {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name || name.length > 80) throw new Error('工作流名称必填且不能超过 80 个字符');
   if (!Array.isArray(input.steps) || input.steps.length < 1 || input.steps.length > 10) {
@@ -471,7 +471,7 @@ function normalizeWorkflow(input) {
       catch (error) { throw new Error(error.message); }
     }
     if (step?.type === 'agent' && typeof step.prompt === 'string' && step.prompt.trim() && step.prompt.length <= 2000) {
-      return { type: 'agent', prompt: step.prompt.trim() };
+      return require('./assistant-agents').normalizeWorkflowAgent(step, store);
     }
     if (step?.type === 'assistant' && /^[A-Za-z0-9_-]{8,80}$/.test(step.assistantTarget)
       && (step.prompt === undefined || typeof step.prompt === 'string' && step.prompt.length <= 2000)) {
@@ -485,6 +485,7 @@ function normalizeWorkflow(input) {
 
 function summarizeAutomations(store) {
   return {
+    assistantTargets: store.listAssistantAgents().filter(item => item.enabled).map(({ id, name, kind }) => ({ id, name, kind })),
     rules: store.list('rules').map(({ id, name, enabled, matchMode, triggers, action }) => ({
       id,
       name,
@@ -510,7 +511,7 @@ function summarizeAutomations(store) {
       steps: steps.map((step) => step.type === 'assistant'
         ? { type: 'assistant', assistantTarget: step.assistantTarget, taskConfigured: Boolean(step.prompt) }
         : step.type === 'agent'
-        ? { type: 'agent', promptConfigured: Boolean(step.prompt) }
+        ? { type: 'agent', ...(step.assistantTarget ? { assistantTarget: step.assistantTarget } : {}), promptConfigured: Boolean(step.prompt) }
         : step.type === 'http'
           ? { type: 'http', method: step.method, url: step.url }
           : { type: step.type, capability: step.capability }),
@@ -744,7 +745,7 @@ function createProjectMcpRuntime({
       };
     }
     if (name === 'local_agent_create_workflow') {
-      const normalized = normalizeWorkflow(args);
+      const normalized = normalizeWorkflow(args, store);
       for (const step of normalized.steps.filter(item => item.type === 'assistant')) {
         const target = store.getAssistantAgent(step.assistantTarget);
         if (!target || target.kind !== 'orchestration' || !target.enabled) throw new Error('工作流中的协作编排不存在或已停用');

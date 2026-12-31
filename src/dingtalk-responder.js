@@ -219,6 +219,7 @@ class DingTalkResponder {
     }
     const { accessToken, clientId } = await this.getAccessToken();
     if (context.robotCode && context.robotCode !== clientId) throw new Error('机器人身份已变更，通知未发送');
+    if (context.at) return require('./dingtalk-groups').sendMention({...context,robotCode:clientId}, title, content);
     try {
       return await this.sendDevelopmentNotice(context, content, type, clientId, accessToken, title, markdown);
     } catch (error) {

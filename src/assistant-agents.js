@@ -118,10 +118,22 @@ function resolveAssistantTarget(store, target = '', settings = store.getSettings
   return { id: selected.id, name: selected.name, kind: selected.kind, mode: selected.mode || 'sequential', instructions: selected.instructions || '', maxTurns: selected.maxTurns || 8, revision: selected.revision, signature, steps };
 }
 
+function normalizeWorkflowAgent(step, store) {
+  const normalized = { type: 'agent', prompt: step.prompt.trim() };
+  const id = step.assistantTarget;
+  if (id === undefined || id === '') return normalized;
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(id)) throw invalid('工作流智能体选择无效');
+  if (store) {
+    const profile = store.getAssistantAgent(id);
+    if (!profile?.enabled || profile.kind !== 'agent') throw invalid('请选择已启用的智能体，或改为跟随全局配置');
+  }
+  return { ...normalized, assistantTarget: id };
+}
+
 function publicAssistantTarget(target) {
   if (!target) return null;
   return { id: target.id, name: target.name, kind: target.kind, mode: target.mode,
     steps: target.steps.map(step => ({ id: step.profile.id, name: step.profile.name, revision: step.profile.revision })) };
 }
 
-module.exports = { agentResources, normalizeAssistantAgent, resolveAssistantTarget, publicAssistantTarget };
+module.exports = { agentResources, normalizeAssistantAgent, normalizeWorkflowAgent, resolveAssistantTarget, publicAssistantTarget };

@@ -44,13 +44,58 @@
   let reminder=false, recipientSeq=0;
   const addressType=$('tc-address-type'),address=$('tc-address'),help=$('tc-recipient-help');
   let robotCode='',recentTargets=[];
+  const chosen=[], days=$('tc-day');
+  for(const n of [1,2,3,4,5,6,0]){
+    const label=node('label'),box=node('input');
+    box.type='checkbox';box.value=n;
+    label.append(box,node('span','周'+'日一二三四五六'[n]));days.append(label);
+  }
+  function updateAt(){
+    const type=addressType.value;
+    $('tc-at-options').hidden=!(type==='group'||type==='search'||(type==='recent'&&recentTargets.find(t=>t.id===recipient.value)?.group));
+    $('tc-at-ids').hidden=$('tc-at').value!=='people';
+  }
+  function clearAt(){
+    $('tc-at').value='';$('tc-at-ids').value='';updateAt();
+  }
+  $('tc-at').onchange=updateAt;
+  recipient.onchange=clearAt;
+  function renderChosen(){
+    $('tc-selected').replaceChildren(...chosen.map((entry,i)=>{
+      const line=node('div',null,'tc-line');
+      line.append(node('span',entry.label+(entry.at==='all'?' @所有人':entry.at?' @'+entry.at.join('、'):'')),
+        button('移除',()=>{chosen.splice(i,1);renderChosen();}));
+      return line;
+    }));
+  }
+  function pendingRecipient(){
+    const type=addressType.value, manual=type==='group'||type==='user';
+    const value=manual?address.value.trim():recipient.value;
+    if(!value)return null;
+    let at=null;
+    if(!$('tc-at-options').hidden){
+      if($('tc-at').value==='all')at='all';
+      if($('tc-at').value==='people'){
+        at=$('tc-at-ids').value.split(/[,，\s]+/).filter(Boolean);
+        if(!at.length)throw Error('请填写需要 @ 的成员 userId');
+      }
+    }
+    return {to:type==='recent'?value:{robotCode,type:type==='user'?'user':'group',value},at,
+      label:manual?(type==='user'?'单聊 · ':'群聊 · ')+value:recipient.selectedOptions[0].textContent};
+  }
+  $('tc-add-recipient').onclick=()=>{
+    try{
+      const item=pendingRecipient();
+      if(!item)throw Error('请选择或填写接收对象');
+      if(chosen.some(x=>JSON.stringify(x.to)===JSON.stringify(item.to)))throw Error('已经添加该对象');
+      chosen.push(item);renderChosen();address.value=recipient.value='';clearAt();status('');
+    }catch(e){status(e.message,true);}
+  };
   function paintRecipients(preferred=''){
     const type=addressType.value;
     const manual=['group','user'].includes(type);
     address.hidden=!manual;
-    address.required=manual;
     recipient.hidden=manual;
-    recipient.required=!manual;
     $('tc-group-search').hidden=type!=='search';
     recipient.replaceChildren(new Option('请选择接收会话',''));
     if(type==='recent'){
@@ -60,24 +105,27 @@
     }else if(manual){
       address.placeholder=type==='user'?'钉钉 userId':'群 openConversationId';
       help.textContent=type==='user'?'无需历史会话，请填写当前企业的用户 ID。':'请确认机器人已在群中，消息对群成员可见。';
-    }else help.textContent='使用本机已登录的 dws 查询当前机器人所在群聊。';
+    }else help.textContent='使用本机已登录的 dws 查询群聊。';
+    clearAt();
   }
   addressType.onchange=()=>{recipientSeq++;address.value='';paintRecipients();};
   $('tc-search-groups').onclick=async()=>{
     const request=++recipientSeq;
     paintRecipients();help.textContent='正在查询群聊…';
     try{
-      const {groups}=await api('groups',{robotCode,query:$('tc-keyword').value.trim()});
+      const {groups,account,more}=await api('groups',{robotCode,query:$('tc-keyword').value.trim()});
       if(request!==recipientSeq)return;
       for(const g of groups)recipient.append(new Option(g.name+' · '+g.id,g.id));
       help.textContent=groups.length?'请核对目标群，群内所有人可见。':'未找到匹配群聊，也可以手动填写群 ID。';
+      if(account)help.textContent=(groups.length?'当前 dws 账号可见的群，请确认机器人已入群。':'当前 dws 账号未查到群，请检查登录的组织。')+(more?'仅显示前 100 条，请输入群名缩小范围。':'');
     }catch(e){if(request===recipientSeq)help.textContent=e.message;}
   };
-  async function loadRecipients(preferred){
-    const request=++recipientSeq;
+  async function loadRecipients(){
     const active=reminder || (repeat.value && notifyMode.value!=='none');
+    if(active && !$('tc-recipient-field').hidden && !addressType.disabled)return;
+    const request=++recipientSeq;
     $('tc-recipient-field').hidden=!active;
-    recipient.required=!!active;
+    recipient.required=false;
     address.required=false;
     if(!active)return;
     addressType.disabled=true;
@@ -90,11 +138,11 @@
       robotCode=data.robotCode;
       for(const opt of addressType.options)opt.disabled=opt.value!=='recent'&&!robotCode;
       if(!robotCode)addressType.value='recent';
-      paintRecipients(preferred);
+      paintRecipients();
       addressType.disabled=false;
     }catch(e){if(request===recipientSeq)help.textContent=e.message;}
   }
-  notifyMode.onchange=()=>loadRecipients(recipient.value);
+  notifyMode.onchange=loadRecipients;
   repeat.onchange=()=>{
     const r=repeat.value;
     $('tc-date').hidden=r!=='once';
@@ -103,7 +151,7 @@
     $('tc-minutes').parentElement.hidden=r!=='interval';
     $('tc-minutes').disabled=r!=='interval';
     $('tc-notify-field').hidden=!r||reminder;
-    loadRecipients(recipient.value);
+    loadRecipients();
     start.textContent=reminder?'创建提醒':r?'创建定时任务':'确认执行';
     note.textContent=r?'按服务所在电脑的时间执行，需保持服务运行。错过超过一分钟将跳过。任务参数会保存在本机。':'在本机实际执行，输入与结果会保存在任务中心。关闭弹窗可继续运行，取消无法撤销已执行的操作。';
   };
@@ -132,6 +180,11 @@
     nameInput.value=reminder?defaults.name||'':'';
     $('tc-name-field').hidden=!reminder;
     notifyMode.value='none';recipient.replaceChildren();
+    $('tc-recipient-field').hidden=true;
+    chosen.length=0;
+    if(Array.isArray(defaults.recipient))chosen.push(...defaults.recipient);
+    renderChosen();
+    if(defaults.notify)notifyMode.value=defaults.notify;
     addressType.value='recent';address.value='';$('tc-keyword').value='';paintRecipients();
     text.value=defaults.text ?? entry.triggers?.[0] ?? '';
     inputs.replaceChildren();
@@ -149,11 +202,11 @@
     output.textContent='';
     repeat.options[0].disabled=repeat.options[0].hidden=scheduled;
     repeat.value=scheduled?(defaults.repeat||'once'):'';
-    $('tc-date').value='';$('tc-time').value='09:00';$('tc-minutes').value=60;$('tc-day').value='1';
+    $('tc-date').value='';$('tc-time').value='09:00';$('tc-minutes').value=60;
+    for(const box of days.querySelectorAll('input'))box.checked=(defaults.days||[defaults.day??1]).includes(Number(box.value));
     if(scheduled && defaults.repeat){
       $('tc-time').value=defaults.time||'09:00';
       $('tc-minutes').value=defaults.minutes||60;
-      $('tc-day').value=defaults.day??1;
     }
     repeat.onchange();status('');
     cancel.onclick=async()=>{ if(current)try{await api('cancel',{id:current});status('正在取消…');}catch(e){status(e.message,true);} };
@@ -164,12 +217,9 @@
       try{
         const job=await api(scheduled?'schedule':'run',{
           kind,targetId:entry.id,text:text.value,name:nameInput.value,
-          notify:notifyMode.value,recipient:addressType.value==='recent'?recipient.value:{
-            robotCode,type:addressType.value==='user'?'user':'group',
-            value:addressType.value==='search'?recipient.value:address.value.trim(),
-          },
+          notify:notifyMode.value,recipients:scheduled&&(reminder||notifyMode.value!=='none')?[...chosen,pendingRecipient()].filter(Boolean):undefined,
           values:Object.fromEntries([...inputs.querySelectorAll('input')].map(n=>[n.dataset.param,n.value])),
-          repeat:repeat.value,day:Number($('tc-day').value),date:$('tc-date').value,time:$('tc-time').value,minutes:Number($('tc-minutes').value),
+          repeat:repeat.value,days:[...days.querySelectorAll('input:checked')].map(n=>Number(n.value)),date:$('tc-date').value,time:$('tc-time').value,minutes:Number($('tc-minutes').value),
         });
         if(scheduled)schedulesChanged();
         if(version!==seq)return;
@@ -357,16 +407,35 @@
     else await api('cancel',{id:r.id});
     refresh();
   }
-  function card(r){
+  function groupedSchedules(rows,running){
+    const jobs=new Map(running.filter(r=>r.scheduleId).map(r=>[r.scheduleId,r]));
+    const groups=new Map(['执行中','周期任务','单次待执行','已暂停','已结束'].map(label=>[label,[]]));
+    for(const r of rows){
+      const label=jobs.has(r.id)?'执行中':!r.next?(isPaused(r)?'已暂停':'已结束'):r.repeat==='once'?'单次待执行':'周期任务';
+      groups.get(label).push(r);
+    }
+    const open=new Map([...body.querySelectorAll('details[data-group]')].map(d=>[d.dataset.group,d.open]));
+    return [...groups].filter(([,items])=>items.length).map(([label,items])=>{
+      const group=node('details',null,'tc-group');
+      group.dataset.group=label;
+      group.open=open.get(label)??!['已暂停','已结束'].includes(label);
+      group.append(node('summary',label+' · '+items.length));
+      items.sort((a,b)=>(a.next||Infinity)-(b.next||Infinity)||b.created-a.created);
+      for(const r of items)group.append(card(r,jobs.get(r.id)));
+      return group;
+    });
+  }
+  function card(r,job){
     const row=node('article',null,'tc-row'), copy=node('div'), actions=node('div',null,'tc-line');
-    const label=r.type==='schedule'?(r.next?'下次 '+when(r.next):isPaused(r)?'已暂停':'已结束'):labels[r.status]||'运行中';
+    const label=job?'执行中':r.type==='schedule'?(r.next?'下次 '+when(r.next):isPaused(r)?'已暂停':'已结束'):labels[r.status]||'运行中';
     const elapsed=r.created ? Math.max(0,Math.floor(((r.finished||Date.now())-(typeof r.created==='number'?r.created:Date.parse(r.created)))/1000)) : 0;
-    const sub=r.type==='schedule' ? ({once:'单次',daily:'每天',weekly:'每周',weekdays:'周一至周五',interval:'每 '+r.minutes+' 分钟'})[r.repeat] :
+    const sub=r.type==='schedule' ? ({once:'单次',daily:'每天',weekly:'每周'+(r.days||[r.day]).map(n=>'日一二三四五六'[n]).join('、'),weekdays:'周一至周五',interval:'每 '+r.minutes+' 分钟'})[r.repeat] :
       [r.scheduleId?'定时':'',r.created?when(r.created):'',elapsed+' 秒',r.progress].filter(Boolean).join(' · ');
     const kind={reminder:'提醒',rules:'规则',workflows:'工作流'}[r.kind];
     copy.append(node('strong',(kind && (r.scheduleId||r.type==='schedule')?kind+' · ':'')+r.name),node('small',label+' · '+sub,r.status==='failed'?'error-text':''));
     if(r.recipientLabel)copy.append(node('small','钉钉 · '+r.recipientLabel+(r.delivery?' · '+r.delivery:'')));
-    if(!r.source)actions.append(button('详情',()=>detail(r.id)));
+    if(!r.source)actions.append(button('详情',()=>detail(job?.id||r.id)));
+    if(job)actions.append(button('停止本次',()=>stop(job)));
     if(r.source==='project')actions.append(button('日志',async()=>{
       const snap=await automationRequest('/api/assistant/projects/'+r.projectId+'/run/status');
       detailId=r.id;
@@ -377,7 +446,7 @@
     if(r.type==='schedule' && (r.next||isPaused(r)))actions.append(button(r.next?'暂停':'启用',()=>modify('toggle',r.id)));
     if(r.type==='history' && ['rules','workflows'].includes(r.kind))actions.append(button('重跑',()=>again(r.id)));
     if(r.source||r.type==='running')actions.append(button('停止',()=>stop(r)));
-    else actions.append(button('删除',()=>confirm('确认删除这条记录？')&&modify('remove',r.id)));
+    else if(!job)actions.append(button('删除',()=>confirm('确认删除这条记录？')&&modify('remove',r.id)));
     row.append(copy,actions);return row;
   }
   async function detail(id){
@@ -418,10 +487,10 @@
       $('task-center-open').querySelector('span').textContent='任务中心'+(live.length?' · '+live.length:unread?' •':'');
       if(!full||!center.open||detailId||tab==='assist')return;
       const rows=scope?data.schedules.filter(s=>forEntry(s,scope)):tab==='active'?live:tab==='schedule'?data.schedules:standalone?data.history.filter(r=>r.scheduleId):data.history;
-      const hash=tab+JSON.stringify(rows);
+      const hash=tab+JSON.stringify(rows)+(tab==='schedule'?JSON.stringify(data.running.map(r=>r.scheduleId)):'');
       if(hash===last&&tab!=='active')return;
       last=hash;
-      body.replaceChildren(...rows.map(card));
+      body.replaceChildren(...(tab==='schedule'?groupedSchedules(rows,data.running):rows.map(r=>card(r))));
       if(!rows.length)body.append(node('p',scope?'此项暂无定时任务。':tab==='schedule'?'点击「新建定时任务」，选择钉钉提醒、本地规则或工作流。':tab==='active'?'当前没有运行中的任务。':'暂无执行历史。'));
       if(!standalone&&rows.length&&tab==='history')body.append(button('清空历史',()=>confirm('删除本机自动化和分析历史？')&&modify('clear')));
     }catch(e){if(center.open&&!detailId)body.textContent=e.message;}
