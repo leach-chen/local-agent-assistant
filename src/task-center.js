@@ -82,7 +82,7 @@ class TaskCenter {
     if (revision && revision !== version) throw Error('配置已变更，请重新创建定时任务');
     return { entry, spec: { kind, targetId, name: entry.name, text, values: parameters(workflow, values), revision: version } };
   }
-  schedule(body, robot=false, now=Date.now()) {
+  schedule(body, robot=false, now=Date.now(), existingSchedule=null) {
     const reminder=body.kind==='reminder';
     const spec=reminder?{kind:'reminder',origin:robot?'robot':'web',name:body.name?.trim(),text:body.text?.trim()}:this.target(body).spec;
     if(reminder && (!spec.name || spec.name.length>80 || !spec.text || spec.text.length>3000))throw Error('请填写提醒名称和内容，分别不超过 80 和 3000 字');
@@ -93,8 +93,8 @@ class TaskCenter {
       Object.assign(spec,{recipient:dest.recipient||body.recipient,recipientLabel:dest.label,notify});
     }
     const existing=this.list('schedule');
-    if(existing.filter(r=>r.next||r.repeat!=='once').length>=100)throw Error('最多保存 100 个定时任务');
-    if(existing.length>=150) {
+    if(!existingSchedule && existing.filter(r=>r.next||r.repeat!=='once').length>=100)throw Error('最多保存 100 个定时任务');
+    if(!existingSchedule && existing.length>=150) {
       const old=existing.reverse().find(r=>!r.next && r.repeat==='once');
       if(old)this.handle({action:'remove',id:old.id});
     }
@@ -104,7 +104,15 @@ class TaskCenter {
       if (!Array.isArray(body.days)) throw Error('请选择星期');
       timing.days=[...new Set(body.days)];
     }
-    return this.put({...spec,type:'schedule',id:randomUUID(),created:now,...timing,next:nextRun(timing,now)});
+    const next=nextRun(timing,now);
+    const paused=existingSchedule && !existingSchedule.next && (existingSchedule.repeat!=='once' ||
+      (existingSchedule.at || Date.parse(existingSchedule.date+'T'+existingSchedule.time))>now);
+    if(existingSchedule?.origin==='robot' && spec.recipient?.length===1 && !spec.recipient[0].at &&
+        spec.recipient[0].to===existingSchedule.recipient){
+      spec.origin='robot';
+      spec.recipient=existingSchedule.recipient;
+    }
+    return this.put({...spec,type:'schedule',id:existingSchedule?.id||randomUUID(),created:existingSchedule?.created??now,...timing,next:paused?null:next});
   }
   tick(now = Date.now()) {
     for (const s of this.list('schedule')) {
@@ -188,7 +196,21 @@ class TaskCenter {
         return require('./dingtalk-groups').searchGroups(robotCode,b.query);
       }
       case 'schedule': return this.schedule(b);
-      case 'detail': return this.get(b.id);
+      case 'update': {
+        if(!b.id)throw Error('定时任务不存在');
+        const old=this.get(b.id);
+        if(old.type!=='schedule'||b.kind!==old.kind||b.targetId!==old.targetId)throw Error('定时任务目标不匹配');
+        return this.schedule(b,false,Date.now(),old);
+      }
+      case 'detail': {
+        const row=this.get(b.id);
+        if(row.type==='schedule' && row.repeat==='once' && row.at){
+          const date=new Date(row.at);
+          row.date=require('./robot-reminders').dateKey(date);
+          row.time=date.toTimeString().slice(0,5);
+        }
+        return row;
+      }
       case 'cancel': this.running.get(b.id)?.abort(); return {ok:true};
       case 'toggle': {
         const s = this.get(b.id);

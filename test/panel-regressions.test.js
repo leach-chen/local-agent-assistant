@@ -84,15 +84,17 @@ test('Markdown tables scroll inside both previews and tool sidebars collapse ind
       assert.ok(await box.locator('.md-table-scroll').first().evaluate(el=>el.scrollWidth>el.clientWidth && el.clientWidth>0));
     }
     const toggle=page.locator('.library-toggle:visible');
-    const side=page.locator('aside:has(+ .library-toggle:visible)');
+    const side=page.locator('#'+await toggle.getAttribute('aria-controls'));
     for(const width of [1500,680]){
       await page.setViewportSize({width,height:960});
+      if(width<=760)await toggle.click();
       assert.equal(await side.isVisible(),true,tool);
-      await toggle.click();
+      if(width<=760)await side.locator('.library-dismiss').click();
+      else await toggle.click();
       assert.equal(await side.isVisible(),false,tool);
       await toggle.click();
     }
-    await toggle.click();
+    await side.locator('.library-dismiss').click();
     await page.setViewportSize({width:1500,height:960});
   }
 });
@@ -131,6 +133,46 @@ test('single workflow steps select only enabled agents and retain their choice w
   assert.equal(app.automation.list('workflows')[0].steps[0].assistantTarget,undefined);
 });
 
+test('local control filters rules and workflows by schedule and search, including after schedule changes', { skip: !executable, timeout: 40000 }, async t => {
+  const { app, page, base } = await browserFixture(t, async () => ({ output: 'unused' }));
+  clearInterval(app.taskCenter.timer);
+  const rule = app.automation.save('rules', { name: '日报', enabled: true, triggers: ['汇总'], action: { type: 'reply', text: 'ok' } });
+  app.automation.save('rules', { name: '手动查询', enabled: false, triggers: ['查询'], action: { type: 'reply', text: 'ok' } });
+  const steps = [{ type: 'agent', prompt: '检查日志' }];
+  const workflow = app.automation.save('workflows', { name: '巡检', enabled: true, steps });
+  const manual = app.automation.save('workflows', { name: '排查', enabled: true, steps });
+  const common = { type: 'schedule', created: Date.now(), next: null, repeat: 'daily' };
+  app.taskCenter.put({ ...common, id: 'paused', kind: 'rules', targetId: rule.id });
+  app.taskCenter.put({ ...common, id: 'done', kind: 'workflows', targetId: workflow.id, repeat: 'once', at: Date.now() - 1000 });
+  app.taskCenter.put({ ...common, id: 'reminder', kind: 'reminder', targetId: manual.id });
+  page.setDefaultTimeout(7000);
+  await page.goto(base + '/#automation');
+  await page.locator('#rules-list .automation-schedule', { hasText: '定时已暂停' }).waitFor();
+  const rules = page.locator('#rules-list h3');
+  await page.selectOption('#rule-filter', { label: '已设置定时任务' });
+  assert.deepEqual(await rules.allTextContents(), ['日报']);
+  await page.fill('#rule-search', '查询');
+  assert.equal(await page.textContent('#rule-summary'), '0 / 2 条');
+  await page.selectOption('#rule-filter', { label: '未设置定时任务' });
+  assert.deepEqual(await rules.allTextContents(), ['手动查询']);
+  await page.fill('#rule-search', '');
+  await page.selectOption('#rule-filter', 'enabled');
+  assert.deepEqual(await rules.allTextContents(), ['日报']);
+  await page.click('#automation-tab-workflows');
+  const workflows = page.locator('#workflows-list h3');
+  await page.selectOption('#workflow-filter', 'unscheduled');
+  assert.deepEqual(await workflows.allTextContents(), ['排查']);
+  await page.selectOption('#workflow-filter', 'scheduled');
+  assert.deepEqual(await workflows.allTextContents(), ['巡检']);
+  app.taskCenter.handle({ action: 'remove', id: 'done' });
+  await page.evaluate(() => window.taskCenter.refreshSchedules());
+  assert.equal(await page.textContent('#workflow-summary'), '0 / 2 个');
+  app.taskCenter.put({ ...common, id: 'active', kind: 'workflows', targetId: manual.id, next: Date.now() + 3600000 });
+  await page.evaluate(() => window.taskCenter.refreshSchedules());
+  assert.deepEqual(await workflows.allTextContents(), ['排查']);
+  assert.equal(await page.textContent('#workflow-summary'), '1 / 2 个');
+});
+
 test('schedule dialog creates a multi-day reminder for a group and a direct chat', { skip: !executable, timeout: 40000 },async t=>{
   const { app,page,base }=await browserFixture(t,async()=>({output:'unused'}));
   app.store.write({clientId:'mock',clientSecret:'mock'});
@@ -164,10 +206,37 @@ test('schedule dialog creates a multi-day reminder for a group and a direct chat
   await page.fill('#tc-address','u1');
   await page.click('#automation-run-start');
   await page.locator('.tc-group[data-group="周期任务"] .tc-row').waitFor();
+  await page.click('#automation-run-close');
   const row=app.taskCenter.list('schedule').find(s=>s.repeat==='weekly');
   assert.deepEqual(row.days,[1,3]);
   assert.equal(row.recipient.length,2);
   assert.equal(row.recipient[0].at,'all');
+  const weeklyCard=page.locator('.tc-group[data-group="周期任务"] .tc-row').filter({hasText:'周报'});
+  await weeklyCard.getByRole('button',{name:'编辑'}).click();
+  await page.locator('#automation-run-dialog[open]').waitFor();
+  assert.match(await page.textContent('#automation-run-title'),/编辑定时任务/);
+  assert.equal(await page.inputValue('#tc-reminder-name'),'周报');
+  assert.equal(await page.locator('#tc-selected .tc-line').count(),2);
+  await page.selectOption('#tc-repeat','daily');
+  assert.equal(await page.textContent('#automation-run-start'),'保存修改');
+  await page.selectOption('#tc-repeat','weekly');
+  await page.fill('#tc-reminder-name','周报已更新');
+  await page.click('#automation-run-start');
+  await weeklyCard.filter({hasText:'周报已更新'}).waitFor();
+  const edited=app.taskCenter.list('schedule').find(s=>s.id===row.id);
+  assert.equal(edited.name,'周报已更新');
+  assert.equal(app.taskCenter.list('schedule').filter(s=>s.repeat==='weekly').length,1);
+  await page.click('#automation-run-close');
+  await page.locator('.tc-group[data-group="已结束"] summary').click();
+  await page.locator('.tc-group[data-group="已结束"]').getByRole('button',{name:'编辑'}).click();
+  await page.locator('#tc-date').waitFor();
+  assert.equal(await page.inputValue('#tc-date'),'2020-01-01');
+  assert.equal(await page.inputValue('#tc-time'),'09:00');
+  await page.click('#automation-run-close');
+  await page.getByRole('button',{name:/新建定时任务/}).click();
+  await page.getByRole('button',{name:'下一步'}).click();
+  assert.equal(await page.textContent('#automation-run-start'),'创建提醒');
+  assert.equal(await page.inputValue('#tc-date'),'');
 });
 
 test('Claude session approval survives page reload and can be revoked from the conversation menu', { skip: !executable, timeout: 60000 }, async t => {

@@ -47,6 +47,34 @@
   const selected = (pane) => {
     bar.hidden = !contextTools.includes(pane.tool);
   };
+  const boardButton = get('assistant-project-issues');
+  const issueCount = get('assistant-issue-count');
+  boardButton.onclick = () => openAssistantToolDrawer('issues');
+  let countRequest = 0;
+  function showIssueCount(count) {
+    issueCount.hidden = !count;
+    issueCount.textContent = count ? String(count) : '';
+    boardButton.title = count == null ? '需求看板' : `需求看板 · ${count} 条未完成`;
+    boardButton.setAttribute('aria-label', boardButton.title);
+  }
+  function updateIssueCount(projectId, items) {
+    if (projectId !== project()?.id) return;
+    countRequest++;
+    showIssueCount(items.filter(item => item.state !== '已完成').length);
+  }
+  async function refreshIssueCount() {
+    const projectId = project()?.id;
+    if (!projectId) return;
+    const token = ++countRequest;
+    try {
+      const result = await api('issues', { projectId, countOnly: true });
+      if (token !== countRequest || projectId !== project()?.id) return;
+      if (result.items) updateIssueCount(projectId, result.items);
+      else showIssueCount(result.openCount);
+    } catch {
+      if (token === countRequest) showIssueCount(null);
+    }
+  }
   let owner, projectKey;
   function remember() {
     if (projectKey && projectKey !== 'workbench-layout:none')
@@ -56,12 +84,15 @@
   }
   function activate(chat) {
     if (!assistantHistory?.ready || (chat.projectId && !assistantProjectsLoaded && !project())) return;
-    const key = 'workbench-layout:' + (chat.projectId || 'none');
+    const key = 'workbench-layout:' + (project()?.id || 'none');
     if (owner !== chat.id) dialog.close();
     owner = chat.id;
     if (key === projectKey) return;
     remember();
     projectKey = key;
+    boardButton.hidden = !project();
+    showIssueCount(null);
+    void refreshIssueCount();
     let state;
     try {
       state = JSON.parse(localStorage.getItem(key));
@@ -604,6 +635,8 @@
     needsPoint,
     beforeRun,
     api,
+    refreshIssueCount,
+    updateIssueCount,
     activate,
     bindPane,
     selected,

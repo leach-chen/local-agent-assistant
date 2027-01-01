@@ -12,7 +12,7 @@ const { knowledgeChoices } = require('../src/text-analysis-tools');
 const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(fs.existsSync);
 
 test('created assistant projects open their directories from the current project and project menu', { skip: !executable, timeout: 60000 }, async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-project-directory-ui-'));
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-project-directory-ui-')));
   const primary = path.join(directory, '项目 & primary'); const secondary = path.join(directory, 'second repository');
   fs.mkdirSync(primary); fs.mkdirSync(secondary);
   const selections = [primary, primary, null, secondary];
@@ -40,6 +40,8 @@ test('created assistant projects open their directories from the current project
   });
   await page.goto(`http://127.0.0.1:${app.server.address().port}/#assistant`);
   assert.equal(await page.locator('#assistant-project-open').count(), 0);
+  await page.locator('#assistant-input').fill('创建项目前的草稿');
+  const previousId = await page.evaluate(() => assistantState.activeChatId);
   await page.locator('#assistant-project-add').click();
   await page.locator('#assistant-project-name').fill('目录跳转测试');
   assert.equal(await page.locator('#assistant-project-dialog textarea').count(), 0);
@@ -67,10 +69,13 @@ test('created assistant projects open their directories from the current project
   await page.locator('#assistant-project-dialog').waitFor({ state: 'hidden' });
   const header = page.locator('.assistant-project-group-header').filter({ hasText: '目录跳转测试' });
   await page.waitForFunction(id => document.querySelector('#assistant-target-select').value === id, agent.id);
+  assert.equal(await page.locator('#assistant-project-select').inputValue(), app.automation.listAssistantProjects()[0].id);
+  assert.equal(await page.locator('#assistant-input').inputValue(), '');
+  assert.equal(await page.evaluate(id => assistantState.chats.find(c => c.id === id).draft, previousId), '创建项目前的草稿');
   const expanded = await header.getAttribute('aria-expanded');
   await header.locator('.assistant-project-more').click();
   const menuItems = await header.locator('.assistant-conversation-menu button').allTextContents();
-  assert.deepEqual(menuItems.map(text => text.replace(/^[✎▱⌫]/, '')), ['编辑项目', '打开目录：项目 & primary', '打开目录：second repository', '删除项目']);
+  assert.deepEqual(menuItems.map(text => text.replace(/^[＋✎▱⌫]/, '')), ['编辑项目', '新建会话', '打开目录：项目 & primary', '打开目录：second repository', '删除项目']);
   const primaryAction = header.locator('.assistant-conversation-menu button').filter({ hasText: '打开目录：项目 & primary' });
   assert.equal(await primaryAction.getAttribute('title'), primary);
   await primaryAction.click();

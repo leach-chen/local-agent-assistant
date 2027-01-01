@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { agentSearchDirectories, findAgentCommand } = require('../src/agent-discovery');
-const { listAgents } = require('../src/agent-runner');
+const { listAgents, defaultAvailableAgent } = require('../src/agent-runner');
 const { createApp } = require('./helpers/create-app');
 const { ConfigStore } = require('../src/config-store');
 
@@ -16,6 +16,14 @@ function virtualFiles(paths, insensitive = false) {
     readFileSync(file) { if (!files.has(normalize(file))) throw new Error('missing'); return 'SET "_prog=node"\n"%_prog%" "%dp0%\\node_modules\\codex\\bin.js" %*\n'; },
     statSync(file) { if (!files.has(normalize(file))) throw new Error('missing'); return { isFile: () => true }; }, accessSync(file) { if (!files.has(normalize(file))) throw new Error('missing'); } };
 }
+
+test('default available agent prefers an installed tool', () => {
+  const fsImpl = virtualFiles(['/usr/local/bin/codex']);
+  const options = { env: { PATH: '/usr/local/bin' }, platform: 'darwin', home: '/Users/dev', executable: '/usr/local/bin/node', fsImpl };
+  assert.equal(defaultAvailableAgent(options), 'codex');
+  fsImpl.files.clear();
+  assert.equal(defaultAvailableAgent(options), '');
+});
 
 test('Windows detection prefers PATH and falls back to npm and native CLI directories without executing commands', () => {
   const env = { PATH: '"C:\\Tools";C:\\Tools', PATHEXT: '.EXE;.CMD;.BAT', APPDATA: 'C:\\Users\\Dev\\AppData\\Roaming' };
@@ -71,7 +79,7 @@ test('macOS detects the CLI bundled with Codex desktop when no standalone CLI is
 });
 
 const executable = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(file => fs.existsSync(file));
-test('agent picker lists detected tools, preserves draft settings on rescan and retains a missing configured choice', { skip: !executable, timeout: 60000 }, async t => {
+test('agent picker lists detected tools, preserves draft settings on rescan and selects an available fallback', { skip: !executable, timeout: 60000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-detection-ui-'));
   const app = createApp({ store: new ConfigStore(directory), listener: { client: null, async start() {}, async stop() {} }, agentRunner: async () => ({ output: 'ok' }) });
   app.automation.saveSettings({ agent: 'codex' });
@@ -94,8 +102,10 @@ test('agent picker lists detected tools, preserves draft settings on rescan and 
   await page.locator('#detect-agents').click(); await page.waitForFunction(() => document.querySelector('#agent-select').options.length === 2);
   assert.equal(await select.inputValue(), 'codex'); assert.equal(await page.locator('#agent-model-custom').inputValue(), 'draft-model'); assert.equal(await page.locator('#save-agent-config').isEnabled(), true);
   agents = agents.map(agent => agent.id === 'codex' ? { ...agent, available: false, commandPath: '' } : agent);
-  await page.locator('#detect-agents').click(); await page.waitForFunction(() => document.querySelector('#agent-select option[value="codex"]').disabled);
-  assert.equal(await select.inputValue(), 'codex'); assert.match(await page.locator('#agent-availability').textContent(), /当前已配置的工具未检测到/);
+  await page.locator('#detect-agents').click(); await page.waitForFunction(() => document.querySelector('#agent-select').value === 'claude');
+  assert.equal(await select.locator('option[value="codex"]').count(), 0);
+  assert.match(await page.locator('#agent-availability').textContent(), /支持的工具类型：Codex、Claude Code、OpenCode、TDDC/);
+  assert.match(await page.locator('#agent-availability').textContent(), /当前配置的Codex未检测到/);
   assert.equal(await select.locator('option[value="tddc"]').count(), 0);
   assert.equal(app.automation.getSettings().model, '', 'detection does not save or replace draft configuration');
   assert.deepEqual(errors, []);

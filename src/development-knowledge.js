@@ -410,9 +410,9 @@ function saveDevelopmentMemoryCandidate(store, candidate, project, { confirmedBy
   });
 }
 
-function createDevelopmentKnowledgeOutputFilter(onOutput) {
-  const openTag = '<development-memory-candidate>';
-  const closeTag = '</development-memory-candidate>';
+function createDevelopmentKnowledgeOutputFilter(onOutput, tag = 'development-memory-candidate') {
+  const openTag = '<' + tag + '>';
+  const closeTag = '</' + tag + '>';
   let pending = '';
   let insideCandidate = false;
   const emit = (value) => {

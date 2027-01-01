@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { knowledgeChoices } = require('./text-analysis-tools');
 const { normalizeAssistantAgent } = require('./assistant-agents');
+const { defaultAvailableAgent } = require('./agent-discovery');
 const { randomUUID } = require('node:crypto');
 const Database = require('better-sqlite3');
 const { SCHEMA_VERSION, APPLICATION_ID, SCHEMA_SQL, ASSISTANT_HISTORY_SQL, PLAN_SQL } = require('./database-schema');
@@ -118,7 +119,8 @@ class ExecutionStore {
     }
     this.db.transaction(() => {
       this.db.exec(SCHEMA_SQL);
-      this.db.prepare('INSERT INTO settings (id, value) VALUES (1, ?)').run(JSON.stringify(DEFAULT_SETTINGS));
+      const initialSettings = { ...DEFAULT_SETTINGS, agent: defaultAvailableAgent() };
+      this.db.prepare('INSERT INTO settings (id, value) VALUES (1, ?)').run(JSON.stringify(initialSettings));
       this.db.pragma(`application_id = ${APPLICATION_ID}`);
       this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
     })();

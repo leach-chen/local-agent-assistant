@@ -152,7 +152,7 @@
     $('tc-minutes').disabled=r!=='interval';
     $('tc-notify-field').hidden=!r||reminder;
     loadRecipients();
-    start.textContent=reminder?'创建提醒':r?'创建定时任务':'确认执行';
+    start.textContent=dialog.dataset.mode==='edit'?'保存修改':reminder?'创建提醒':r?'创建定时任务':'确认执行';
     note.textContent=r?'按服务所在电脑的时间执行，需保持服务运行。错过超过一分钟将跳过。任务参数会保存在本机。':'在本机实际执行，输入与结果会保存在任务中心。关闭弹窗可继续运行，取消无法撤销已执行的操作。';
   };
   function display(job) {
@@ -164,12 +164,13 @@
     output.textContent=job.output || '';
     note.textContent=running?'关闭后可在任务中心查看进度。':'执行记录已保存在任务中心。';
   }
-  function run(kind,entry,defaults={},scheduled=kind==='reminder') {
+  function run(kind,entry,defaults={},scheduled=kind==='reminder',editScheduleId='') {
     if(dialog.open)return;
     const version=++seq;
+    dialog.dataset.mode=editScheduleId?'edit':scheduled?'create':'run';
     reminder=kind==='reminder';
     const workflow=kind==='workflows'?entry:automationData.workflows.find(w=>w.id===entry.action?.workflowId);
-    $('automation-run-title').textContent=reminder?'新建钉钉提醒':(scheduled?'定时执行 · ':'立即执行 · ')+entry.name;
+    $('automation-run-title').textContent=editScheduleId?'编辑定时任务 · '+(reminder?'钉钉提醒':entry.name):reminder?'新建钉钉提醒':(scheduled?'定时执行 · ':'立即执行 · ')+entry.name;
     $('automation-run-target').textContent=reminder?'使用当前机器人的主动消息能力，按服务所在电脑时间发送。':entry.action?actionLabel(entry.action):'工作流 · 共 '+entry.steps.length+' 步';
     const field=$('automation-run-field');
     field.hidden=!!entry.action && !['workflow','http'].includes(entry.action.type);
@@ -183,6 +184,7 @@
     $('tc-recipient-field').hidden=true;
     chosen.length=0;
     if(Array.isArray(defaults.recipient))chosen.push(...defaults.recipient);
+    else if(defaults.recipient)chosen.push({to:defaults.recipient,label:defaults.recipientLabel});
     renderChosen();
     if(defaults.notify)notifyMode.value=defaults.notify;
     addressType.value='recent';address.value='';$('tc-keyword').value='';paintRecipients();
@@ -205,6 +207,7 @@
     $('tc-date').value='';$('tc-time').value='09:00';$('tc-minutes').value=60;
     for(const box of days.querySelectorAll('input'))box.checked=(defaults.days||[defaults.day??1]).includes(Number(box.value));
     if(scheduled && defaults.repeat){
+      $('tc-date').value=editScheduleId?defaults.date||'':'';
       $('tc-time').value=defaults.time||'09:00';
       $('tc-minutes').value=defaults.minutes||60;
     }
@@ -215,7 +218,8 @@
       if(start.hidden||start.disabled)return;
       start.disabled=true;
       try{
-        const job=await api(scheduled?'schedule':'run',{
+        const job=await api(editScheduleId?'update':scheduled?'schedule':'run',{
+          ...(editScheduleId?{id:editScheduleId}:{}),
           kind,targetId:entry.id,text:text.value,name:nameInput.value,
           notify:notifyMode.value,recipients:scheduled&&(reminder||notifyMode.value!=='none')?[...chosen,pendingRecipient()].filter(Boolean):undefined,
           values:Object.fromEntries([...inputs.querySelectorAll('input')].map(n=>[n.dataset.param,n.value])),
@@ -226,7 +230,7 @@
         field.hidden=start.hidden=timing.hidden=inputs.hidden=true;
         $('tc-name-field').hidden=$('tc-recipient-field').hidden=$('tc-notify-field').hidden=true;
         if(scheduled){
-          status('已创建');note.textContent='下次执行 '+when(job.next)+' · 可在任务中心管理';close.textContent='关闭';
+          status(editScheduleId?'已更新':'已创建');note.textContent=job.next?'下次执行 '+when(job.next)+' · 可在任务中心管理':'任务已保存，仍处于暂停状态。';close.textContent='关闭';
         } else {
           current=job.id;display(job);watch(job.id);
         }
@@ -253,6 +257,16 @@
     automationData.workflows=data.workflows;
     run(record.kind,entry,record,record.type==='schedule');
   }
+  async function editSchedule(id) {
+    const record=await api('detail',{id});
+    if(record.type!=='schedule')throw Error('定时任务不存在');
+    if(record.kind==='reminder')return run('reminder',{},record,true,id);
+    const data=await getCatalog();
+    const entry=data[record.kind]?.find(x=>x.id===record.targetId);
+    if(!entry?.enabled)throw Error('目标已停用或删除，无法编辑此定时任务');
+    automationData.workflows=data.workflows;
+    run(record.kind,entry,record,true,id);
+  }
   function commands(){
     const list=[{title:'任务中心',detail:'查看进度、定时任务与执行历史',icon:'◷',shortcut:'任务',run:()=>open()}];
     for(const kind of ['rules','workflows'])for(const x of catalog?.[kind]||[]){
@@ -269,13 +283,15 @@
   async function refreshCommands(){
     try {await getCatalog();if($('assistant-command-palette').open)renderAssistantCommandList($('assistant-command-search').value);}catch{}
   }
-  let scope=null, schedules=null, scheduleTimer, scheduleRequest=0;
+  let scope=null, schedulesByTarget=null, scheduleTimer, scheduleRequest=0;
   const channel=window.BroadcastChannel && new BroadcastChannel('automation-schedules');
   const forEntry=(s,target)=>s.kind===target.kind && s.targetId===target.entry.id;
+  const scheduleKey=(kind,id)=>kind+':'+id;
+  const hasSchedule=(kind,id)=>schedulesByTarget?.has(scheduleKey(kind,id));
   const isPaused=s=>!s.next && (s.repeat!=='once' || (s.at || Date.parse(s.date+'T'+s.time))>Date.now());
   function paintSchedule(b){
     const target=b.targetEntry;
-    const items=schedules?.filter(s=>forEntry(s,target)) || [];
+    const items=schedulesByTarget?.get(scheduleKey(target.kind,target.entry.id)) || [];
     const next=items.filter(s=>s.next).sort((a,b)=>a.next-b.next)[0]?.next;
     const paused=items.some(isPaused);
     const disabled=!target.entry.enabled || !automationData.settings.enabled;
@@ -297,14 +313,24 @@
     b.type='button';
     b.targetEntry={kind,entry};
     b.onclick=()=>{
-      if(schedules?.some(s=>forEntry(s,b.targetEntry)))open('schedule',b.targetEntry);
+      if(hasSchedule(kind,entry.id))open('schedule',b.targetEntry);
       else run(kind,entry,{},true);
     };
     paintSchedule(b);
     meta.append(b);
   }
   function updateSchedules(rows){
-    schedules=rows.filter(s=>s.kind!=='reminder');
+    const schedules=rows.filter(s=>s.kind!=='reminder');
+    const previous=schedulesByTarget;
+    schedulesByTarget=new Map();
+    for(const s of schedules){
+      const key=scheduleKey(s.kind,s.targetId);
+      if(!schedulesByTarget.has(key))schedulesByTarget.set(key,[]);
+      schedulesByTarget.get(key).push(s);
+    }
+    if(!previous || previous.size!==schedulesByTarget.size || [...previous.keys()].some(key=>!schedulesByTarget.has(key))){
+      document.dispatchEvent(new Event('automation-schedule-targets-changed'));
+    }
     document.querySelectorAll('.automation-schedule').forEach(paintSchedule);
     clearTimeout(scheduleTimer);
     const due=Math.min(...schedules.filter(s=>s.next).map(s=>s.next));
@@ -319,7 +345,7 @@
       const data=await api('list',{full:true});
       if(request===scheduleRequest)updateSchedules(data.schedules);
     } catch {
-      if(request===scheduleRequest && !schedules){
+      if(request===scheduleRequest && !schedulesByTarget){
         for(const b of document.querySelectorAll('.automation-schedule'))b.textContent='定时状态加载失败';
       }
     }
@@ -425,6 +451,19 @@
       return group;
     });
   }
+  function groupedHistory(rows){
+    const groups=new Map([['定时执行',[]],['手动执行',[]]]);
+    for(const r of rows)groups.get(r.scheduleId?'定时执行':'手动执行').push(r);
+    const open=new Map([...body.querySelectorAll('details[data-history-group]')].map(d=>[d.dataset.historyGroup,d.open]));
+    return [...groups].filter(([,items])=>items.length).map(([label,items])=>{
+      const group=node('details',null,'tc-group');
+      group.dataset.historyGroup=label;
+      group.open=open.get(label) ?? true;
+      group.append(node('summary',label+' · '+items.length));
+      for(const r of items)group.append(card(r));
+      return group;
+    });
+  }
   function card(r,job){
     const row=node('article',null,'tc-row'), copy=node('div'), actions=node('div',null,'tc-line');
     const label=job?'执行中':r.type==='schedule'?(r.next?'下次 '+when(r.next):isPaused(r)?'已暂停':'已结束'):labels[r.status]||'运行中';
@@ -444,6 +483,7 @@
     const chat=assistantState.chats.find(c=>c.id===r.chatId);
     if(chat)actions.append(button('会话',()=>{center.close();return activateAssistantChat(chat);}));
     if(r.type==='schedule' && (r.next||isPaused(r)))actions.append(button(r.next?'暂停':'启用',()=>modify('toggle',r.id)));
+    if(r.type==='schedule')actions.append(button('编辑',()=>editSchedule(r.id)));
     if(r.type==='history' && ['rules','workflows'].includes(r.kind))actions.append(button('重跑',()=>again(r.id)));
     if(r.source||r.type==='running')actions.append(button('停止',()=>stop(r)));
     else if(!job)actions.append(button('删除',()=>confirm('确认删除这条记录？')&&modify('remove',r.id)));
@@ -490,7 +530,7 @@
       const hash=tab+JSON.stringify(rows)+(tab==='schedule'?JSON.stringify(data.running.map(r=>r.scheduleId)):'');
       if(hash===last&&tab!=='active')return;
       last=hash;
-      body.replaceChildren(...(tab==='schedule'?groupedSchedules(rows,data.running):rows.map(r=>card(r))));
+      body.replaceChildren(...(tab==='schedule'?groupedSchedules(rows,data.running):tab==='history'?groupedHistory(rows):rows.map(r=>card(r))));
       if(!rows.length)body.append(node('p',scope?'此项暂无定时任务。':tab==='schedule'?'点击「新建定时任务」，选择钉钉提醒、本地规则或工作流。':tab==='active'?'当前没有运行中的任务。':'暂无执行历史。'));
       if(!standalone&&rows.length&&tab==='history')body.append(button('清空历史',()=>confirm('删除本机自动化和分析历史？')&&modify('clear')));
     }catch(e){if(center.open&&!detailId)body.textContent=e.message;}
@@ -588,7 +628,7 @@
       }));
     document.body.append(edit);edit.onclose=()=>edit.remove();edit.showModal();
   };
-  window.taskCenter={open,run,commands,refreshCommands,anomaly,acceptance,addScheduleButton,refreshSchedules};
+  window.taskCenter={open,run,commands,refreshCommands,anomaly,acceptance,addScheduleButton,refreshSchedules,hasSchedule};
   if(standalone){
     center.classList.add('tc-standalone');
     center.querySelector('.dialog-close').hidden=true;

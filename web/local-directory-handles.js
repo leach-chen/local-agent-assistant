@@ -57,6 +57,11 @@
     }
     getFileHandle(name, options) { return this.child(name, 'file', options); }
     getDirectoryHandle(name, options) { return this.child(name, 'directory', options); }
+    async pasteFile(file, name) {
+      if (file.size > 30 * 1024 * 1024) throw new Error('单个文件不能超过 30 MB。');
+      const data = encodeBytes(new Uint8Array(await file.arrayBuffer()));
+      return request('paste', { ...this.input(), name, data });
+    }
     async getFile() {
       const data = await request('read', this.input());
       this.version = data.version;

@@ -79,7 +79,7 @@ test('workbench keeps tool drafts and network pane sizing across drawer closes a
   await collapse.click();
   assert.equal(await collapse.textContent(), '›');
   const open = title => page.locator('#assistant-all-tools button').filter({ hasText: title }).click();
-  const close = () => page.locator('#assistant-tool-close').click();
+  const close = () => page.click('#assistant-tool-close');
   await open('网络请求');
   const network = page.frameLocator('iframe[data-tool="network"]');
   const url = network.locator('#network-url');
@@ -125,6 +125,57 @@ test('workbench keeps tool drafts and network pane sizing across drawer closes a
   assert.deepEqual(errors, []);
 });
 
+test('full-screen toolbar starts visible and stays in the state chosen by the user', browserOptions, async t => {
+  const { page, errors } = await openWorkbench(t);
+  page.setDefaultTimeout(6000);
+  const reveal = page.locator('#assistant-toolbar-reveal');
+  const hide = page.locator('#assistant-toolbar-hide');
+  const tabs = page.locator('#assistant-tool-tabs');
+  const stage = page.locator('#assistant-tool-stage');
+  const expand = page.locator('#assistant-tool-expand');
+  await page.locator('#assistant-all-tools button').filter({ hasText: 'JSON格式化' }).click();
+  assert.ok(await reveal.isHidden());
+  await tabs.getByRole('tab', { name: '时间戳转换' }).click();
+  await expand.click();
+  const full = { x: 0, y: 0, ...page.viewportSize() };
+  const withToolbar = await stage.boundingBox();
+  assert.ok(withToolbar.y > 0);
+  assert.ok(await tabs.isVisible());
+  assert.ok(await reveal.isHidden());
+  await hide.click();
+  assert.deepEqual(await stage.boundingBox(), full);
+  const button = await reveal.boundingBox();
+  assert.equal(button.y + button.height / 2, full.height / 2);
+  await page.mouse.move(full.width / 2, 0);
+  assert.ok(await tabs.isHidden());
+  await page.evaluate(() => openAssistantToolDrawer('json'));
+  assert.ok(await tabs.isHidden());
+  await reveal.click();
+  assert.deepEqual(await stage.boundingBox(), withToolbar);
+  for (const name of ['时间戳转换', 'JSON格式化']) {
+    const tab = tabs.getByRole('tab', { name });
+    await tab.click();
+    assert.equal(await tab.getAttribute('aria-selected'), 'true');
+    assert.ok(await tabs.isVisible());
+    assert.deepEqual(await stage.boundingBox(), withToolbar);
+  }
+  await hide.press('Enter');
+  assert.ok(await tabs.isHidden());
+  await reveal.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.ok(await tabs.isVisible());
+  await page.frameLocator('iframe[data-tool="json"]').locator('#json-input').click();
+  assert.ok(await tabs.isVisible());
+  await expand.click();
+  assert.ok(await hide.isHidden());
+  await expand.click();
+  await hide.click();
+  await page.keyboard.press('Control+j');
+  await page.keyboard.press('Control+j');
+  assert.ok(await tabs.isVisible());
+  assert.deepEqual(errors, []);
+});
+
 test('full-screen tools share a compact tab bar and logcat reports background collection', browserOptions, async t => {
   const { page, errors } = await openWorkbench(t);
   await page.route('**/api/android-logcat/devices', route => route.fulfill({ json: { devices: [{ label: 'Test', serial: 'test' }] } }));
@@ -140,17 +191,19 @@ test('full-screen tools share a compact tab bar and logcat reports background co
   await page.locator('#assistant-all-tools button').filter({ hasText: '本机目录' }).click();
   const files = page.frameLocator('iframe[data-tool="file-browser"]');
   const title = files.locator('.file-browser-header h1');
-  await title.waitFor();
+  await files.locator('#file-browser-open').waitFor();
   await expand.click();
   assert.ok(await title.isHidden());
   assert.ok(await page.locator('#assistant-tool-title').isHidden());
   const tabs = await page.locator('#assistant-tool-tabs').boundingBox();
   assert.ok((await expand.boundingBox()).y < tabs.y + tabs.height);
-  const directoryTabs = await files.locator('#file-browser-directory-tabs').boundingBox();
+  assert.ok(await files.locator('#file-browser-directory-tabs').isHidden());
   const choose = await files.locator('#file-browser-open').boundingBox();
-  assert.ok(choose.y < directoryTabs.y + directoryTabs.height && directoryTabs.x + directoryTabs.width <= choose.x);
+  const listToggle = await files.locator('.file-browser-viewer .library-toggle').boundingBox();
+  assert.equal(choose.y, listToggle.y);
+  assert.ok(listToggle.x + listToggle.width <= choose.x);
   await expand.click();
-  assert.ok(await title.isVisible());
+  assert.ok(await title.isHidden());
   await expand.click();
   await page.getByRole('tab', { name: 'Android日志' }).click();
   const log = page.frameLocator('iframe[data-tool="android-logcat"]');
@@ -214,6 +267,7 @@ test('workbench runs selected saved commands with a non-modal log panel and stop
   });
   const { project } = await response.json();
   await page.reload();
+  await page.evaluate(() => initialProjectContext);
   await page.locator('#assistant-project-select').selectOption(project.id);
   await page.locator('#assistant-workbench-project').click();
   assert.equal(await page.getByLabel('运行命令',{exact:true}).last().inputValue(), project.runCommand);
@@ -368,10 +422,8 @@ test('tool add buttons stay compact in a narrow drawer', browserOptions, async t
     assert.ok(await button.evaluate(el => el.offsetHeight <= 30 && el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace === 'nowrap'));
     if (tool === 'file-browser') {
       assert.ok(await button.evaluate(el => {
-        const header = el.closest('header');
-        const title = header.querySelector('h1').getBoundingClientRect();
-        const box = el.getBoundingClientRect();
-        return title.top >= box.top && title.bottom <= box.bottom && header.querySelector('p').getBoundingClientRect().top >= box.bottom;
+        const list = el.closest('header').querySelector('.library-toggle');
+        return list.getBoundingClientRect().top === el.getBoundingClientRect().top;
       }));
     }
     await page.locator('#assistant-tool-close').click();
@@ -480,21 +532,22 @@ test('split drawer keeps frames, pins, proportions and drafts while switching an
 test('tool groups remember collapse independently and remain available in the narrow split picker', browserOptions, async t => {
   const { page, errors } = await openWorkbench(t);
   const groups = page.locator('#assistant-all-tools details');
-  const names = ['助手管理', '智能工具箱', '本地工具箱'];
+  const names = ['助手管理', '任务与自动化', '文档与知识', '项目与文件', '网络与设备', '实用工具'];
   const states = () => groups.evaluateAll(items => items.map(item => item.open));
   assert.deepEqual(await groups.locator('summary').allTextContents(), names);
-  assert.deepEqual(await states(), [true, true, true]);
-  assert.deepEqual(await groups.first().locator('strong').allTextContents(), ['智能配置', '智能体配置', '知识记忆']);
-  assert.deepEqual(await groups.nth(1).locator('strong').allTextContents(), [
-    '本地控制', '定时任务', '文本工具', 'MD文档', '网址导航', '用户收藏', '问题沉淀', '网络请求', '需求看板',
-  ]);
-  assert.deepEqual((await groups.last().locator('strong').allTextContents()).slice(0, 2), [
-    '本机终端', '本机目录',
-  ]);
+  assert.deepEqual(await states(), names.map(() => true));
+  assert.deepEqual(await groups.first().locator('strong').allTextContents(), ['智能配置', '智能体配置']);
+  assert.ok(await page.locator('#assistant-project-issues').isHidden());
+  assert.deepEqual(await groups.nth(1).locator('strong').allTextContents(), ['本地控制', '定时任务']);
+  assert.deepEqual(await groups.nth(3).locator('strong').allTextContents(), ['需求看板', '本机终端', '本机目录']);
+  assert.deepEqual(await groups.locator('button:has(.assistant-tool-badge) strong').allTextContents(),
+    ['本地控制','MD文档','文本工具','知识记忆','网址导航','用户收藏','问题沉淀','需求看板','网络请求']);
   await groups.first().locator('summary').click();
   await groups.last().locator('summary').press('Enter');
+  await page.waitForFunction(() => ['助手管理','实用工具'].every(group =>
+    localStorage.getItem('assistant-tool-group-collapsed:' + group) === '1'));
   await page.reload();
-  assert.deepEqual(await states(), [false, true, false]);
+  assert.deepEqual(await states(), [false, true, true, true, true, false]);
   await groups.last().locator('summary').click();
   await page.locator('#assistant-tool-drawer').evaluate(el => el.style.setProperty('--assistant-tool-drawer-width', '360px'));
   await groups.last().locator('button').filter({hasText:'JSON格式化'}).click();
@@ -507,7 +560,76 @@ test('tool groups remember collapse independently and remain available in the na
   await menu.locator('[data-tool="console"]').click();
   await page.locator('iframe[data-tool="console"]').waitFor();
   await page.locator('#assistant-tool-close').click();
-  assert.deepEqual(await states(), [false, true, true]);
+  assert.deepEqual(await states(), [false, true, true, true, true, true]);
+  assert.deepEqual(errors, []);
+});
+
+test('recent tools persist and appear once in the palette, including from a focused drawer', browserOptions, async t => {
+  const { page, errors } = await openWorkbench(t);
+  page.setDefaultTimeout(6500);
+  for (const tool of ['json','network','markdown','network']) await page.evaluate(tool => openAssistantToolDrawer(tool), tool);
+  const recent = page.locator('#assistant-recent-tools > div button');
+  const expected = ['网络请求','MD文档','JSON格式化'];
+  assert.deepEqual(await recent.allTextContents(), expected);
+  assert.equal(await recent.locator('.assistant-tool-badge').count(),0);
+  await page.frameLocator('iframe[data-tool="network"]').locator('#network-url').press('Meta+k');
+  const labels = page.locator('#assistant-command-list strong');
+  await labels.first().waitFor();
+  assert.deepEqual((await labels.allTextContents()).slice(0,3), expected);
+  assert.equal(await page.locator('.assistant-command-option').first().locator('.assistant-tool-badge').count(),0);
+  assert.equal((await labels.allTextContents()).filter(name=>name==='网络请求').length,1);
+  await page.fill('#assistant-command-search','MCP');
+  assert.ok((await labels.allTextContents()).includes('网络请求'));
+  assert.ok(!(await labels.allTextContents()).includes('定时任务'));
+  await page.reload();
+  assert.deepEqual(await recent.allTextContents(), expected);
+  await page.keyboard.press('Control+k');
+  await page.locator('#assistant-command-list .recent-tools-clear').click();
+  assert.ok(await page.locator('#assistant-recent-tools').isHidden());
+  assert.equal(await page.locator('.assistant-command-group-heading').count(),0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => openAssistantToolDrawer('markdown'));
+  await page.click('#assistant-tool-close');
+  await page.locator('#assistant-recent-tools .recent-tools-clear').click();
+  await page.reload();
+  assert.equal(await recent.count(),0);
+  assert.deepEqual(errors, []);
+});
+
+test('narrow tool libraries overlay the editor and save remains clickable', browserOptions, async t => {
+  const { page, errors } = await openWorkbench(t);
+  page.setDefaultTimeout(6500);
+  const drawer = page.locator('#assistant-tool-drawer');
+  for (const tool of ['network','markdown','file-browser']) {
+    await page.locator('#assistant-all-tools button').filter({hasText: {network:'网络请求', markdown:'MD文档', 'file-browser':'本机目录'}[tool]}).click();
+    const frame = page.frameLocator('iframe[data-tool="'+tool+'"]');
+    const toggle = frame.locator('.library-toggle:visible');
+    await toggle.waitFor();
+    for (const width of [530,360]) {
+      await drawer.evaluate((el,w)=>el.style.setProperty('--assistant-tool-drawer-width', w+'px'),width);
+      const main = frame.locator('.network-editor:visible,.markdown-editor-workspace:visible,.file-browser-viewer:visible');
+      const full = await main.boundingBox();
+      assert.ok(full.width >= width-28, tool);
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      await toggle.click();
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      assert.equal((await main.boundingBox()).width, full.width);
+      const side = frame.locator('.markdown-library:visible,.network-library:visible,.file-browser-sidebar:visible');
+      assert.ok((await side.boundingBox()).height > 300);
+      await page.keyboard.press('Escape');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      if (tool==='network') {
+        const save=frame.locator('#network-save-request');
+        await save.click({trial:true});
+        assert.ok((await save.boundingBox()).y+30 <= (await frame.locator('#network-url').boundingBox()).y);
+      }
+      if (tool==='markdown') {
+        await frame.locator('#markdown-title').click({trial:true});
+        assert.ok((await frame.locator('#markdown-input').boundingBox()).height>150);
+      }
+    }
+    await page.click('#assistant-tool-close');
+  }
   assert.deepEqual(errors, []);
 });
 

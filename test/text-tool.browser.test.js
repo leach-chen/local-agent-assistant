@@ -14,6 +14,9 @@ const executable = [process.env.TEXT_TOOL_BROWSER,
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(file => file && fs.existsSync(file));
+const editorShortcut = key => process.platform === 'darwin'
+  ? (key === 'y' ? 'Meta+Shift+z' : `Meta+${key}`)
+  : `Control+${key}`;
 
 test('native text opening remembers paths for copy and reveal, including after reload', { skip: !executable, timeout: 60000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-assistant-native-text-ui-'));
@@ -184,6 +187,9 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   }
   // Typing searches automatically, without clicking Find All.
   await page.locator('#log-search').fill('needle');
+  await page.waitForFunction(() => document.querySelector('#log-results-panel').hidden);
+  await page.locator('#log-edit-menu > summary').click();
+  await page.locator('#log-show-results').click();
   await page.locator('#log-results-rows [data-line="2"]').waitFor();
   await editor.locator('.cm-searchMatch').first().waitFor();
   assert.equal(await editor.locator('.cm-searchMatch').count(), 3);
@@ -222,10 +228,23 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   assert.equal(await page.locator('.log-document-toolbar #log-search').count(), 1);
   await page.locator('#log-dialog-count').click();
   await page.waitForFunction(() => document.querySelector('#log-dialog-message').textContent.includes('3 处'));
+  await page.locator('#log-dialog-close').click(); await page.keyboard.press('Control+f');
+  assert.equal(await page.locator('#log-search-history').isHidden(), true);
+  await page.locator('#log-dialog-query').click();
+  await page.locator('#log-search-history').waitFor();
+  assert.equal(await page.locator('#log-search-history-list .log-search-history-item').first().textContent(), 'needle');
+  await page.locator('#log-clear-search-history').click();
+  assert.equal(await page.locator('#log-search-history').isHidden(), true);
   await page.locator('#log-dialog-replace-tab').click(); await page.locator('#log-dialog-replacement').fill('changed');
   await page.locator('#log-dialog-replace-all').click();
   assert.ok((await editor.innerText()).includes('changed changed'));
-  await page.locator('#log-dialog-close').click(); await editor.click(); await page.keyboard.press('Control+z');
+  await page.locator('#log-dialog-replacement').click();
+  await page.locator('#log-replace-history').waitFor();
+  assert.equal(await page.locator('#log-replace-history-list .log-search-history-item').first().textContent(), 'changed');
+  await page.locator('#log-dialog-opacity').fill('0.8');
+  assert.equal(await dialog.evaluate(element => element.style.opacity), '0.8');
+  await page.locator('#log-clear-replace-history').click();
+  await page.locator('#log-dialog-close').click(); await editor.click(); await page.keyboard.press(editorShortcut('z'));
   assert.ok((await editor.innerText()).includes('needle needle'));
   await page.locator('#log-view-menu > summary').click();
   await page.locator('#log-wrap').check();
@@ -264,10 +283,10 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   await page.waitForFunction(() => document.querySelector('#log-summary').textContent.includes('原文 4 行'));
   assert.equal(await fileNameIsRed(), true);
   assert.equal(await page.evaluate(async () => (await window.textTestHandle.getFile()).text()), 'needle\nneedle needle\n中文文本');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press(editorShortcut('z'));
   assert.equal(await fileNameIsRed(), false);
   assert.equal(await editor.innerText(), 'needle\nneedle needle\n中文文本');
-  await page.keyboard.press('Control+y');
+  await page.keyboard.press(editorShortcut('y'));
   assert.equal(await fileNameIsRed(), true);
   assert.ok((await editor.innerText()).endsWith('再次保存'));
   await page.keyboard.press('Control+s');
@@ -276,15 +295,16 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   assert.equal(await fileNameIsRed(), false);
   assert.ok((await page.evaluate(async () => (await window.textTestHandle.getFile()).text())).endsWith('再次保存'));
   // The new save point must replace the previous one without resetting undo.
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press(editorShortcut('z'));
   assert.equal(await fileNameIsRed(), true);
   assert.equal(await editor.innerText(), 'needle\nneedle needle\n中文文本');
-  await page.keyboard.press('Control+y');
+  await page.keyboard.press(editorShortcut('y'));
   assert.equal(await fileNameIsRed(), false);
 
   await editor.click(); await page.keyboard.press('Control+End'); await page.keyboard.insertText('\nneedle latest');
   await page.keyboard.press('Control+f'); await page.locator('#log-dialog-query').fill('latest');
   await page.locator('#log-dialog-all').click();
+  await page.waitForFunction(() => !document.querySelector('#log-results-panel').hidden);
   await page.locator('#log-results-rows [data-line="5"]').waitFor();
   assert.equal(await page.locator('#log-results-rows .log-line').count(), 1);
 
@@ -297,14 +317,14 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   await settled(); await page.reload(); await editor.waitFor();
   assert.ok((await editor.innerText()).includes('保留未保存草稿'));
   // The saved baseline remains available even if the original file changed.
-  await editor.click(); await page.keyboard.press('Control+a');
+  await editor.click(); await page.keyboard.press(editorShortcut('a'));
   await page.keyboard.insertText('needle\nneedle needle\n中文文本\n再次保存');
   assert.equal(await fileNameIsRed(), false);
   assert.equal(await page.evaluate(async () => {
     const directory = await navigator.storage.getDirectory();
     return (await (await directory.getFileHandle('saved-text.txt')).getFile()).text();
   }), 'changed outside editor');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press(editorShortcut('z'));
   assert.equal(await fileNameIsRed(), true);
   await page.keyboard.press('Control+n');
   await editor.click(); await page.keyboard.insertText('第二个文件的草稿');
@@ -332,7 +352,7 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   await page.locator('#log-dialog-replacement').fill('\\r\\n');
   await page.locator('#log-mode-normal').check(); await page.locator('#log-dialog-replace-all').click();
   assert.equal(await editor.innerText(), '123\\r\\n233\\r\\n12312\\r\\n123');
-  await page.locator('#log-dialog-close').click(); await editor.click(); await page.keyboard.press('Control+z');
+  await page.locator('#log-dialog-close').click(); await editor.click(); await page.keyboard.press(editorShortcut('z'));
   assert.equal(await editor.innerText(), '123,233,12312,123');
   await page.keyboard.press('Control+h'); await page.locator('#log-dialog-query').fill(',');
   await page.locator('#log-mode-extended').check(); await page.locator('#log-dialog-replacement').fill('\\r\\n');
@@ -340,7 +360,9 @@ test('text tool edits, replaces, restores drafts and saves through native file h
   assert.equal(await editor.innerText(), '123\n233\n12312\n123');
   await page.locator('#log-dialog-query').fill('233\\r\\n12312'); await page.locator('#log-dialog-count').click();
   await page.waitForFunction(() => document.querySelector('#log-dialog-message').textContent.includes('1 处'));
-  await page.locator('#log-dialog-all').click(); await page.locator('#log-results-rows [data-line="3"]').waitFor();
+  await page.locator('#log-dialog-all').click();
+  await page.waitForFunction(() => !document.querySelector('#log-results-panel').hidden);
+  await page.locator('#log-results-rows [data-line="3"]').waitFor();
   assert.deepEqual(await page.locator('#log-results-rows .log-line').evaluateAll(elements => elements.map(element => Number(element.dataset.line))), [2, 3]);
   await settled(); await page.waitForTimeout(250); await page.reload(); await editor.waitFor();
   assert.equal(await editor.innerText(), '123\n233\n12312\n123');

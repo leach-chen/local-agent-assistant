@@ -49,6 +49,23 @@ test('manual recipients require no history and cannot switch to another robot',a
   tc.tick(next.next);await flush();
   assert.equal(sent.length,2);
 });
+test('scheduled rules can be edited without changing their identity',async t=>{
+  const {tc,app}=fixture(t);
+  const rule=app.automation.save('rules',{name:'测试规则',enabled:true,matchMode:'exact',triggers:['测试'],action:{type:'reply',text:'ok'}});
+  const created=tc.schedule({kind:'rules',targetId:rule.id,text:'原内容',repeat:'interval',minutes:30});
+  const updated=tc.handle({action:'update',id:created.id,kind:'rules',targetId:rule.id,text:'新内容',repeat:'daily',time:'09:00'});
+  assert.equal(updated.id,created.id);
+  assert.equal(updated.name,'测试规则');
+  assert.equal(updated.text,'新内容');
+  assert.equal(updated.repeat,'daily');
+  assert.equal(updated.created,created.created);
+  tc.handle({action:'toggle',id:created.id});
+  const paused=tc.handle({action:'update',id:created.id,kind:'rules',targetId:rule.id,repeat:'daily',time:'10:00'});
+  assert.equal(paused.next,null);
+  assert.equal(paused.time,'10:00');
+  assert.throws(()=>tc.handle({action:'update',kind:'rules',targetId:rule.id,repeat:'daily',time:'10:00'}),/不存在/);
+  assert.equal(tc.list('schedule').length,1);
+});
 test('browser sends direct text and markdown without a webhook',async t=>{
   const {app,responder}=fixture(t);
   const calls=[];
@@ -138,6 +155,18 @@ test('relative reminders, weekdays and weekly times',()=>{
   assert.throws(()=>nextRun(parseTime('2026-02-30 10:00',now),now));
 });
 
+test('editing a relative robot reminder keeps the original chat and shows local date and time',async t=>{
+  const {tc,chat}=fixture(t);
+  await chat('10分钟后提醒我检查日志');
+  const [row]=tc.list('schedule');
+  const detail=tc.handle({action:'detail',id:row.id});
+  assert.equal(+new Date(detail.date+'T'+detail.time),Math.floor(row.next/60000)*60000);
+  const saved=tc.handle({action:'update',kind:'reminder',id:row.id,repeat:'once',date:detail.date,time:detail.time,
+    recipients:[{to:row.recipient}],name:'检查网络日志',text:'检查网络日志'});
+  assert.equal(saved.recipient,row.recipient);
+  assert.equal(saved.origin,'robot');
+  assert.match(await chat('查看我的提醒'),/检查网络日志/);
+});
 test('robot reminder commands stay scoped to their original sender and conversation',async t=>{
   const {tc,chat,sent}=fixture(t);
   assert.match(await chat('明天下午3点提醒我参加需求评审'),/已创建提醒/);

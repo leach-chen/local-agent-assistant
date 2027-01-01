@@ -167,11 +167,12 @@ test('analysis retrieves logs on demand, keeps progress below the question and s
   await page.waitForFunction(() => [...document.querySelectorAll('#log-ai-messages .ai-message-execution')].at(-1)?.textContent.includes('核对日志'));
   assert.equal(await page.locator('#log-ai-messages .ai-message-execution[data-running="true"]').count(), 1);
   assert.ok(await progress.evaluate(element => element.closest('.text-ai-message').previousElementSibling.classList.contains('user') && element.closest('.text-ai-message').previousElementSibling.textContent.endsWith('分析日志')));
-  assert.match(await progress.locator('.ai-message-elapsed').textContent(), /用时 \d+.*秒/);
+  assert.equal(await progress.locator('.ai-message-elapsed').count(), 0);
   assert.ok(retrieved[0].lines.some(row => row.text === 'ERROR database timeout'));
   assert.equal(requests[1].context, null); release();
   await page.waitForFunction(() => document.querySelector('#log-ai-status').textContent.includes('分析完成'));
   assert.equal(await page.locator('#log-ai-messages .ai-message-execution[data-running="true"]').count(), 0);
+  assert.match(await progress.locator('.ai-message-elapsed').textContent(), /用时 \d+.*秒/);
   assert.equal(await progress.evaluate(element => element.open), false);
   assert.match(await progress.textContent(), /正在准备问题[\s\S]*核对日志/);
   await page.locator('#log-ai-messages a[href="#text-ai-line-2"]').click(); assert.equal(await page.locator('#log-selection').textContent(), '当前行 2');

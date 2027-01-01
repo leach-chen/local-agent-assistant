@@ -9,7 +9,8 @@ const { ExecutionEngine } = require('../src/execution-engine');
 const { createProjectMcpRuntime } = require('../src/project-mcp');
 const { createMcpInvocation } = require('../src/builtin-mcp-registry');
 const { readAgentEvents, buildArgs } = require('../src/agent-runner');
-const { readProductGuide, isProductQuestion } = require('../src/product-guide');
+const { readProductGuide, PRODUCT_SUMMARY, isProductQuestion } = require('../src/product-guide');
+const { WORKBENCH_TOOL_CATALOG, formatWorkbenchToolExamples } = require('../src/product-capabilities');
 
 test('product guide is bounded and accepts no file paths', () => {
   const guide = readProductGuide({ count: 10 });
@@ -17,6 +18,12 @@ test('product guide is bounded and accepts no file paths', () => {
   assert.ok(guide.totalLines >= 10); assert.equal(guide.lines.length, 10);
   for (const input of [{ startLine: 0 }, { count: 121 }, { startLine: 1.5 }]) assert.throws(() => readProductGuide(input), /读取范围无效/);
   assert.ok(JSON.stringify(readProductGuide({ count: 120 })).length < 20000);
+  assert.ok(PRODUCT_SUMMARY.length <= 6000);
+  assert.match(PRODUCT_SUMMARY, /## 安装方式/);
+  assert.match(PRODUCT_SUMMARY, /npm install -g local-agent-assistant/);
+  assert.ok(WORKBENCH_TOOL_CATALOG.length >= 10);
+  assert.match(formatWorkbenchToolExamples(), /本机终端/);
+  assert.match(formatWorkbenchToolExamples(), /等工具$/);
   assert.equal(isProductQuestion('沉浸式AI工作台有哪些功能'), true);
   assert.equal(isProductQuestion('如何启动沉浸式AI工作台'), true);
   assert.equal(isProductQuestion('你具备什么能力'), true); assert.equal(isProductQuestion('你好'), false);
@@ -34,6 +41,10 @@ for (const agent of ['opencode', 'tddc', 'claude', 'codex']) test(`${agent}: rob
       assert.match(result, /MD 文档/);
       assert.equal(calls.length, 1); const options = calls[0];
       assert.match(options.prompt, /<project_knowledge>[\s\S]*沉浸式AI工作台/);
+      assert.match(options.prompt, /至少覆盖在线助手\/智能体、项目开发与本地工具、知识库与知识记忆、工作流自动化/);
+      assert.match(options.prompt, /回答末尾必须单独使用“安装使用方式”小节/);
+      assert.match(options.prompt, /多工具同屏/);
+      assert.match(options.prompt, /工具与助手可以双向联动/);
       assert.doesNotMatch(options.prompt, /必须在内部使用文件工具阅读 README/);
       assert.match(options.prompt, /不要为了介绍能力而调用原生/);
       assert.match(options.prompt, /local_agent_get_product_guide/);

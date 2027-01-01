@@ -25,35 +25,14 @@ const UNASSIGNED_ASSISTANT_PROJECT_ID = '__unassigned__';
 const ASSISTANT_CHAT_DRAG_TYPE = 'application/x-local-agent-assistant-chat';
 let assistantDraggedChatId = '';
 const MAX_ASSISTANT_CHATS = 50;
+const RECENT_ASSISTANT_TOOLS_KEY = 'local-agent-assistant-recent-tools-v1';
+const RECENT_ASSISTANT_TOOLS_LIMIT = 6;
 let assistantProgressSaveTimer = 0;
 let assistantPageLeaving = false;
 let assistantTaskPanelCollapsed = localStorage.getItem('assistant-task-panel-collapsed') === '1';
 const assistantMessageViewport = { chatId: '', visible: false, followLatest: true, observer: null };
 
-const ASSISTANT_COMMANDS = [
-  { icon: '⚙', title: '智能配置', detail: '配置模型、机器人和智能体', href: '#console', tool: 'console', group: '助手管理', shortcut: 'C' },
-  { icon: '◇', title: '智能体配置', detail: '创建智能体与协作编排', href: '#assistant-agents', tool: 'assistant-agents', group: '助手管理', shortcut: 'A' },
-  { icon: '⌕', title: '知识记忆', detail: '管理开发规则与项目经验', href: '#development-knowledge', tool: 'development-knowledge', group: '助手管理', shortcut: 'K' },
-  { icon: '⌘', title: '本地控制', detail: '在当前页面打开本地控制', href: '#automation', tool: 'automation', group: '智能工具箱', shortcut: 'L' },
-  { icon: '◷', title: '定时任务', detail: '管理定时提醒、规则和工作流', href: '#schedules', tool: 'schedules', group: '智能工具箱', shortcut: '' },
-  { icon: '≡', title: '文本工具', detail: '在当前页面打开文本工具和日志分析', href: '#logs', tool: 'logs', group: '智能工具箱', shortcut: 'T' },
-  { icon: 'M↓', title: 'MD文档', detail: '在当前页面打开 Markdown 文档工具', href: '#markdown', tool: 'markdown', group: '智能工具箱', shortcut: 'M' },
-  { icon: '⌖', title: '网址导航', detail: '在当前页面管理网址导航', href: '#navigation', tool: 'navigation', group: '智能工具箱', shortcut: 'G' },
-  { icon: '☆', title: '用户收藏', detail: '在当前页面查看收藏内容', href: '#favorites', tool: 'favorites', group: '智能工具箱', shortcut: 'U' },
-  { icon: '▤', title: '问题沉淀', detail: '在当前页面查看经验和问题记录', href: '#experiences', tool: 'experiences', group: '智能工具箱', shortcut: 'E' },
-  { icon: '↗', title: '网络请求', detail: '在当前页面调试接口响应', href: '#network', tool: 'network', group: '智能工具箱', shortcut: 'N' },
-  { icon: '▥', title: '需求看板', detail: '跨会话跟踪需求、测试与交付', tool: 'issues', group: '智能工具箱', shortcut: 'B' },
-  { icon: '⑂', title: 'Git 改动', detail: '审查差异、查看历史及恢复检查点', tool: 'git', projectAction: true, group: '本地工具箱', shortcut: 'V' },
-  { icon: '▷', title: '项目预览', detail: '打开本地 HTML 或开发服务', tool: 'preview', projectAction: true, group: '本地工具箱', shortcut: 'P' },
-  { icon: '>_', title: '本机终端', detail: '在当前页面打开本机终端', href: '#terminal', tool: 'terminal', group: '本地工具箱', shortcut: 'R' },
-  { icon: '▱', title: '本机目录', detail: '在当前页面打开本机目录', href: '#file-browser', tool: 'file-browser', group: '本地工具箱', shortcut: 'F' },
-  { icon: '{ }', title: 'JSON格式化', detail: '在当前页面格式化 JSON 内容', href: '#json', tool: 'json', group: '本地工具箱', shortcut: 'J' },
-  { icon: '▦', title: '二维码生成', detail: '在当前页面生成并预览二维码', href: '#qrcode', tool: 'qrcode', group: '本地工具箱', shortcut: 'Q' },
-  { icon: '◷', title: '时间戳转换', detail: '在当前页面转换时间戳', href: '#timestamp', tool: 'timestamp', group: '本地工具箱', shortcut: 'D' },
-  { icon: '⇄', title: '代理抓包', detail: '调试本机或手机的 HTTP 请求和 HTTPS 连接', href: '#proxy-capture', tool: 'proxy-capture', group: '本地工具箱', shortcut: 'X' },
-  { icon: '▤', title: 'Android日志', detail: '实时查看 adb logcat 并过滤应用日志', href: '#android-logcat', tool: 'android-logcat', group: '本地工具箱', shortcut: 'A' },
-  { icon: '▣', title: '手机投屏', detail: '选择 Android 设备并在工作台内查看画面', href: '#android-mirroring', tool: 'android-mirroring', group: '本地工具箱', shortcut: 'S' },
-];
+const assistantCommandByTool = new Map(ASSISTANT_COMMANDS.map(command => [command.tool, command]));
 
 const ASSISTANT_TOOL_GROUPS = new Map();
 for (const command of ASSISTANT_COMMANDS) {
@@ -61,14 +40,56 @@ for (const command of ASSISTANT_COMMANDS) {
   ASSISTANT_TOOL_GROUPS.get(command.group).push(command);
 }
 
-const ASSISTANT_TOOL_LABELS = {
-  'proxy-capture': '代理抓包',
-  schedules:'定时任务',
-  git:'Git 改动',issues:'需求看板',preview:'项目预览',
-  automation: '本地控制', terminal: '本机终端', qrcode: '二维码生成', logs: '文本工具', markdown: 'MD文档', network: '网络请求', 'file-browser': '本机目录',
-  json: 'JSON格式化', timestamp: '时间戳转换', 'android-logcat': 'Android日志', 'android-mirroring': '手机投屏', navigation: '网址导航', favorites: '用户收藏', experiences: '问题沉淀',
-  console: '智能配置', 'assistant-agents': '智能体配置', 'development-knowledge': '知识记忆',
-};
+const ASSISTANT_TOOL_LABELS = Object.fromEntries(ASSISTANT_COMMANDS.map(item => [item.tool, item.title]));
+
+function readRecentAssistantTools() {
+  try {
+    const value = JSON.parse(localStorage.getItem(RECENT_ASSISTANT_TOOLS_KEY) || '[]');
+    return Array.isArray(value) ? [...new Set(value)].filter(tool => assistantCommandByTool.has(tool)).slice(0, RECENT_ASSISTANT_TOOLS_LIMIT) : [];
+  } catch { return []; }
+}
+
+function recordRecentAssistantTool(tool) {
+  if (!assistantCommandByTool.has(tool) || embeddedToolName) return;
+  const recent = [tool, ...readRecentAssistantTools().filter(item => item !== tool)].slice(0, RECENT_ASSISTANT_TOOLS_LIMIT);
+  try { localStorage.setItem(RECENT_ASSISTANT_TOOLS_KEY, JSON.stringify(recent)); } catch {}
+  renderRecentAssistantTools();
+}
+
+function renderRecentAssistantTools() {
+  const section = byId('assistant-recent-tools');
+  const recent = readRecentAssistantTools().filter(projectToolAvailable);
+  section.hidden = !recent.length;
+  section.querySelector('div').replaceChildren(...recent.map(tool => {
+    const item = assistantCommandByTool.get(tool);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = item.title;
+    button.title = item.detail;
+    button.onclick = () => openAssistantToolDrawer(tool);
+    return button;
+  }));
+}
+
+function clearRecentAssistantTools(event) {
+  event.preventDefault();
+  try { localStorage.removeItem(RECENT_ASSISTANT_TOOLS_KEY); } catch { return; }
+  renderRecentAssistantTools();
+  if (byId('assistant-command-palette').open) {
+    renderAssistantCommandList(byId('assistant-command-search').value);
+    byId('assistant-command-search').focus();
+  } else byId('assistant-all-tools').querySelector('summary')?.focus({ preventScroll: true });
+}
+byId('assistant-recent-tools').querySelector('.recent-tools-clear').onclick = clearRecentAssistantTools;
+
+function appendAssistantCommandBadge(parent, command) {
+  if (!command.mcp) return;
+  const badge = document.createElement('span');
+  badge.className = 'assistant-tool-badge';
+  badge.title = '支持 MCP · ' + command.mcp;
+  badge.setAttribute('aria-label', badge.title);
+  parent.append(badge);
+}
 let initialProjectContext;
 
 function assistantExecutionFiles(step) {
@@ -648,6 +669,7 @@ function renderAssistantProjectContext() {
   for (const project of assistantProjects) select.append(new Option(project.name, project.id));
   select.append(new Option('未归属', ''));
   select.value = chat.projectId || '';
+  byId('assistant-new-chat').title = '新建对话 · ' + (select.selectedOptions[0]?.textContent || '未归属');
   select.disabled = assistantChatBusy(chat.id) || assistantUploadsInFlight > 0;
   select.title = select.disabled ? '任务执行或附件上传期间暂不可更改归属' : '选择当前会话所属项目或未归属';
   const project = assistantProjectById(chat.projectId);
@@ -688,6 +710,7 @@ function renderAssistantProjectBranch(project) {
   git.title = total === null ? 'Git 改动' : 'Git 改动 · ' + total + ' 个文件';
   git.setAttribute('aria-label', git.title);
   for (const tab of byId('assistant-tool-tabs').children) tab.hidden = !projectToolAvailable(tab.dataset.tool);
+  renderRecentAssistantTools();
   if (project && project.branch === undefined) void refreshAssistantProjectStatus(project);
 }
 
@@ -700,6 +723,7 @@ function projectToolAvailable(tool) {
 function updateActiveProjectStatus() {
   if (document.hidden || window.embeddedTool || !byId('assistant-form').getClientRects().length) return;
   const project = assistantProjectById(activeAssistantChat().projectId);
+  void window.workbench?.refreshIssueCount();
   if (project) void refreshAssistantProjectStatus(project);
 }
 window.addEventListener('focus', updateActiveProjectStatus);
@@ -1053,13 +1077,6 @@ function updateTaskSummaryButton() {
     }[state]);
     button.title='任务详情 · '+({completed:'已完成',idle:'当前会话'}[state] || label);
   }
-  const timer = button.querySelector('b');
-  timer.hidden = state!=='running';
-  if (!timer.hidden) {
-    const elapsed = request ? Date.now()-request.startedAt : plan.steps.reduce((sum,s)=>sum+(s.elapsedMs||0)+(s.status==='running'?Date.now()-s.startedAt:0),0);
-    const seconds=Math.max(0,Math.floor((elapsed||0)/1000));
-    timer.textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
-  }
 }
 
 function assistantTaskSnapshot(chat, latestAssistant, request) {
@@ -1192,7 +1209,10 @@ function createAssistantToolTabs() {
     tab.dataset.tool = command.tool;
     if (group && command.group !== group) tab.classList.add('tool-group-start');
     group = command.group;
-    tab.textContent = command.title;
+    const title = document.createElement('span');
+    title.textContent = command.title;
+    tab.append(title);
+    appendAssistantCommandBadge(tab, command);
     tab.title = command.detail;
     tab.addEventListener('click', () => command.tool && openAssistantToolDrawer(command.tool));
     tabs.append(tab);
@@ -1232,7 +1252,7 @@ function createAssistantToolDrawer() {
   const cache = new Map();
   let panes = [], savedSplit;
   const limit = 4;
-  let active, zoomed, menuAnchor, revision = 0;
+  let active, zoomed, menuAnchor;
   let expanded = false;
   let direction = window.innerWidth < 760 ? 'rows' : 'columns';
 
@@ -1240,6 +1260,17 @@ function createAssistantToolDrawer() {
     button.title = title;
     button.setAttribute('aria-label', title);
   }
+
+  const reveal = byId('assistant-toolbar-reveal');
+  const hideToolbar = byId('assistant-toolbar-hide');
+  hideToolbar.onclick = event => {
+    drawer.classList.add('toolbar-hidden');
+    if (!event.detail) reveal.focus({ preventScroll: true });
+  };
+  reveal.onclick = event => {
+    drawer.classList.remove('toolbar-hidden');
+    if (!event.detail) byId('assistant-tool-tabs').querySelector('[aria-selected=true]')?.focus();
+  };
 
   function hideMenu() {
     menu.hidden = true;
@@ -1276,6 +1307,7 @@ function createAssistantToolDrawer() {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = item.title;
+        appendAssistantCommandBadge(button, item);
         button.dataset.tool = item.tool;
         button.disabled = panes.some(pane => pane.key === keyFor(item.tool));
         button.title = button.disabled ? '已打开' : item.detail;
@@ -1434,7 +1466,6 @@ function createAssistantToolDrawer() {
     };
     label(action('close'), '关闭分屏 · ' + frame.title);
     action('close').onclick = () => {
-      revision++;
       panes.splice(panes.indexOf(pane), 1);
       pane.pinned = false;
       zoomed = null;
@@ -1443,6 +1474,7 @@ function createAssistantToolDrawer() {
     };
     frame.addEventListener('load', () => {
       frame.contentDocument?.addEventListener('keydown', toggleDrawerShortcut, true);
+      frame.contentDocument?.addEventListener('keydown', assistantPaletteShortcut, true);
       frame.contentDocument?.addEventListener('pointerdown', () => {
         hideMenu();
         if (active !== pane && panes.includes(pane)) select(pane);
@@ -1461,6 +1493,7 @@ function createAssistantToolDrawer() {
     drawer.hidden = false;
     restore.hidden = true;
     back.hidden = !savedSplit;
+    if (!expanded) drawer.classList.remove('toolbar-hidden');
     drawer.classList.toggle('expanded', expanded);
     drawer.classList.toggle('multi', multi);
     drawer.classList.toggle('wide-split', multi && (panes.length > 2 || direction === 'columns'));
@@ -1517,11 +1550,8 @@ function createAssistantToolDrawer() {
 
   async function open(tool, mode = 'switch') {
     if (!Object.hasOwn(ASSISTANT_TOOL_LABELS, tool)) return;
-    const token = ++revision;
-    if (tool === 'terminal' && initialProjectContext) {
-      await initialProjectContext;
-      if (token !== revision) return;
-    }
+    // Restore the project before opening a tool, so restoration cannot hide a new drawer.
+    if (initialProjectContext) await initialProjectContext;
     hideMenu();
     const key = keyFor(tool);
     if (drawer.hidden && panes.length > 1 && !panes.some(pane => pane.key === key)) saveSplit();
@@ -1542,17 +1572,18 @@ function createAssistantToolDrawer() {
       const pane = cache.get(key) || createPane(tool, key);
       if (target) panes[panes.indexOf(target)] = pane;
       else panes.push(pane);
-      if (panes.length === 1) expanded = pane.expanded ?? (drawer.hidden ? false : expanded);
+      if (panes.length === 1 && (drawer.hidden || !expanded)) expanded = pane.expanded ?? false;
       active = pane;
       zoomed = null;
     }
     render();
+    recordRecentAssistantTool(tool);
     if(tool==='git'||tool==='issues')active.frame.contentWindow?.wbRefresh?.();
   }
 
   function close() {
-    revision++;
     hideMenu();
+    drawer.classList.remove('toolbar-hidden');
     drawer.hidden = true;
     for (const pane of panes) pane.frame.hidden = true;
     if (!panes.length) return;
@@ -1579,7 +1610,6 @@ function createAssistantToolDrawer() {
   if (!embeddedToolName) document.addEventListener('keydown', toggleDrawerShortcut, true);
 
   restore.onclick = back.onclick = () => {
-    revision++;
     hideMenu();
     if (!drawer.hidden && savedSplit) loadSplit();
     render();
@@ -1597,7 +1627,8 @@ function createAssistantToolDrawer() {
       sizes:properties.map(key=>(key.endsWith('width')?drawer:stage).style.getPropertyValue(key))};
   }
   function loadWorkspace(state){
-    revision++; hideMenu(); savedSplit=null; zoomed=null;
+    drawer.classList.remove('toolbar-hidden');
+    hideMenu(); savedSplit=null; zoomed=null;
     for(const pane of cache.values())pane.element.hidden=pane.frame.hidden=true;
     panes=[];active=null;restore.hidden=true;drawer.hidden=true;
     direction=state?.direction==='rows'?'rows':'columns';expanded=!!state?.expanded;
@@ -1748,7 +1779,8 @@ function renderAssistantToolIndex() {
       const copy = document.createElement('span');
       const title = document.createElement('strong'); title.textContent = command.title;
       const detail = document.createElement('small'); detail.textContent = command.detail;
-      copy.append(title, detail);
+      const titleRow = document.createElement('span'); titleRow.className = 'assistant-tool-title-row'; titleRow.append(title); appendAssistantCommandBadge(titleRow, command);
+      copy.append(titleRow, detail);
       button.append(icon, copy);
       button.addEventListener('click', () => {
         if (command.tool) openAssistantToolDrawer(command.tool);
@@ -1764,7 +1796,7 @@ function renderAssistantCommandList(query = '') {
   if (!list) return;
   const normalized = String(query || '').trim().toLocaleLowerCase();
   const commands = [...(window.taskCenter?.commands() || []), ...ASSISTANT_COMMANDS.filter(command => projectToolAvailable(command.tool))].filter(command => !normalized
-    || `${command.title} ${command.detail}`.toLocaleLowerCase().includes(normalized));
+    || `${command.title} ${command.detail} ${command.group || ''} ${command.mcp ? 'MCP' : ''}`.toLocaleLowerCase().includes(normalized));
   list.replaceChildren();
   if (!commands.length) {
     const empty = document.createElement('p');
@@ -1773,14 +1805,16 @@ function renderAssistantCommandList(query = '') {
     list.append(empty);
     return;
   }
-  for (const command of commands) {
+  const appendOption = (command, isRecent = false) => {
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'assistant-command-option';
     const icon = document.createElement('span'); icon.textContent = command.icon;
     const copy = document.createElement('span');
     const title = document.createElement('strong'); title.textContent = command.title;
     const detail = document.createElement('small'); detail.textContent = command.detail;
-    copy.append(title, detail);
+    const titleRow = document.createElement('span'); titleRow.className = 'assistant-tool-title-row'; titleRow.append(title);
+    if (!isRecent) appendAssistantCommandBadge(titleRow, command);
+    copy.append(titleRow, detail);
     const shortcut = document.createElement('kbd'); shortcut.textContent = command.shortcut;
     button.append(icon, copy, shortcut);
     button.addEventListener('click', () => {
@@ -1790,7 +1824,28 @@ function renderAssistantCommandList(query = '') {
       else window.location.hash = command.href;
     });
     list.append(button);
+  };
+  const recent = normalized ? [] : readRecentAssistantTools()
+    .map((tool) => commands.find((command) => command.tool === tool))
+    .filter(Boolean);
+  if (recent.length) {
+    const heading = document.createElement('div');
+    heading.className = 'assistant-command-group-heading';
+    heading.textContent = '最近使用';
+    const clear = byId('assistant-recent-tools').querySelector('.recent-tools-clear').cloneNode(true);
+    clear.onclick = clearRecentAssistantTools;
+    heading.append(clear);
+    list.append(heading);
+    recent.forEach(command => appendOption(command, true));
   }
+  const remaining = commands.filter((command) => !recent.some((item) => item.tool && item.tool === command.tool));
+  if (recent.length && remaining.length) {
+    const heading = document.createElement('div');
+    heading.className = 'assistant-command-group-heading';
+    heading.textContent = '全部操作';
+    list.append(heading);
+  }
+  remaining.forEach(command => appendOption(command));
 }
 
 async function deleteAssistantConversation(chat, trigger) {
@@ -2134,11 +2189,15 @@ function renderAssistantConversations() {
         const menu = document.createElement('div');
         menu.className = 'assistant-conversation-menu';
         menu.setAttribute('role', 'menu');
+        const create = document.createElement('button');
+        create.type = 'button';
+        create.innerHTML = '<span aria-hidden="true">＋</span><span>新建会话</span>';
+        create.addEventListener('click', () => createNewAssistantChat(groupData.id));
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.innerHTML = '<span aria-hidden="true">✎</span><span>编辑项目</span>';
         edit.addEventListener('click', () => { assistantProjectMenuId = ''; openAssistantProjectDialog(groupData.project); });
-        menu.append(edit);
+        menu.append(edit, create);
         const repositories = groupData.project.repositories?.length ? groupData.project.repositories : [{ path: groupData.project.directory }];
         for (const repository of repositories) {
           const openDirectory = document.createElement('button');
@@ -2166,9 +2225,12 @@ function renderAssistantConversations() {
     chatList.hidden = Boolean(collapsed);
     for (const chat of projectChats) chatList.append(createAssistantConversationRow(chat));
     if (!projectChats.length && !collapsed) {
-      const empty = document.createElement('div');
+      const empty = document.createElement('button');
+      empty.type = 'button';
       empty.className = 'assistant-project-empty';
-      empty.textContent = '暂无会话';
+      empty.textContent = '＋ 新建会话';
+      empty.title = '新建会话 · ' + groupData.name;
+      empty.addEventListener('click', () => createNewAssistantChat(groupData.id));
       chatList.append(empty);
     }
     group.append(header, chatList);
@@ -3239,6 +3301,7 @@ function updateAssistantAttachmentControls() {
   send.disabled = historyLoading || requestState?.stopping === true || requestState?.submittingFollowup === true || (activeBusy && !requestState?.taskId);
   byId('assistant-input').disabled = historyLoading;
   byId('assistant-new-chat').disabled = !assistantHistory?.ready;
+  byId('assistant-new-chat-toggle').disabled = !assistantHistory?.ready;
   send.hidden = false;
   send.innerHTML = activeBusy ? '<span aria-hidden="true">＋</span>补充' : '<span aria-hidden="true">➤</span>发送';
   send.title = activeBusy ? requestState?.followupMode === 'steer' ? '将补充要求交给正在执行的智能体' : '当前轮完成后，自动按顺序处理补充内容' : '发送消息';
@@ -3615,10 +3678,12 @@ function createAssistantExecutionTrace(trace, requestState, chat = activeAssista
   const summary = document.createElement('summary');
   const title = document.createElement('strong'); title.textContent = '执行过程';
   const count = document.createElement('span'); count.className = 'assistant-execution-count'; count.textContent = `${requestState?.executionTruncated || trace?.truncated ? '最近 ' : ''}${steps.length} 步`;
-  const elapsed = document.createElement('span'); elapsed.className = 'assistant-execution-elapsed';
-  elapsed.textContent = `用时 ${assistantDuration(requestState ? Date.now() - requestState.startedAt : trace.elapsedMs)}`;
-  if (requestState) elapsed.dataset.assistantElapsed = activeAssistantChat().id;
-  summary.append(title, count, elapsed); details.append(summary);
+  if (!requestState) {
+    const elapsed = document.createElement('span'); elapsed.className = 'assistant-execution-elapsed';
+    elapsed.textContent = `用时 ${assistantDuration(trace.elapsedMs)}`;
+    summary.append(elapsed);
+  }
+  summary.prepend(title, count); details.append(summary);
   const current = document.createElement('span'); current.className = 'assistant-execution-current';
   current.textContent = requestState?.status || (trace.outcome === 'disconnected' ? '连接已中断，任务状态待核对' : trace.outcome === 'stopped' ? '任务已终止' : trace.outcome === 'failed' ? '本次执行失败' : '本次执行已结束');
   summary.append(current);
@@ -3684,6 +3749,11 @@ function saveAssistantTurn(chat, result, turnId, createdAt = new Date().toISOStr
   const taskId = result.taskId || assistantRequestStates.get(chat.id)?.taskId;
   const existing = turnId && chat.messages.find(item => item.role === 'assistant' && item.taskId === taskId && item.turnId === turnId);
   if (existing) return;
+  if (result.issueUpdated && activeAssistantChat().projectId === chat.projectId) {
+    for (const pane of assistantTools.frames()) {
+      if (pane.key === 'issues:' + chat.projectId) pane.frame.contentWindow?.wbRefresh?.(true);
+    }
+  }
   const message = { id: result.messageId || `assistant:${taskId}:${turnId}`, role: 'assistant', projectId: assistantRequestStates.get(chat.id)?.projectId ?? chat.projectId,
     taskId, turnId, text: typeof result.text === 'string' ? result.text : '',
     generatedFiles: normalizeAssistantGeneratedFiles(result.generatedFiles), knowledgeCandidate: result.knowledgeCandidate || null,
@@ -3778,7 +3848,7 @@ function renderAssistantMessages(pendingText, { followLatest = false } = {}) {
     const capabilities = document.createElement('ol');
     for (const capability of [
       '沿用“智能配置”中的智能体与模型，若未配置模型需先前往“智能配置”中进行配置；',
-      '支持关联本地知识库，读取智能工具箱中的内容，能够立即成为懂你的私人助手；',
+      '支持关联本地知识库，并通过已启用的 MCP 查询工作台工具中的内容；',
       '兼具编程助手能力，内置 Harness 机制及记忆能力，辅助完成开发、验证与经验积累；',
       '支持控制本机，可执行自定义规则与工作流，灵活处理日常操作和自动化任务；',
       '经过个性化改造，支持问题确认、文档及图片预览下载等；',
@@ -4465,43 +4535,57 @@ assistantComposer.addEventListener('drop', (event) => {
 });
 
 async function createNewAssistantChat(projectId = activeAssistantChat().projectId || '') {
-  if (projectId && !assistantProjectsLoaded && initialProjectContext) await initialProjectContext;
+  if (initialProjectContext) await initialProjectContext;
   if (assistantInteractionBlocked()) return;
+  if (projectId && !assistantProjectById(projectId)) {
+    byId('assistant-status').textContent = '项目列表中找不到该项目，请刷新后重试。';
+    return;
+  }
   const current = activeAssistantChat();
   current.draft = byId('assistant-input').value.slice(0, 8000);
-  if (isEmptyAssistantChat(current) && !window.assistantPlans?.has(current.id)) {
-    current.projectId = projectId;
+  const reuse = current.projectId === projectId && isEmptyAssistantChat(current) && !window.assistantPlans?.has(current.id);
+  if (!reuse && assistantState.chats.length >= MAX_ASSISTANT_CHATS) {
+    byId('assistant-status').textContent = `最多保留 ${MAX_ASSISTANT_CHATS} 个会话，请先删除不需要的会话。`;
+    return;
+  }
+  if (assistantCollapsedProjectIds.delete(projectId || UNASSIGNED_ASSISTANT_PROJECT_ID)) persistAssistantCollapsedProjects();
+  if (reuse) {
+    assistantProjectMenuId = '';
     current.assistantTarget = projectChatTarget(projectId);
     persistAssistantState();
     renderAssistantConversations();
     renderAssistantProjectContext();
     byId('assistant-input').focus();
-    return;
+  } else {
+    const chat = newAssistantChat(projectId);
+    assistantState.chats.unshift(chat);
+    await activateAssistantChat(chat);
   }
-  if (current.title === '新对话' && current.draft.trim()) current.title = deriveAssistantChatTitle(current.draft, []);
-  if (assistantState.chats.length >= MAX_ASSISTANT_CHATS) {
-    byId('assistant-status').textContent = `最多保留 ${MAX_ASSISTANT_CHATS} 个会话，请先删除不需要的会话。`;
-    return;
-  }
-  const chat = newAssistantChat(projectId);
-  assistantState.chats.unshift(chat);
-  assistantState.activeChatId = chat.id;
-  assistantConversationMenuChatId = '';
-  assistantProjectMenuId = '';
-  assistantRenamingChatId = '';
-  assistantPendingAttachments = [];
-  persistAssistantState();
-  byId('assistant-status').textContent = '';
-  byId('assistant-input').value = '';
-  renderAssistantConversations();
-  renderAssistantProjectContext();
-  renderPendingAssistantAttachments();
-  renderAssistantSkillOptions();
-  renderAssistantMessages();
-  byId('assistant-input').focus();
+  byId('assistant-conversation-list').querySelector('.assistant-conversation-row.active')?.scrollIntoView({ block: 'nearest' });
 }
 
 byId('assistant-new-chat').addEventListener('click', () => createNewAssistantChat());
+const newChatProjects = byId('assistant-new-chat-projects');
+newChatProjects.addEventListener('beforetoggle', event => {
+  if (event.newState !== 'open') return;
+  const anchor = newChatProjects.parentElement.getBoundingClientRect();
+  newChatProjects.style.left = anchor.left + 'px';
+  newChatProjects.style.top = anchor.bottom + 4 + 'px';
+  newChatProjects.style.width = anchor.width + 'px';
+  newChatProjects.style.maxHeight = Math.min(360, window.innerHeight - anchor.bottom - 12) + 'px';
+  newChatProjects.replaceChildren();
+  for (const option of byId('assistant-project-select').options) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = button.title = option.textContent;
+    if (option.selected) button.setAttribute('aria-current', 'true');
+    button.onclick = () => {
+      newChatProjects.hidePopover();
+      void createNewAssistantChat(option.value);
+    };
+    newChatProjects.append(button);
+  }
+});
 const assistantSystemDialog = byId('assistant-system-dialog');
 const assistantThemeSelect = byId('assistant-theme-select');
 byId('assistant-exit-workbench').addEventListener('click', () => {
@@ -4536,6 +4620,11 @@ byId('assistant-switch-layout').addEventListener('click', () => {
 const assistantTools = createAssistantToolDrawer();
 attachAssistantToolDrawerResizer();
 attachWorkbenchLayout();
+if (!embeddedToolName) window.addEventListener('storage', event => {
+  if (event.key !== RECENT_ASSISTANT_TOOLS_KEY) return;
+  renderRecentAssistantTools();
+  if (byId('assistant-command-palette').open && !byId('assistant-command-search').value) renderAssistantCommandList();
+});
 byId('assistant-task-panel-collapse').addEventListener('click', () => {
   assistantTaskPanelCollapsed = !assistantTaskPanelCollapsed;
   localStorage.setItem('assistant-task-panel-collapsed', assistantTaskPanelCollapsed ? '1' : '0');
@@ -4564,6 +4653,7 @@ function openAssistantCommandPalette() {
   const dialog = byId('assistant-command-palette');
   byId('assistant-command-search').value='';
   renderAssistantCommandList();
+  byId('assistant-command-list').scrollTop = 0;
   window.taskCenter?.refreshCommands();
   dialog.showModal();
   const input = byId('assistant-command-search');
@@ -4586,11 +4676,15 @@ byId('assistant-command-palette').addEventListener('keydown', event => {
     (currentIndex >= 0 ? options[currentIndex] : options[0]).click();
   }
 });
-document.addEventListener('keydown', event => {
-  if (!(event.ctrlKey || event.metaKey) || event.key.toLocaleLowerCase() !== 'k') return;
-  if (!document.querySelector('.main-content.assistant-mode')) return;
-  event.preventDefault(); openAssistantCommandPalette();
-});
+function assistantPaletteShortcut(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.isComposing || event.key.toLowerCase() !== 'k') return;
+  if (!document.querySelector('.main-content.assistant-mode') || document.querySelector('dialog[open]') ||
+      event.currentTarget.querySelector('dialog[open]:not(.tc-standalone)')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) openAssistantCommandPalette();
+}
+if (!embeddedToolName) document.addEventListener('keydown', assistantPaletteShortcut);
 byId('assistant-project-add').addEventListener('click', () => openAssistantProjectDialog());
 byId('assistant-project-pick-directory').addEventListener('click', () => void pickAssistantProjectDirectory());
 byId('assistant-project-knowledge-mode').addEventListener('change', event => {
@@ -4655,14 +4749,7 @@ byId('assistant-project-form').addEventListener('submit', async (event) => {
     closeAssistantProjectDialog();
     await refreshAssistantProjects();
     if (window.loadDevelopmentKnowledge) void window.loadDevelopmentKnowledge({ refreshProjects: true });
-    const chat = activeAssistantChat();
-    if (isNew && isEmptyAssistantChat(chat)) {
-      chat.projectId = data.project.id;
-      chat.assistantTarget = data.project.defaultAssistantTarget || 'project';
-      persistAssistantState();
-      renderAssistantProjectContext();
-      renderAssistantConversations();
-    }
+    if (isNew) await createNewAssistantChat(data.project.id);
   } catch (error) {
     message.textContent = error.message;
   } finally {
@@ -5485,30 +5572,63 @@ byId('data-backup-file').addEventListener('change', async (event) => {
   }
 });
 
-for (const [selector, name] of [['.markdown-layout','文档列表'],['.network-layout','请求列表'],['.file-browser-workspace','目录列表']]) {
+const narrowLibrary = window.matchMedia('(max-width: 760px)');
+for (const [selector, toolbar, name] of [
+  ['.markdown-layout', '.markdown-toolbar-actions', '文档列表'],
+  ['.network-layout', '.network-editor-heading', '请求列表'],
+  ['.file-browser-workspace', '.file-browser-viewer-actions', '目录列表'],
+]) {
   const layout = document.querySelector(selector);
-  const sidebar = layout?.querySelector(':scope > aside');
-  if (!sidebar) continue;
+  const sidebar = layout.querySelector(':scope > aside');
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'library-toggle';
+  toggle.textContent = name;
   sidebar.id ||= selector.slice(1) + '-library';
-  toggle.setAttribute('aria-controls',sidebar.id);
-  sidebar.after(toggle);
+  toggle.setAttribute('aria-controls', sidebar.id);
+  layout.querySelector(toolbar).prepend(toggle);
+  const dismiss = document.createElement('button');
+  dismiss.type = 'button';
+  dismiss.className = 'library-dismiss';
+  dismiss.textContent = '×';
+  dismiss.setAttribute('aria-label', '关闭' + name);
+  dismiss.onclick = () => { setCollapsed(true); toggle.focus(); };
+  sidebar.firstElementChild.append(dismiss);
   const key = 'library-collapsed-' + sidebar.id;
   function setCollapsed(collapsed) {
-    layout.classList.toggle('library-collapsed',collapsed);
-    toggle.title = (collapsed?'展开':'收起') + name;
-    toggle.setAttribute('aria-label',toggle.title);
-    toggle.setAttribute('aria-expanded',String(!collapsed));
-    toggle.innerHTML = collapsed ? '<span>›</span>' : '<span>‹</span>';
+    layout.classList.toggle('library-collapsed', collapsed);
+    toggle.title = (collapsed ? '展开' : '收起') + name;
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
   }
-  setCollapsed(localStorage.getItem(key)==='1');
+  const reset = () => setCollapsed(narrowLibrary.matches || localStorage.getItem(key) === '1');
+  reset();
+  narrowLibrary.addEventListener('change', reset);
   toggle.onclick = () => {
     const collapsed = !layout.classList.contains('library-collapsed');
     setCollapsed(collapsed);
-    localStorage.setItem(key,collapsed?'1':'0');
+    if (!narrowLibrary.matches) localStorage.setItem(key, collapsed ? '1' : '0');
+    else if (!collapsed) sidebar.querySelector('button:enabled, select, input')?.focus();
   };
+  document.addEventListener('pointerdown', event => {
+    if (narrowLibrary.matches && !sidebar.contains(event.target) && !toggle.contains(event.target)
+      && !event.target.closest('dialog, .file-browser-entry-menu')) setCollapsed(true);
+  });
+  layout.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.defaultPrevented && narrowLibrary.matches && !layout.classList.contains('library-collapsed')) {
+      setCollapsed(true);
+      toggle.focus();
+    }
+  });
+  sidebar.addEventListener('click', event => {
+    if (narrowLibrary.matches && event.target.closest('.markdown-document-open, #markdown-new, .network-saved-request > button:first-child, #network-new-request, .file-browser-entry[data-kind="file"]')) {
+      setCollapsed(true);
+      toggle.focus();
+    }
+  });
+  if (selector === '.file-browser-workspace') {
+    layout.addEventListener('directory-opened', () => { if (narrowLibrary.matches) setCollapsed(false); });
+  }
 }
 
 function updateMainTab() {
@@ -5558,6 +5678,7 @@ function updateMainTab() {
     [developmentKnowledge, '#development-knowledge'],
     [assistantAgents, '#assistant-agents'],
   ].find(([active]) => active)?.[1] || '#console';
+  if (!embeddedToolName && targetHash !== '#assistant') recordRecentAssistantTool(targetHash.slice(1));
   document.querySelectorAll('.nav-subitem').forEach((item) => {
     const active = item.hash === targetHash;
     item.classList.toggle('active', active);
@@ -5587,17 +5708,34 @@ function updateMainTab() {
   }
   document.documentElement.classList.remove('assistant-preload', 'app-preload');
 }
-const toolboxGroupIds = ['smart-toolbox-nav-group', 'toolbox-nav-group'];
+const toolboxNav = document.getElementById('smart-toolbox-nav-group').parentElement;
+const toolboxGroupIds = [];
 const toolboxOrderKey = 'local-agent-assistant-toolbox-order-v1';
-const toolboxNav = document.getElementById('smart-toolbox-nav-group')?.parentElement;
-function applyToolboxOrder(ids) {
-  const groups = ids.map((id) => document.getElementById(id)).filter(Boolean);
-  if (!toolboxNav || groups.length !== 2) return;
-  toolboxNav.insertBefore(groups[0], groups[1]);
+const templateGroup = byId('smart-toolbox-nav-group');
+const navLinks = new Map([...toolboxNav.querySelectorAll('.nav-subitem')].map(item => [item.hash, item]));
+for (const [group, commands] of ASSISTANT_TOOL_GROUPS) {
+  if (group === '助手管理') continue;
+  const links = commands.map(item => navLinks.get(item.href)).filter(Boolean);
+  if (!links.length) continue;
+  const container = templateGroup.cloneNode(true);
+  container.id = 'nav-' + commands[0].tool;
+  const submenu = container.querySelector('.nav-submenu');
+  submenu.id = container.id + '-submenu';
+  submenu.replaceChildren(...links);
+  for (const link of links) appendAssistantCommandBadge(link, assistantCommandByTool.get(link.hash.slice(1)));
+  const toggle = container.querySelector('button');
+  toggle.setAttribute('aria-controls', submenu.id);
+  toggle.children[1].textContent = group;
+  toolboxNav.append(container);
+  toolboxGroupIds.push(container.id);
 }
+templateGroup.remove();
+byId('toolbox-nav-group').remove();
 try {
-  const savedOrder = JSON.parse(localStorage.getItem(toolboxOrderKey) || 'null');
-  if (Array.isArray(savedOrder) && savedOrder.length === 2 && savedOrder.every((id) => toolboxGroupIds.includes(id))) applyToolboxOrder(savedOrder);
+  const saved = JSON.parse(localStorage.getItem(toolboxOrderKey) || '[]');
+  if (Array.isArray(saved) && saved.length === toolboxGroupIds.length && saved.every(id => toolboxGroupIds.includes(id))) {
+    for (const id of saved) toolboxNav.append(byId(id));
+  }
 } catch {}
 for (const id of toolboxGroupIds) {
   const group = document.getElementById(id);

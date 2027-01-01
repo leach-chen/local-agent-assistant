@@ -85,7 +85,7 @@ test('online assistant keeps execution details during replies, displays waiting 
   const userY = (await page.locator('.assistant-message.user').last().boundingBox()).y;
   assert.ok((await pending.boundingBox()).y > userY);
   await page.evaluate(() => { const state = assistantRequestStates.get(assistantState.activeChatId); state.startedAt = Date.now() - 65000; state.lastEventAt = Date.now() - 20000; });
-  await page.waitForFunction(() => document.querySelector('.assistant-execution-elapsed')?.textContent.includes('1 分'));
+  assert.equal(await page.locator('.assistant-execution-elapsed').count(), 0);
   assert.equal(await page.locator('.assistant-execution-quiet').isHidden(), true);
   await page.evaluate(() => { assistantRequestStates.get(assistantState.activeChatId).lastEventAt = Date.now() - 65000; });
   await page.waitForFunction(() => !document.querySelector('.assistant-execution-quiet').hidden);

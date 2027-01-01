@@ -329,10 +329,43 @@ class LocalDirectoryService {
     if (typeof version !== 'string' || version !== entry.version) throw failure('文件已被其他程序修改，请重新打开后再操作，避免覆盖更新。', 'ConflictError', 409);
   }
 
-  async write({ rootId, parts, data, version }) {
+  decodeFile(data) {
     if (typeof data !== 'string' || data.length > Math.ceil(MAX_FILE_BYTES / 3) * 4 || data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data)) throw failure('文件内容无效或超过 30 MB。');
     const bytes = Buffer.from(data, 'base64');
     if (bytes.toString('base64') !== data || bytes.length > MAX_FILE_BYTES) throw failure('文件内容无效或超过 30 MB。');
+    return bytes;
+  }
+
+  async paste({ rootId, parts, name, data }) {
+    this.validateParts([name]);
+    const parent = await this.resolve(rootId, parts);
+    const bytes = this.decodeFile(data);
+    const { name: stem, ext } = path.parse(name);
+    // Reserve each destination exclusively, including when two pastes race.
+    for (let index = 0; index < 1000; index++) {
+      const candidate = index ? `${stem} (${index})${ext}` : name;
+      const target = path.join(parent, candidate);
+      let file;
+      try { file = await fsp.open(target, 'wx'); }
+      catch (error) {
+        if (error.code === 'EEXIST' || error.code === 'EISDIR') continue;
+        throw error;
+      }
+      try {
+        await file.writeFile(bytes);
+        return { name: candidate };
+      } catch (error) {
+        const stat = await file.stat().catch(() => null);
+        const current = await fsp.lstat(target).catch(() => null);
+        if (stat && stat.dev === current?.dev && stat.ino === current.ino) await fsp.unlink(target).catch(() => {});
+        throw error;
+      } finally { await file.close(); }
+    }
+    throw failure('同名文件过多，请更换文件名或目录。');
+  }
+
+  async write({ rootId, parts, data, version }) {
+    const bytes = this.decodeFile(data);
     const target = await this.resolve(rootId, parts);
     return this.locked(target, async () => {
       this.checkVersion(await this.stat({ rootId, parts, kind: 'file' }), version);

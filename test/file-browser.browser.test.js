@@ -15,6 +15,75 @@ const executable = [process.env.TEXT_TOOL_BROWSER,
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(file => file && fs.existsSync(file));
 
+test('paste files into the current directory or a folder menu without overwriting or intercepting editor paste', { skip: !executable, timeout: 40000 }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-directory-paste-'));
+  const root = path.join(directory, 'files'), sub = path.join(root, '素材');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(root, 'note.txt'), 'old');
+  const app = createApp({ store: new ConfigStore(path.join(directory, 'state')), localDirectoryPicker: async () => root });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: executable });
+  t.after(async () => {
+    await browser.close(); app.terminal.close(); await app.workerClient?.stop();
+    app.server.closeAllConnections(); await new Promise(resolve => app.server.close(resolve)); app.automation.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${app.server.address().port}/#file-browser`);
+  await page.click('#file-browser-open');
+  const row = name => page.locator('#file-browser-list').getByText(name, { exact: true });
+  const status = page.locator('#file-browser-status');
+  const folder = page.getByText('素材', { exact: true });
+  await folder.waitFor();
+  const paste = () => page.evaluate(() => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array([0, 1, 255])], 'image.png', { type: 'image/png' }));
+    data.items.add(new File(['new'], 'note.txt'));
+    return document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  assert.equal(await paste(), false);
+  await page.getByText('note (1).txt', { exact: true }).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(root, 'image.png')), Buffer.from([0, 1, 255]));
+  assert.equal(fs.readFileSync(path.join(root, 'note.txt'), 'utf8'), 'old');
+  assert.equal(fs.readFileSync(path.join(root, 'note (1).txt'), 'utf8'), 'new');
+  await folder.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /粘贴到此处/ }).waitFor();
+  assert.equal(await paste(), false);
+  await status.filter({ hasText: '粘贴到“素材”' }).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(sub, 'image.png')), Buffer.from([0, 1, 255]));
+  await row('note.txt').click();
+  await page.locator('.file-browser-editor').focus();
+  assert.equal(await paste(), true);
+  await page.evaluate(() => {
+    document.execCommand = command => {
+      window.testTransfer = new DataTransfer();
+      return !document.activeElement.dispatchEvent(new ClipboardEvent(command, { clipboardData: window.testTransfer, bubbles: true, cancelable: true }));
+    };
+  });
+  await row('note.txt').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '复制文件', exact: true }).click();
+  await status.filter({ hasText: '已复制' }).waitFor();
+  await folder.click();
+  await row('note.txt').waitFor();
+  await page.evaluate(() => document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: window.testTransfer, bubbles: true, cancelable: true })));
+  await page.getByText('note (1).txt', { exact: true }).waitFor();
+  assert.equal(fs.readFileSync(path.join(sub, 'note (1).txt'), 'utf8'), 'old');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { read: async () => [{
+      types: ['image/png'], getType: async () => new Blob(['screenshot'], { type: 'image/png' })
+    }] } });
+  });
+  await page.locator('#file-browser-list').click({ button: 'right', position: { x: 5, y: 280 } });
+  await page.getByRole('menuitem', { name: /粘贴到此处/ }).click();
+  await status.filter({ hasText: '已将“截图-' }).waitFor();
+  const image = fs.readdirSync(sub).find(name => /^截图-\d+\.png$/.test(name));
+  assert.equal(fs.readFileSync(path.join(sub, image), 'utf8'), 'screenshot');
+  assert.deepEqual(errors, []);
+});
+
 test('local directory formats JSON content and saves through existing editor controls', { skip: !executable, timeout: 60000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'local-agent-directory-json-'));
   const root = path.join(directory, 'files'); fs.mkdirSync(root);

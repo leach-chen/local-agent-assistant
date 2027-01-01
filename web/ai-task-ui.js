@@ -50,9 +50,8 @@
       const summary = element('summary', 'ai-message-execution-summary');
       summary.append(element('strong', '', '执行过程'), element('span', '', `${message.executionSteps?.length || 0} 步`));
       const startedAt = Date.parse(message.createdAt);
-      if (Number.isFinite(startedAt)) {
+      if (Number.isFinite(startedAt) && !running) {
         const elapsed = element('span', 'ai-message-elapsed', `用时 ${duration((message.finishedAt || Date.now()) - startedAt)}`);
-        if (running) elapsed.dataset.aiElapsedStart = String(startedAt);
         summary.append(elapsed);
       }
       details.append(summary);

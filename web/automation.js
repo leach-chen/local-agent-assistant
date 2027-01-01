@@ -10,6 +10,7 @@ let agentConfigDirty = false;
 let agentConfigSaving = false;
 let agentConfigRestoring = false;
 const API_DEFAULT_URLS = { openai: 'https://api.openai.com/v1', anthropic: 'https://api.anthropic.com/v1' };
+const SUPPORTED_AGENT_LABELS = ['Codex', 'Claude Code', 'OpenCode', 'TDDC'];
 
 async function automationRequest(path, options = {}) {
   const response = await fetch(path, {
@@ -82,6 +83,9 @@ function entryVisible(entry, kind) {
   const filter = autoById(`${kind}-filter`).value;
   if (filter === 'enabled' && !entry.enabled) return false;
   if (filter === 'disabled' && entry.enabled) return false;
+  if (filter === 'scheduled' || filter === 'unscheduled') {
+    if (window.taskCenter.hasSchedule(`${kind}s`, entry.id) !== (filter === 'scheduled')) return false;
+  }
   if (!query) return true;
   const searchable = kind === 'rule'
     ? `${entry.name} ${entry.triggers.join(' ')} ${actionLabel(entry.action)}`
@@ -317,30 +321,33 @@ function renderAgents(selected = automationData.settings.agent) {
   const select = autoById('agent-select');
   select.replaceChildren();
   agentLabels.clear();
+  const availableAgents = automationData.agents.filter(agent => agent.available);
   for (const agent of automationData.agents) {
     agentLabels.set(agent.id, agent.label);
-    if (!agent.available && agent.id !== selected) continue;
+    if (!agent.available) continue;
     const option = document.createElement('option');
     option.value = agent.id;
-    option.textContent = `${agent.label}${agent.available ? '' : '（已配置，未检测到）'}`;
-    option.disabled = !agent.available;
+    option.textContent = agent.label;
     option.title = agent.commandPath || '当前运行服务的电脑未检测到此工具';
     select.append(option);
   }
   if (!select.options.length) {
     const option = document.createElement('option'); option.value = ''; option.textContent = '未检测到受支持的智能体工具'; option.disabled = true; select.append(option);
   }
-  select.value = selected || automationData.agents.find(agent => agent.available)?.id || '';
+  select.value = availableAgents.some(agent => agent.id === selected)
+    ? selected
+    : (availableAgents[0]?.id || '');
   renderAgentAvailability();
 }
 
 function renderAgentAvailability() {
   const installed = automationData.agents.filter(agent => agent.available);
+  const configured = automationData.agents.find(agent => agent.id === automationData.settings.agent);
   const current = automationData.agents.find(agent => agent.id === autoById('agent-select').value);
   autoById('agent-select').title = current?.commandPath || '';
   autoById('agent-availability').textContent = installed.length
-    ? `已在当前服务所在电脑检测到 ${installed.length} 个工具：${installed.map(agent => agent.label).join('、')}。${current && !current.available ? '当前已配置的工具未检测到，请选择其他工具或安装后重新检测。' : '检测到命令不代表已完成登录。'}`
-    : '当前服务所在电脑未检测到受支持的工具。安装 Codex、Claude Code、OpenCode 或 TDDC 后可重新检测，也可切换到模型 API。';
+    ? `支持的工具类型：${SUPPORTED_AGENT_LABELS.join('、')}。当前服务所在电脑检测到 ${installed.length} 个工具：${installed.map(agent => agent.label).join('、')}。${configured && !configured.available ? `当前配置的${configured.label}未检测到，已默认选择${current?.label || '可用工具'}。` : '检测到命令不代表已完成登录。'}`
+    : `支持的工具类型：${SUPPORTED_AGENT_LABELS.join('、')}。当前服务所在电脑未检测到工具，请先安装其中一个，再点击“重新检测”，也可以切换到模型 API。`;
 }
 
 async function detectAgents() {
@@ -1442,8 +1449,18 @@ for (const tab of document.querySelectorAll('[data-automation-tab]')) {
   });
 }
 for (const kind of ['rule', 'workflow']) {
-  autoById(`${kind}-search`).addEventListener('input', kind === 'rule' ? renderRules : renderWorkflows);
-  autoById(`${kind}-filter`).addEventListener('change', kind === 'rule' ? renderRules : renderWorkflows);
+  const render = kind === 'rule' ? renderRules : renderWorkflows;
+  const filter = autoById(`${kind}-filter`);
+  const scheduled = new Option('已设置定时任务', 'scheduled');
+  const unscheduled = new Option('未设置定时任务', 'unscheduled');
+  scheduled.disabled = unscheduled.disabled = true;
+  filter.append(scheduled, unscheduled);
+  document.addEventListener('automation-schedule-targets-changed', () => {
+    scheduled.disabled = unscheduled.disabled = false;
+    if (scheduled.selected || unscheduled.selected) render();
+  });
+  autoById(`${kind}-search`).addEventListener('input', render);
+  filter.addEventListener('change', render);
 }
 autoById('preview-form').addEventListener('submit', async (event) => {
   event.preventDefault();

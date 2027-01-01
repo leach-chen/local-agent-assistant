@@ -15,7 +15,7 @@ const { createClaudePermissions } = require('./claude-permissions');
 const { createExecutionTraceParser } = require('./execution-progress');
 const { StringDecoder } = require('node:string_decoder');
 const { ensureAppDirectories, temporaryEnvironment } = require('./app-paths');
-const { findAgentCommand } = require('./agent-discovery');
+const { findAgentCommand, defaultAvailableAgent } = require('./agent-discovery');
 const { resolveCliInvocation } = require('./cli-invocation');
 const { agentErrorMessage, explainAgentError } = require('./agent-errors');
 
@@ -841,6 +841,7 @@ module.exports = {
   AGENTS,
   supportsReadOnlyDraft,
   listAgents,
+  defaultAvailableAgent,
   listAgentModels,
   createModelListInvocation,
   createOpenCodeEnvironment,

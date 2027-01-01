@@ -52,6 +52,7 @@
     <script src="/assistant-file-references.js" defer></script>
     <script src="/assistant-history.js" defer></script>
     <script src="/project-runner.js" defer></script>
+    <script src="/tool-catalog.js" defer></script>
     <script src="/app.js" defer></script>
     <script src="/task-center.js" defer></script>
     <link rel="stylesheet" href="/task-center.css">
@@ -372,7 +373,7 @@
                 </div>
               </details>
               <label class="field agent-mode-field"><span>接入方式</span><select id="agent-mode"><option value="local">本地智能体工具</option><option value="api">模型 API</option></select><small>本地工具具备文件、终端和 MCP 能力；模型 API 适合直接问答和附件分析。</small></label>
-              <label class="field agent-local-field"><span>智能体工具</span><span class="agent-detection-controls"><select id="agent-select"></select><button class="secondary-button" id="detect-agents" type="button">重新检测</button></span><small id="agent-availability" aria-live="polite"></small></label>
+              <label class="field agent-local-field"><span>智能体工具</span><span class="agent-detection-controls"><select id="agent-select"></select><button class="secondary-button" id="detect-agents" type="button">重新检测</button></span><small id="agent-availability" aria-live="polite">支持 Codex、Claude Code、OpenCode 和 TDDC，系统会优先选择当前电脑已安装的工具。</small></label>
               <label class="field agent-local-field"><span>模型标识</span><select id="agent-model-select"></select><small id="agent-model-status" aria-live="polite"></small></label>
               <label class="field model-custom-field agent-local-field" id="agent-model-custom-field" hidden><span>自定义模型标识</span><input id="agent-model-custom" type="text" maxlength="128" autocomplete="off" placeholder="输入当前智能体支持的模型 ID"></label>
               <section class="agent-api-fields" id="agent-api-fields" hidden aria-labelledby="agent-api-title">
@@ -623,6 +624,10 @@
                   <span class="assistant-agent-label" id="assistant-agent-label">读取智能体配置中…</span>
                 </div>
                 <div class="workbench-actions" role="group" aria-label="开发操作">
+                  <button type="button" id="assistant-project-issues" title="需求看板" aria-label="需求看板" aria-controls="assistant-tool-drawer" hidden>
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M6 7v5m4-5v2m4-2v6"/></svg>
+                    <span>需求看板</span><b id="assistant-issue-count" hidden></b>
+                  </button>
                   <div id="project-run-controls" hidden>
                     <div class="project-run-split">
                       <button type="button" id="assistant-project-run-button"><span aria-hidden="true">▶</span><span id="project-run-name">运行</span></button>
@@ -649,7 +654,13 @@
             <div class="assistant-workspace">
               <aside class="assistant-conversation-panel" aria-label="在线助手会话">
                 <div class="assistant-conversation-toolbar">
-                  <button class="assistant-new-chat-button" id="assistant-new-chat" type="button"><span aria-hidden="true">＋</span><span class="assistant-new-chat-label">新建对话</span></button>
+                  <div class="assistant-new-chat-split">
+                    <button class="assistant-new-chat-button" id="assistant-new-chat" type="button" aria-label="新建对话"><span aria-hidden="true">＋</span><span class="assistant-new-chat-label">新建对话</span></button>
+                    <button class="assistant-new-chat-button" id="assistant-new-chat-toggle" type="button" popovertarget="assistant-new-chat-projects" title="选择项目新建会话" aria-label="选择项目新建会话">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                    </button>
+                    <div id="assistant-new-chat-projects" popover="auto" aria-label="选择项目新建会话"></div>
+                  </div>
                   <button class="assistant-conversation-collapse" id="assistant-conversation-collapse" type="button" title="收起会话列表" aria-label="收起会话列表" aria-expanded="true">‹</button>
                 </div>
                 <div class="assistant-conversation-heading"><strong>项目与会话</strong><button id="assistant-project-add" type="button" title="新建项目" aria-label="新建项目">＋</button></div>
@@ -674,7 +685,7 @@
                       </button>
                       <button type="button" id="assistant-task-summary-button" title="任务详情" aria-label="任务详情">
                         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM6 6h8M6 10h8M6 14h5"/></svg>
-                        <span>任务详情</span><b hidden></b>
+                        <span>任务详情</span>
                       </button>
                     </div>
                     <div class="assistant-project-actions" id="assistant-project-actions" hidden>
@@ -718,6 +729,10 @@
               <aside class="assistant-task-panel" aria-label="工具箱">
                 <div class="assistant-task-panel-heading"><div><strong>工具箱</strong></div><button class="assistant-task-panel-collapse" id="assistant-task-panel-collapse" type="button" title="收起工具箱" aria-label="收起工具箱">›</button></div>
                 <section class="assistant-task-panel-section">
+                  <details id="assistant-recent-tools" open hidden>
+                    <summary class="assistant-all-tools-heading">最近使用<button type="button" class="recent-tools-clear" aria-label="清除最近使用记录">清除</button></summary>
+                    <div></div>
+                  </details>
                   <div class="assistant-all-tools" id="assistant-all-tools" hidden></div>
                 </section>
                 <section class="assistant-task-panel-section assistant-task-panel-hint" aria-label="工作台快捷键">
@@ -729,18 +744,27 @@
           </div>
           <aside class="assistant-tool-drawer" id="assistant-tool-drawer" aria-label="当前工具" hidden>
             <div class="assistant-tool-resizer" id="assistant-tool-resizer" role="separator" tabindex="0" aria-label="调整工具抽屉宽度" aria-orientation="vertical" title="向左拖动加宽工具抽屉，也可使用左右方向键调整"><span aria-hidden="true"></span></div>
-            <header class="assistant-tool-drawer-header">
-              <div><strong id="assistant-tool-title">项目工具</strong></div>
-              <div class="assistant-tool-drawer-actions">
-                <button id="assistant-tool-return" type="button" hidden>返回分屏</button>
-                <button id="assistant-tool-add" type="button" title="添加工具到分屏" aria-label="添加工具到分屏"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
-                <button id="assistant-tool-layout" type="button" title="分屏布局" aria-label="分屏布局"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
-                <button id="assistant-tool-pin" type="button" title="固定工具" aria-label="固定工具"><svg viewBox="0 0 24 24"><path d="M7 3h10M9 3l-1 8-3 3v1h14v-1l-3-3-1-8M12 15v6"/></svg></button>
-                <button id="assistant-tool-expand" type="button" title="全屏打开工具" aria-label="全屏打开工具"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><path class="restore-icon" d="M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5"/></svg></button>
-                <button id="assistant-tool-close" type="button" title="收起工具抽屉，保留布局与运行状态" aria-label="收起工具抽屉"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
-              </div>
-            </header>
-            <nav class="assistant-tool-tabs" id="assistant-tool-tabs" role="tablist" aria-label="全部工具"></nav>
+            <button id="assistant-toolbar-reveal" type="button" aria-controls="assistant-toolbar" aria-label="显示全屏工具栏" title="显示全屏工具栏">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <rect x="2" y="2" width="6" height="6" rx="1.3"/><rect x="12" y="2" width="6" height="6" rx="1.3"/>
+                <rect x="2" y="12" width="6" height="6" rx="1.3"/><rect x="12" y="12" width="6" height="6" rx="1.3"/>
+              </svg>
+            </button>
+            <div id="assistant-toolbar">
+              <header class="assistant-tool-drawer-header">
+                <div><strong id="assistant-tool-title">项目工具</strong></div>
+                <div class="assistant-tool-drawer-actions">
+                  <button id="assistant-tool-return" type="button" hidden>返回分屏</button>
+                  <button id="assistant-tool-add" type="button" title="添加工具到分屏" aria-label="添加工具到分屏"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+                  <button id="assistant-tool-layout" type="button" title="分屏布局" aria-label="分屏布局"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
+                  <button id="assistant-tool-pin" type="button" title="固定工具" aria-label="固定工具"><svg viewBox="0 0 24 24"><path d="M7 3h10M9 3l-1 8-3 3v1h14v-1l-3-3-1-8M12 15v6"/></svg></button>
+                  <button id="assistant-toolbar-hide" type="button" aria-controls="assistant-toolbar" aria-label="收起全屏工具栏" title="收起全屏工具栏"><svg viewBox="0 0 24 24"><path d="M3 5h18"/><path d="m7 16 5-5 5 5"/></svg></button>
+                  <button id="assistant-tool-expand" type="button" title="全屏打开工具" aria-label="全屏打开工具"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/><path class="restore-icon" d="M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5"/></svg></button>
+                  <button id="assistant-tool-close" type="button" title="收起工具抽屉，保留布局与运行状态" aria-label="收起工具抽屉"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+                </div>
+              </header>
+              <nav class="assistant-tool-tabs" id="assistant-tool-tabs" role="tablist" aria-label="全部工具"></nav>
+            </div>
             <div id="assistant-tool-stage">
               <div class="tool-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整左右分屏宽度" hidden></div>
               <div class="tool-divider" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="调整上下分屏高度" hidden></div>
@@ -1155,9 +1179,6 @@
         <section class="file-browser-page" id="file-browser-page" aria-label="本机目录">
           <header class="tool-page-header file-browser-header">
             <div><h1>本机目录</h1><p>选择本机目录，管理文件与目录，支持自动保存和 Markdown 双栏预览。删除需二次确认，确认后永久删除，不会移入系统回收站。</p></div>
-            <div class="file-browser-open-actions">
-              <button class="primary-button" id="file-browser-open" type="button">选择目录</button>
-            </div>
           </header>
           <p class="file-browser-status" id="file-browser-status" role="status" aria-live="polite"></p>
           <nav class="file-browser-directory-tabs" id="file-browser-directory-tabs" role="tablist" aria-label="已打开目录"></nav>
@@ -1173,6 +1194,7 @@
             <section class="file-browser-viewer" aria-label="文件预览">
               <header class="file-browser-viewer-header">
                 <div class="file-browser-viewer-actions">
+                  <button class="secondary-button" id="file-browser-open" type="button">选择目录</button>
                   <button class="secondary-button" id="file-browser-format-json" type="button" title="将 JSON 内容格式化为两空格缩进" hidden>格式化 JSON</button>
                   <div class="file-browser-view-toggle" id="file-browser-markdown-toggle" role="group" aria-label="Markdown 查看方式" hidden>
                     <button type="button" data-file-view="both" aria-pressed="true">双栏</button>
@@ -1182,7 +1204,7 @@
                 </div>
                 <div class="file-browser-viewer-title"><div class="file-browser-file-heading"><strong id="file-browser-file-name">选择文件以查看内容</strong><span class="file-browser-unsaved-dot" id="file-browser-unsaved" role="img" aria-label="未保存" title="未保存" hidden></span></div><small id="file-browser-file-meta"></small></div>
               </header>
-              <div class="file-browser-content" id="file-browser-content" aria-live="polite"><div class="file-browser-empty">选择左侧文件进行查看</div></div>
+              <div class="file-browser-content" id="file-browser-content" aria-live="polite"><div class="file-browser-empty">从目录列表中选择文件以查看内容</div></div>
             </section>
           </div>
         </section>
@@ -1320,11 +1342,11 @@
             <button id="log-ai-reveal-file" type="button" role="menuitem">在文件管理器中显示</button>
           </div>
           <dialog closedby="closerequest" class="log-search-dialog" id="log-search-dialog" aria-labelledby="log-dialog-title">
-            <div class="log-dialog-heading" id="log-dialog-drag" title="拖动标题栏移动窗口"><strong id="log-dialog-title">查找与替换</strong><button class="log-text-button" id="log-dialog-close" type="button" aria-label="关闭查找窗口">×</button></div>
+            <div class="log-dialog-heading" id="log-dialog-drag" title="拖动标题栏移动窗口"><strong id="log-dialog-title">查找与替换</strong><div class="log-dialog-heading-actions"><label class="log-dialog-opacity"><span>透明度</span><input id="log-dialog-opacity" type="range" min="0.65" max="1" step="0.05" value="1" aria-label="调整搜索弹窗透明度"></label><button class="log-text-button" id="log-dialog-close" type="button" aria-label="关闭查找窗口">×</button></div></div>
             <div class="log-dialog-tabs" role="tablist" aria-label="查找窗口类型"><button id="log-dialog-find-tab" type="button" role="tab" aria-selected="true">查找</button><button id="log-dialog-replace-tab" type="button" role="tab" aria-selected="false">替换</button></div>
             <div class="log-dialog-body">
-              <label class="field"><span>查找内容</span><input id="log-dialog-query" type="text" autocomplete="off" spellcheck="false"></label>
-              <label class="field" id="log-dialog-replacement-field" hidden><span>替换为</span><input id="log-dialog-replacement" type="text" autocomplete="off" spellcheck="false"></label>
+              <div class="log-search-query-wrap" id="log-search-query-wrap"><label class="field"><span>查找内容</span><input id="log-dialog-query" type="text" autocomplete="off" spellcheck="false"></label><div class="log-search-history" id="log-search-history" hidden role="listbox" aria-label="搜索历史"><div id="log-search-history-list"></div><button class="log-text-button" id="log-clear-search-history" type="button">清除历史</button></div></div>
+              <div class="log-search-query-wrap" id="log-replace-query-wrap" hidden><label class="field" id="log-dialog-replacement-field"><span>替换为</span><input id="log-dialog-replacement" type="text" autocomplete="off" spellcheck="false"></label><div class="log-search-history" id="log-replace-history" hidden role="listbox" aria-label="替换历史"><div id="log-replace-history-list"></div><button class="log-text-button" id="log-clear-replace-history" type="button">清除历史</button></div></div>
               <div class="log-dialog-options"><label><input id="log-case" type="checkbox">区分大小写</label><label><input id="log-dialog-word" type="checkbox">全词匹配</label></div>
               <fieldset class="log-search-mode"><legend>查找模式</legend>
                 <label><input id="log-mode-normal" name="log-search-mode" type="radio" value="normal" checked>普通</label>

@@ -16,7 +16,7 @@ const { ExecutionStore } = require('./execution-store');
 const { ExecutionEngine } = require('./execution-engine');
 const { hasClaudePermissions, clearClaudePermissions } = require('./claude-permissions');
 const { DingTalkMediaStore } = require('./dingtalk-media');
-const { AGENTS, listAgents, listAgentModels, runAgent, supportsReadOnlyDraft } = require('./agent-runner');
+const { AGENTS, listAgents, defaultAvailableAgent, listAgentModels, runAgent, supportsReadOnlyDraft } = require('./agent-runner');
 const {
   DEFAULT_API_BASE_URLS,
   normalizeApiBaseUrl,
@@ -79,6 +79,7 @@ const {
 const { AssistantGeneratedFileStore } = require('./assistant-generated-files');
 const { AssistantBackgroundTasks } = require('./assistant-background-tasks');
 const { AssistantHistory } = require('./assistant-history');
+const { chatIssueContext, changedFiles } = require('./workbench-issues');
 const { getAgentUsageStats } = require('./assistant-agent-stats');
 const { collectGeneratedOutputFiles, cleanGeneratedOutputText, collectGeneratedMarkdownDocuments } = require('./output-files');
 const { validateTextAnalysis, textAnalysisLimits } = require('./text-analysis');
@@ -355,6 +356,16 @@ function publicAutomationSettings(settings) {
   const apiKeyConfigured = Boolean(String(settings.apiKey || '').trim());
   const { apiKey: _apiKey, ...publicSettings } = settings;
   return { ...publicSettings, customMcps: publicCustomMcps(settings.customMcps), apiKeyConfigured };
+}
+
+function ensureAvailableLocalAgent(automation) {
+  const settings = automation.getSettings();
+  if (settings.agentMode === 'api') return settings;
+  const detected = listAgents();
+  if (detected.some(agent => agent.id === settings.agent && agent.available)) return settings;
+  const fallback = defaultAvailableAgent();
+  if (!fallback || fallback === settings.agent) return settings;
+  return automation.saveSettings({ ...settings, agent: fallback });
 }
 
 function panelExecutionProgress(emit) {
@@ -799,6 +810,7 @@ function createApp({
         if (action === 'stat') return sendJson(response, 200, await localDirectories.stat(body));
         if (action === 'read') return sendJson(response, 200, await localDirectories.read(body));
         if (action === 'write') return sendJson(response, 200, await localDirectories.write(body));
+        if (action === 'paste') return sendJson(response, 200, await localDirectories.paste(body));
         if (action === 'move') return sendJson(response, 200, await localDirectories.move(body));
         if (action === 'remove') return sendJson(response, 200, await localDirectories.remove(body));
         if (action === 'location' || action === 'reveal') return sendJson(response, 200, await localDirectories.location(body, action === 'reveal'));
@@ -1209,12 +1221,13 @@ function createApp({
       const publicAction = (action) => action?.type === 'http'
         ? { ...action, ...sanitizeHttpSecrets({ headers: action.headers, query: action.query, body: action.body }) }
         : action;
+      const currentSettings = ensureAvailableLocalAgent(automation);
       return sendJson(response, 200, {
         mode,
         connectionMode,
-        settings: publicAutomationSettings(automation.getSettings()),
+        settings: publicAutomationSettings(currentSettings),
         sessionSettings: automation.getSessionSettings(sessionProfile),
-        builtinMcps: listBuiltinMcps(automation.getSettings().enabledMcps, { directory: configStore.directory }),
+        builtinMcps: listBuiltinMcps(currentSettings.enabledMcps, { directory: configStore.directory }),
         assistantTargets: automation.listAssistantAgents().filter(item => item.enabled).map(({ id, name, kind }) => ({ id, name, kind })),
         rules: automation.list('rules').map((rule) => ({ ...rule, action: publicAction(rule.action) })),
         workflows: automation.list('workflows').map((workflow) => ({
@@ -2521,7 +2534,9 @@ function createApp({
       catch (error) { return sendJson(response, 400, { error: error.message }); }
       const settings = executionTarget?.steps[0].settings || automation.getSettings();
       const targetMetadata = configuredAgentMetadata(settings, executionTarget);
-      const readOnlyTarget = executionTarget?.steps.some(step => step.settings.assistantReadOnly);
+      const readOnlyTarget = settings.assistantReadOnly || executionTarget?.steps.some(step => step.settings.assistantReadOnly);
+      const trackIssues = project && !readOnlyTarget && request.headers['x-robot-development'] !== '1' &&
+        validLocalRequest(request) && ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
       let acceptance;
       if (body.acceptance) {
         if (readOnlyTarget || !project || !validLocalRequest(request) || !['127.0.0.1','::1','::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
@@ -2696,10 +2711,13 @@ function createApp({
           const prompt = turnId !== (requestId || taskId) && executionTarget?.kind === 'orchestration'
             ? `原任务：\n${requestText}\n\n前一轮交付（供核对）：\n${previousOutput.slice(-12000)}\n\n用户补充要求：\n${turnText}`
             : turnText;
-          outputFilter = createDevelopmentKnowledgeOutputFilter(value => { lastActivityAt = Date.now(); sendEvent('delta', { text: value }); });
+          const issue = trackIssues ? chatIssueContext(assistantHistory, projectId, chatId, turnText, !turn.attachments.length && !acceptance) : {};
+          const emitDelta = value => { lastActivityAt = Date.now(); sendEvent('delta', { text: value }); };
+          const progressFilter = issue.guide && createDevelopmentKnowledgeOutputFilter(emitDelta, 'issue-progress');
+          outputFilter = createDevelopmentKnowledgeOutputFilter(progressFilter ? progressFilter.write : emitDelta);
           const uiState = Array.isArray(body.workbenchState) ? body.workbenchState.slice(0, 24).filter(s => typeof s === 'string' && /^[a-z-]+[：一-龥 A-Z0-9·]+$/.test(s) && s.length <= 80) : [];
           const agentPrompt = uiState.length ? prompt + '\n\n工作台状态快照（发送时，仅供参考）\n' + uiState.join('\n') : prompt;
-          const rawResponseText = await executionEngine.assistantChat(agentPrompt, chatId, runtimeContext, {
+          const rawResponseText = issue.requestedState ? '' : issue.reply || await executionEngine.assistantChat(agentPrompt, chatId, { ...runtimeContext, issueGuide: issue.guide }, {
             onOutput: delta => outputFilter.write(delta), onProgress: publishProgress,
             onControl: control => {
               activeTask.control = control; sendEvent('control', { mode: control ? 'steer' : 'queue' });
@@ -2708,10 +2726,13 @@ function createApp({
             attachments: turn.attachments, skillIds, signal: taskController.signal, taskId,
           });
           outputFilter.end();
+          progressFilter?.end();
           await Promise.allSettled([...steering]);
           taskController.signal.throwIfAborted();
           const proposal = extractDevelopmentKnowledgeProposal(rawResponseText);
           let responseText = proposal.text;
+          const progress = issue.guide && /(?:^|\n)<issue-progress>(开发中|待验收)<\/issue-progress>\s*$/.exec(responseText);
+          if (issue.guide) responseText = responseText.replace(/<issue-progress>[\s\S]*?<\/issue-progress>/g, '').trim();
           const knowledgeCandidate = readOnlyTarget ? null : saveAssistantKnowledgeCandidate(automation, turn.text, project, proposal.candidate, taskId);
           const generatedFiles = collectGeneratedOutputFiles(responseText, {
             directory: configStore.directory,
@@ -2737,13 +2758,16 @@ function createApp({
               }
             } catch {}
           }
+          let verified = null;
           if (acceptance) {
+            verified = false;
             const signal = taskController.signal;
             const verify = require('./workbench-verify').verify;
             for(let attempt=0;attempt<=(acceptance.repair?1:0);attempt++) {
               publishProgress((attempt?'复验':'自动验收')+' · '+acceptance.verify.name);
               try {
                 const result = await verify(automation,{projectId:project.id},acceptance,signal,stopProjectRun);
+                verified = result.code === 0;
                 const outcome = result.code===0 ? '通过' : '失败';
                 publishProgress('验收'+outcome+' · '+result.name);
                 responseText += '\n\n**'+(attempt?'复验':'验收')+outcome+' · '+result.name+'**（退出码 '+result.code+'）\n\n'+result.output.split('\n').map(s=>'    '+s).join('\n');
@@ -2758,8 +2782,8 @@ function createApp({
                 break;
               }
             }
-            acceptance = null;
           }
+          acceptance = null;
           previousOutput = responseText;
           for (const document of collectGeneratedMarkdownDocuments(responseText, id => automation.getMarkdownDocument(id))) {
             if (generatedFiles.length >= 12) break;
@@ -2770,6 +2794,12 @@ function createApp({
             project: project ? await assistantProjectStatus(project) : null, executionTrace: executionTrace(),
           };
           taskController.signal.throwIfAborted();
+          const hasEvidence = progress && (verified === true || generatedFiles.length || changedFiles(trace.filter(step => step.status === 'completed')).length);
+          if (issue.requestedState || hasEvidence) {
+            const state = issue.requestedState || (verified === false ? '开发中' : progress[1]);
+            result.text = [result.text, issue.update(state)].filter(Boolean).join('\n\n');
+            result.issueUpdated = true;
+          }
           automation.cancelAssistantInteractions({ taskId });
           sendEvent('turn-done', { turnId, result, createdAt: new Date().toISOString() });
           do { turn = followups.shift(); } while (turn && (turn.cancelled || turn.steered || turn.deliveryFailed));
@@ -3147,7 +3177,7 @@ function createApp({
     }
     if (request.method === 'GET' && url.pathname.startsWith('/')) {
       const assetName = url.pathname.slice(1);
-      if (!['app.js', 'proxy-capture.js', 'mock-rules.js', 'proxy-capture.css', 'task-center.js', 'task-center.css', 'workbench-panels.js', 'workbench.js', 'workbench.css', 'assistant-plans.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'markdown-math.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
+      if (!['tool-catalog.js', 'app.js', 'proxy-capture.js', 'mock-rules.js', 'proxy-capture.css', 'task-center.js', 'task-center.css', 'workbench-panels.js', 'workbench.js', 'workbench.css', 'assistant-plans.js', 'project-runner.js', 'assistant-history.js', 'bootstrap.js', 'style.css', 'theme.js', 'ai-task-ui.js', 'ai-panel-attachments.js', 'ai-panel-resizer.js', 'markdown-diagrams.js', 'markdown-math.js', 'dialog.js', 'terminal.js', 'android-logcat.js', 'android-mirroring.js', 'json.js', 'markdown.js', 'markdown-ai.js', 'markdown-scroll.js', 'qr-code.js', 'timestamp.js', 'file-browser.js', 'file-browser-operations.js', 'local-directory-handles.js', 'local-text-files.js', 'log-viewer.js', 'log-viewer-worker.js', 'log-viewer-layout.js', 'text-editor.js', 'text-workspace.js', 'text-search.js', 'text-analysis.js', 'automation.js', 'assistant-agents-ui.js', 'assistant-file-references.js', 'network.js', 'navigation.js', 'smart-library.js', 'development-knowledge.js'].includes(assetName)) {
         return sendJson(response, 404, { error: '未找到页面' });
       }
       response.writeHead(200, {

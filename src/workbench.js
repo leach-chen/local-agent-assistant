@@ -214,6 +214,11 @@ class Workbench {
         .all(...args)
         .map((row) => JSON.parse(row.value));
     if (body.action === 'issues') {
+      if (body.countOnly === true) {
+        return db
+          .prepare("SELECT count(*) AS openCount FROM workbench_issues WHERE profile=? AND project_id=? AND json_extract(value, '$.state') != '已完成'")
+          .get(...args);
+      }
       if (Array.isArray(body.known)) {
         const revisions = db
           .prepare(

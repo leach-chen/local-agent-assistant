@@ -29,6 +29,15 @@ async function fixture(t) {
     store: new ConfigStore(dir),
     updateChecker: { check: async () => ({}) },
     agentRunner: async (opts) => {
+      if (opts.prompt.includes('普通会话进度测试')) {
+        const output = '已经实现登录功能。\n<issue-progress>待验收</issue-progress>';
+        if (!opts.prompt.includes('只读讨论')) {
+          opts.onProgress?.('更新文件：login.js', { step: { id: 'edit', title: '更新文件：login.js', kind: 'file', status: 'completed' } });
+        }
+        opts.onOutput?.(output.slice(0, 15));
+        opts.onOutput?.(output.slice(15));
+        return { output };
+      }
       if (opts.prompt.includes('测试模拟订单接口')) {
         const mock = { method: 'GET', url: '/api/orders', match:'path', scenarios: [
           { name:'成功', body:{ orders: [] } }, { name:'异常', status:503, delay:10, body:{ error:'unavailable' } },
@@ -153,6 +162,57 @@ test('static login works inside project preview and in a new tab', { skip: !exec
   } finally { await browser.close(); }
 });
 
+test('ordinary chat updates only an unambiguous linked issue and never performs acceptance', async t => {
+  const { post, id, history, projectId } = await fixture(t);
+  const chat = text => post('chat', { text }, 200, '/api/assistant/chat');
+  const state = async title => (await post('issues')).items.find(item => item.title === title).state;
+  const add = title => post('saveIssue', { title, state: '待处理', chats: [id] });
+  await add('登录功能');
+  await chat('普通会话进度测试 只读讨论');
+  assert.equal(await state('登录功能'), '待处理');
+  assert.match((await chat('把当前需求标记为开发中')).text, /已更新为「开发中」/);
+  await add('头像上传');
+  assert.match((await chat('把当前需求标记为待验收')).text, /多条需求/);
+  await chat('普通会话进度测试');
+  assert.equal(await state('登录功能'), '开发中');
+  assert.equal(await state('头像上传'), '待处理');
+  const reply = await chat('普通会话进度测试 实现登录功能');
+  assert.doesNotMatch(reply.text, /issue-progress/);
+  assert.match(reply.text, /已更新为「待验收」/);
+  assert.equal(await state('登录功能'), '待验收');
+  assert.match((await chat('把「登录功能」标记为已完成')).text, /确认验收/);
+  assert.equal(await state('登录功能'), '待验收');
+  await chat('把「头像上传」标记为开发中');
+  assert.equal(await state('头像上传'), '开发中');
+  const { chatIssueContext } = require('../src/workbench-issues');
+  const pending = chatIssueContext(history, projectId, id, '继续头像上传');
+  const avatar = (await post('issues')).items.find(i => i.title === '头像上传');
+  await post('saveIssue', { ...avatar, chats: [] });
+  assert.match(pending.update('待验收'), /已变更/);
+  assert.equal(await state('头像上传'), '开发中');
+});
+
+test('ordinary chat refreshes an open board and leaves acceptance to the user', { skip: !executablePath, timeout: 40000 }, async t => {
+  const { base, post, id } = await fixture(t);
+  await post('saveIssue', { title: '登录功能', state: '待处理', chats: [id] });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(base);
+  await page.click('#assistant-project-issues');
+  const board = page.frameLocator('iframe[data-tool=issues]');
+  await board.getByText('登录功能').waitFor();
+  await page.fill('#assistant-input', '普通会话进度测试 实现登录功能');
+  await page.press('#assistant-input', 'Enter');
+  await board.locator('.board section').filter({ hasText: '待验收' }).getByText('登录功能').click();
+  assert.doesNotMatch(await page.locator('#assistant-messages').innerText(), /issue-progress/);
+  await board.getByText('验收通过', { exact: true }).click();
+  await page.locator('#site-dialog-actions').getByText('确认', { exact: true }).click();
+  await board.locator('.board section').filter({ hasText: '已完成' }).getByText('登录功能').waitFor();
+  assert.ok(await page.locator('#assistant-issue-count').isHidden());
+});
+
 test('project references, board version conflicts, static isolation and checkpoint protection', async (t) => {
   const { root, post, id, history } = await fixture(t);
   history.saveMessage(id, { role: 'user', text: '参考页面' });
@@ -239,12 +299,17 @@ test(
       assert.equal(history.page(id).messages.length, 0);
       await p.locator('#assistant-pending-attachments button').first().click();
       await p.waitForFunction(() => !assistantPendingAttachments.length);
-      await p.locator('#assistant-all-tools').getByText('需求看板', { exact: true }).click();
+      const boardButton = p.locator('.workbench-actions #assistant-project-issues');
+      const count = boardButton.locator('#assistant-issue-count');
+      await boardButton.click();
+      assert.ok(await count.isHidden());
       const issues = p.frameLocator('iframe[data-tool=issues]');
       await issues.getByText('＋ 新建需求').click();
       await issues.getByPlaceholder('需求标题').fill('登录功能');
       await issues.getByText('保存需求').click();
       await issues.getByText('登录功能').waitFor();
+      assert.equal(await count.textContent(), '1');
+      assert.deepEqual(await post('issues', { countOnly: true }), { openCount: 1 });
       await p.evaluate(() => assistantTools.open('git', 'add'));
       const gitPane = p.frameLocator('iframe[data-tool=git]');
       await gitPane.getByText('最近提交').waitFor();
@@ -255,8 +320,11 @@ test(
       if (process.env.WB_SCREENSHOT) await p.screenshot({ path: path.join(os.tmpdir(), 'wb-layout.png') });
       await p.evaluate((id) => activateAssistantChat(assistantState.chats.find((c) => c.id === id)), otherId);
       assert.equal(await p.locator('#assistant-tool-drawer').isHidden(), true);
+      await p.locator('#assistant-project-issues[title*="0 条未完成"]').waitFor();
+      assert.ok(await count.isHidden());
       await p.evaluate((id) => activateAssistantChat(assistantState.chats.find((c) => c.id === id)), id);
       await issues.getByText('登录功能').waitFor();
+      await count.filter({ hasText: '1' }).waitFor();
       await p.reload();
       await issues.getByText('登录功能').waitFor();
       const assertHeaderRight = async () => {
@@ -421,11 +489,14 @@ test(
       await p.locator('#site-dialog-actions').getByText('确认', { exact: true }).click();
       await board.getByText('自动开发', { exact: true }).click();
       await board.getByText('验收通过', { exact: true }).waitFor();
+      assert.equal(await p.locator('#assistant-issue-count').textContent(), '1');
       assert.notEqual(await p.evaluate(() => activeAssistantChat().id), id);
       if (process.env.WB_SCREENSHOT) await p.screenshot({ path: path.join(os.tmpdir(), 'wb-issue-preview.png') });
       await board.getByText('验收通过', { exact: true }).click();
       await p.locator('#site-dialog-actions').getByText('确认', { exact: true }).click();
       await board.getByText(/已验收 · 2\/2/).waitFor();
+      assert.ok(await p.locator('#assistant-issue-count').isHidden());
+      assert.deepEqual(await post('issues', { countOnly: true }), { openCount: 0 });
       assert.equal((await post('issues')).items[0].state, '已完成');
       assert.deepEqual(errors, []);
     } catch (e) {

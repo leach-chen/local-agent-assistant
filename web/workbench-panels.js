@@ -383,6 +383,10 @@
     refreshing = false,
     launching = false;
   const filter = field('搜索需求');
+  function setItems(rows) {
+    items = rows;
+    wb.updateIssueCount(projectId, rows);
+  }
   function progress(item) {
     const run = item.run,
       section = make('div', null, 'wb-run');
@@ -438,7 +442,7 @@
     await wb.flush();
     item.chats = item.chats.filter((id) => chats().some((c) => c.id === id) || item.run?.chatId === id);
     const result = await api('saveIssue', item);
-    items = result.items;
+    setItems(result.items);
     if (!stay) draw();
     return items.find((i) => i.id === result.itemId);
   }
@@ -453,7 +457,7 @@
       items.every((i, n) => i.id === result.items[n].id && i.updated === result.items[n].updated)
     )
       return;
-    items = result.items;
+    setItems(result.items);
     if (silent && editing) {
       const current = items.find((i) => i.id === editing.id);
       if (current) editing.update(current);
@@ -502,6 +506,7 @@
     }
     const links = make('details');
     links.append(make('summary', '关联会话与开发计划 · ' + linked.size));
+    if (!item.run) links.append(make('small', '勾选会话并保存后，助手可根据实际开发进度更新状态。也可以在会话中发送“把当前需求标记为待验收”。关联多条需求时，请用完整标题指定。'));
     for (const c of chats()) {
       const box = make('input');
       box.type = 'checkbox';
@@ -595,7 +600,7 @@
           verifyName: verify.value,
           checkpointRepo: wb.needsPoint() ? Number(localStorage.getItem('wb-auto-point:' + projectId)) : null,
         });
-        items = result.items;
+        setItems(result.items);
         note.textContent = '';
         draw();
         await wb.registerChat(result.chat, origin, review.checked);
@@ -651,14 +656,15 @@
       );
       if (!setup.hidden)
         footer.append(btn(waiting ? '打回返工' : '启动 AI 开发', launch, waiting ? '' : 'primary'));
-      if (waiting)
+      if (waiting || (!run && item.state === '待验收'))
         footer.append(
           btn(
             '验收通过',
             async () => {
               if (!(await wb.confirm('确认验收通过并将需求标记为已完成？'))) return;
+              if (!run) return save({ ...value(), state: '已完成' });
               item = await save(value(), true);
-              items = (await api('acceptIssue', { id: item.id, updated: item.updated })).items;
+              setItems((await api('acceptIssue', { id: item.id, updated: item.updated })).items);
               draw();
             },
             'primary'
@@ -670,7 +676,7 @@
             '删除',
             async () => {
               if (await wb.confirm('删除此需求？关联会话与仓库不受影响。')) {
-                items = (await api('removeIssue', { id: item.id, updated: item.updated })).items;
+                setItems((await api('removeIssue', { id: item.id, updated: item.updated })).items);
                 draw();
               }
             },
@@ -688,6 +694,12 @@
       id: item.id,
       update(next) {
         if (next.updated === item.updated) return;
+        if (!item.run && !next.run && state.value === item.state &&
+            ['title', 'detail', 'links', 'tests', 'delivery', 'chats'].every(key => JSON.stringify(next[key]) === JSON.stringify(item[key]))) {
+          item = next;
+          renderLive();
+          return;
+        }
         if (!item.run || next.run?.planId !== item.run.planId) {
           note.textContent = '需求已在其他页面更新，请刷新后查看。';
           return;
@@ -711,8 +723,8 @@
     btn('刷新', () => load()),
     btn('＋ 新建需求', () => edit(), 'primary')
   );
-  window.wbRefresh = () => {
-    if (!editing) load().catch(error);
+  window.wbRefresh = (silent = false) => {
+    if (silent || !editing) load(silent).catch(error);
   };
   setInterval(async () => {
     if (

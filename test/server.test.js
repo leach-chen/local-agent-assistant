@@ -199,7 +199,7 @@ test('HTTP app saves credentials without returning the secret and handles simula
   assert.equal(assistantScript.status, 200);
   const assistantScriptText = await assistantScript.text();
   assert.match(assistantScriptText, /api\/assistant\/chat/);
-  assert.match(assistantScriptText, /支持关联本地知识库，读取智能工具箱中的内容，能够立即成为懂你的私人助手/);
+  assert.match(assistantScriptText, /支持关联本地知识库，并通过已启用的 MCP 查询工作台工具中的内容/);
   assert.match(assistantScriptText, /assistant-conversation-more/);
   assert.match(assistantScriptText, /重命名/);
   assert.match(assistantScriptText, /ASSISTANT_PANEL_COLLAPSED_KEY/);

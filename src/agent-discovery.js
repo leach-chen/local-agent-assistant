@@ -73,4 +73,15 @@ function findAgentCommand(command, options = {}) {
   return search(agentSearchDirectories(options)) || (command === 'codex' ? search(desktopCodexDirectories(options)) : '');
 }
 
-module.exports = { agentSearchDirectories, findAgentCommand };
+const DEFAULT_AGENT_PRIORITY = Object.freeze([
+  ['codex', 'codex'],
+  ['claude', 'claude'],
+  ['opencode', 'opencode'],
+  ['tddc', 'tddc'],
+]);
+
+function defaultAvailableAgent(options = {}) {
+  return DEFAULT_AGENT_PRIORITY.find(([, command]) => findAgentCommand(command, options))?.[0] || '';
+}
+
+module.exports = { agentSearchDirectories, findAgentCommand, defaultAvailableAgent };

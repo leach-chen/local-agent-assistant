@@ -71,6 +71,18 @@ test('cancelled selection does not add directories or change existing records', 
   assert.equal(fs.existsSync(service.file), false);
 });
 
+test('paste reserves unique names and rejects paths outside a selected directory', async t => {
+  const { service, root } = fixture(t);
+  const { id: rootId } = await service.select();
+  const input = { rootId, parts: [], data: 'AAH/', name: 'note.md' };
+  const copies = await Promise.all([service.paste(input), service.paste(input)]);
+  assert.deepEqual(copies.map(c => c.name).sort(), ['note (1).md', 'note (2).md']);
+  assert.equal(fs.readFileSync(path.join(root, 'note.md'), 'utf8'), '\ufeff# Original\r\n');
+  for (const name of ['../note.md', '/tmp/escape', '..', 'a/b']) await assert.rejects(service.paste({ ...input, name }));
+  await assert.rejects(service.paste({ ...input, parts: ['..'] }));
+  await assert.rejects(service.paste({ ...input, data: '!!!!' }));
+});
+
 test('native file reads and atomic writes preserve bytes and reject stale versions', async (t) => {
   const { service, root } = fixture(t);
   const selected = await service.select();

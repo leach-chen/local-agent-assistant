@@ -37,6 +37,10 @@
   let textCrlf = false;
   let busy = false;
   let menu = null;
+  let copiedFile = null;
+  let pasteDestination = null;
+  const FILE_COPY_TYPE = 'application/x-local-agent-assistant-copy';
+  const pasteShortcut = /mac/i.test(navigator.platform) ? '⌘V' : 'Ctrl+V';
   let draggedFile = null;
   let dropPending = false;
   const FILE_DRAG_TYPE = 'application/x-local-agent-assistant-file';
@@ -190,7 +194,102 @@
     finally { dropPending = false; setBusy(false); }
   }
 
-  function closeMenu() { menu?.remove(); menu = null; }
+  function closeMenu() { menu?.remove(); menu = null; pasteDestination = null; }
+
+  function clipboardInBrowser(event) {
+    return !event.defaultPrevented && document.querySelector('.main-content.file-browser-mode') &&
+      !document.querySelector('dialog[open]') && !event.target.closest?.('textarea,input,select,[contenteditable]');
+  }
+
+  function copyEntry(entry, data) {
+    copiedFile = { handle: entry.handle, token: crypto.randomUUID() };
+    data.setData(FILE_COPY_TYPE, copiedFile.token);
+    data.setData('text/plain', entry.name);
+    notice(`已复制“${entry.name}”，进入目标目录后按 ${pasteShortcut} 粘贴。`);
+  }
+
+  function copyFromMenu(entry) {
+    closeMenu();
+    const onCopy = event => {
+      if (!event.clipboardData) return;
+      event.preventDefault();
+      copyEntry(entry, event.clipboardData);
+    };
+    // The browser may deliver the copy event to the document after the menu closes.
+    document.addEventListener('copy', onCopy, true);
+    try {
+      if (!document.execCommand('copy')) notice('请选中文件后按 ⌘C 或 Ctrl+C 复制。', true);
+    } finally { document.removeEventListener('copy', onCopy, true); }
+  }
+
+  async function pasteFiles(files, destination) {
+    if (!destination) { notice('请先选择目标目录。', true); return; }
+    if (busy || dropPending) { notice('请等待当前文件操作完成后再粘贴。', true); return; }
+    closeMenu();
+    dropPending = true;
+    const saved = [], failed = [];
+    try {
+      if (!await canLeaveFile()) return;
+      setBusy(true);
+      await operations.requireWritePermission(destination);
+      for (const source of files) {
+        try {
+          const file = source.kind === 'file' ? await source.getFile() : source;
+          const extension = { 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg' }[file.type] || 'png';
+          const name = operations.validateFileName(file.name || ('截图-' + Date.now() + '.' + extension));
+          notice(`正在粘贴“${name}”…`);
+          const result = await destination.pasteFile(file, name);
+          saved.push(result.name);
+        } catch (error) { failed.push(`${source.name || '文件'}：${error.message}`); }
+      }
+      if (saved.length && destination === handleStack.at(-1)) await renderDirectory();
+      const summary = saved.length === 1 ? `“${saved[0]}”` : `${saved.length} 个文件`;
+      notice([saved.length ? `已将${summary}粘贴到“${destination.name}”。` : '',
+        failed.length ? `${failed.length} 个文件粘贴失败，${failed[0]}` : ''].join(''), !!failed.length);
+    } catch (error) { notice(`粘贴失败：${error.message}`, true); }
+    finally { dropPending = false; setBusy(false); }
+  }
+
+  document.addEventListener('paste', event => {
+    if (!clipboardInBrowser(event) || !event.clipboardData) return;
+    const data = event.clipboardData;
+    if (Array.from(data.items).some(item => item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory)) {
+      event.preventDefault();
+      notice('暂不支持粘贴整个文件夹，请复制其中的文件后重试。', true);
+      return;
+    }
+    const files = Array.from(data.files);
+    if (!files.length) {
+      for (const item of data.items) {
+        const file = item.kind === 'file' && item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (!files.length && copiedFile && data.getData(FILE_COPY_TYPE) === copiedFile.token) files.push(copiedFile.handle);
+    if (!files.length) {
+      if (pasteDestination || (data.getData('text/plain') && event.target.closest?.('.file-browser-sidebar'))) {
+        notice('未读取到文件或图片，请在系统文件管理器中复制文件后再粘贴。', true);
+      }
+      return;
+    }
+    event.preventDefault();
+    void pasteFiles(files, pasteDestination || handleStack.at(-1));
+  });
+
+  async function pasteFromMenu(destination) {
+    const currentMenu = menu;
+    try {
+      const items = await navigator.clipboard.read();
+      const files = [];
+      for (const item of items) {
+        const type = item.types.find(type => type.startsWith('image/'));
+        if (type) files.push(await item.getType(type));
+      }
+      if (currentMenu !== menu) return;
+      if (files.length) return pasteFiles(files, destination);
+    } catch { /* Use the browser's paste event when direct clipboard access is unavailable. */ }
+    if (currentMenu === menu) notice(`请保持菜单打开，按 ${pasteShortcut} 将文件粘贴到“${destination.name}”。`);
+  }
 
   function setBusy(value) {
     busy = value;
@@ -321,20 +420,32 @@
     menu.dataset.entryName = entry.name;
     menu.setAttribute('role', 'menu');
     const actions = [['reveal', '在文件管理器中显示'], ['copy-path', '复制绝对路径']];
+    if (entry.kind === 'file' && entry.handle) actions.unshift(['copy', '复制文件']);
+    if (entry.kind === 'directory') {
+      pasteDestination = entry.handle || entry.destination || openDirectories.find(item => item.id === location.directoryId)?.rootHandle;
+      if (pasteDestination) {
+        actions.unshift(['paste', `粘贴到此处  ${pasteShortcut}`]);
+        if (copiedFile) actions.unshift(['paste-copy', `粘贴副本“${copiedFile.handle.name}”`]);
+      }
+    }
     if (entry.handle) actions.push(['rename', '重命名'], ['move', '移动到…'], ['delete', '删除']);
     for (const [action, label] of actions) {
       const item = document.createElement('button');
       item.type = 'button'; item.textContent = label; item.setAttribute('role', 'menuitem');
+      if (action === 'paste-copy') item.title = label;
       if (action === 'delete') item.className = 'danger';
       item.addEventListener('click', () => {
-        if (['reveal', 'copy-path'].includes(action)) void runLocationAction(location, action);
+        if (action === 'paste') void pasteFromMenu(pasteDestination);
+        else if (action === 'paste-copy') void pasteFiles([copiedFile.handle], pasteDestination);
+        else if (action === 'copy') copyFromMenu(entry);
+        else if (['reveal', 'copy-path'].includes(action)) void runLocationAction(location, action);
         else void runFileAction(entry, action);
       });
       menu.append(item);
     }
     const bounds = button.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(bounds.right - 130, window.innerWidth - 138))}px`;
     document.body.append(menu);
+    menu.style.left = `${Math.max(8, Math.min(bounds.right, window.innerWidth - 8) - menu.offsetWidth)}px`;
     menu.style.top = `${Math.max(8, Math.min(bounds.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
     menu.querySelector('button').focus();
   }
@@ -545,6 +656,7 @@
     renderDirectoryTabs();
     if (directory.rootHandle) void persistDirectoryHandle(directory);
     await renderDirectory();
+    list.closest('.file-browser-workspace').dispatchEvent(new Event('directory-opened'));
   }
 
   async function addDirectory({ name, rootHandle: handle }) {
@@ -571,6 +683,7 @@
     renderDirectoryTabs();
     if (handle) void persistDirectoryHandle(directory);
     await renderDirectory();
+    list.closest('.file-browser-workspace').dispatchEvent(new Event('directory-opened'));
   }
 
   async function closeDirectory(directory) {
@@ -638,7 +751,7 @@
     markdownToggle.hidden = true;
     fileName.textContent = '选择文件以查看内容';
     fileMeta.textContent = '';
-    content.innerHTML = '<div class="file-browser-empty">选择左侧文件进行查看</div>';
+    content.innerHTML = '<div class="file-browser-empty">从目录列表中选择文件以查看内容</div>';
     updateEditorControls();
   }
 
@@ -781,6 +894,7 @@
   function entryButton(entry) {
     const button = document.createElement('button');
     button.type = 'button';
+    button.dataset.kind = entry.kind;
     button.className = `file-browser-entry${entry.name === currentEntry?.name ? ' active' : ''}`;
     const icon = createEntryIcon(entry);
     const name = document.createElement('span');
@@ -819,6 +933,11 @@
     row.setAttribute('role', 'listitem');
     row.append(button);
     if (entry.handle) {
+      if (entry.kind === 'file') button.addEventListener('copy', event => {
+        if (!event.clipboardData || !clipboardInBrowser(event)) return;
+        event.preventDefault();
+        copyEntry(entry, event.clipboardData);
+      });
       button.draggable = true;
       button.title = entry.kind === 'directory' ? '拖拽目录到目标目录以移动' : '拖拽文件到目标目录以移动';
       button.addEventListener('dragstart', (event) => {
@@ -841,6 +960,10 @@
       more.type = 'button'; more.className = 'file-browser-entry-more'; more.textContent = '•••';
       more.setAttribute('aria-label', `文件操作：${entry.name}`); more.setAttribute('aria-haspopup', 'menu');
       more.addEventListener('click', (event) => { event.stopPropagation(); openEntryMenu(entry, more); });
+      row.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        openEntryMenu(entry, more);
+      });
       row.append(more);
     }
     return row;
@@ -923,7 +1046,7 @@
     if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'file-browser-message';
-      empty.textContent = '此目录为空';
+      empty.textContent = `此目录为空，可按 ${pasteShortcut} 粘贴文件或图片`;
       list.append(empty);
       return;
     }
@@ -949,6 +1072,12 @@
 
   document.getElementById('file-browser-create-file').addEventListener('click', () => void createEntry('file'));
   document.getElementById('file-browser-create-folder').addEventListener('click', () => void createEntry('directory'));
+  list.addEventListener('contextmenu', event => {
+    const destination = handleStack.at(-1);
+    if (event.defaultPrevented || !destination) return;
+    event.preventDefault();
+    openEntryMenu({ name: destination.name, kind: 'directory', destination }, list, locationEntry());
+  });
 
   openButton.addEventListener('click', async () => {
     if (!await canLeaveFile()) return;

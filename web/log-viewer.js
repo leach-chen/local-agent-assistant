@@ -15,6 +15,18 @@
   // A bounded scroll track avoids browser height limits on million-line files.
   const MAX_TRACK_HEIGHT = 8000000;
   const WRAP_KEY = 'local-agent-assistant-log-wrap-v1';
+  const SEARCH_HISTORY_KEY = 'local-agent-assistant-log-search-history-v1';
+  const REPLACE_HISTORY_KEY = 'local-agent-assistant-log-replace-history-v1';
+  const SEARCH_HISTORY_LIMIT = 20;
+  let searchHistoryOpen = false;
+  let searchHistoryTarget = 'query';
+  let suppressSearchHistoryFocus = false;
+  const DIALOG_OPACITY_KEY = 'local-agent-assistant-log-search-dialog-opacity-v1';
+  let dialogOpacity = 1;
+  try {
+    const storedOpacity = Number(localStorage.getItem(DIALOG_OPACITY_KEY));
+    if (Number.isFinite(storedOpacity)) dialogOpacity = Math.max(0.65, Math.min(1, storedOpacity));
+  } catch {}
   let wrapLines = false;
   try { wrapLines = localStorage.getItem(WRAP_KEY) === 'true'; } catch {}
   byId('wrap').checked = wrapLines;
@@ -57,6 +69,51 @@
   function setSearchMode(mode) {
     byId(mode === 'regex' ? 'regex' : mode === 'extended' ? 'mode-extended' : 'mode-normal').checked = true;
     byId('escape-hint').hidden = mode !== 'extended';
+  }
+
+  function readSearchHistory(target = 'query') {
+    try {
+      const key = target === 'replace' ? REPLACE_HISTORY_KEY : SEARCH_HISTORY_KEY;
+      const history = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(history) ? history.filter(item => typeof item === 'string' && item.trim()).slice(0, SEARCH_HISTORY_LIMIT) : [];
+    } catch { return []; }
+  }
+
+  function writeSearchHistory(keyword, target = 'query') {
+    const value = String(keyword || '').trim(); if (!value) return;
+    const key = target === 'replace' ? REPLACE_HISTORY_KEY : SEARCH_HISTORY_KEY;
+    const history = [value, ...readSearchHistory(target).filter(item => item !== value)].slice(0, SEARCH_HISTORY_LIMIT);
+    try { localStorage.setItem(key, JSON.stringify(history)); } catch {}
+    renderSearchHistory();
+  }
+
+  function renderSearchHistory() {
+    for (const target of ['query', 'replace']) {
+      const container = byId(target === 'query' ? 'search-history' : 'replace-history');
+      const list = byId(target === 'query' ? 'search-history-list' : 'replace-history-list');
+      if (!container || !list) continue;
+      const history = readSearchHistory(target);
+      container.hidden = !searchHistoryOpen || searchHistoryTarget !== target || !history.length;
+      list.replaceChildren(...history.map(keyword => {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'log-search-history-item';
+        button.textContent = keyword; button.title = `使用搜索记录：${keyword}`;
+        button.setAttribute('role', 'option');
+        button.addEventListener('click', () => {
+          const input = byId(target === 'query' ? 'dialog-query' : 'dialog-replacement');
+          input.value = keyword; focusDialogInput(target, false); input.select();
+        });
+        return button;
+      }));
+    }
+  }
+
+  function focusDialogInput(target = 'query', showHistory = false) {
+    searchHistoryTarget = target;
+    searchHistoryOpen = showHistory;
+    suppressSearchHistoryFocus = true;
+    byId(target === 'query' ? 'dialog-query' : 'dialog-replacement').focus({ preventScroll: true });
+    suppressSearchHistoryFocus = false;
+    renderSearchHistory();
   }
 
   function request(tab, type, data = {}, progress) {
@@ -579,7 +636,7 @@
       if (id !== tab.queryId) return;
       tab.stats = stats;
       tab.layouts.results = null;
-      if (!preserveScroll) tab.resultsOpen = Boolean(tab.settings.keyword || tab.settings.level !== 'ALL');
+      if (!preserveScroll) tab.resultsOpen = Boolean(tab.resultsOpen && (tab.settings.keyword || tab.settings.level !== 'ALL'));
       if (active === tab) {
         notice(tab.follow ? '实时追踪已开启，文件变化后自动更新。' : '');
         renderSequence += 1; resultRenderSequence += 1; rows.replaceChildren(); resultRows.replaceChildren(); updateControls(); updateTrack();
@@ -757,11 +814,16 @@
   }
 
   function setDialogMode(replace) {
-    byId('dialog-replacement-field').hidden = !replace;
+    byId('replace-query-wrap').hidden = !replace;
     byId('dialog-replace').hidden = byId('dialog-replace-all').hidden = !replace;
     byId('dialog-find-tab').setAttribute('aria-selected', String(!replace)); byId('dialog-replace-tab').setAttribute('aria-selected', String(replace));
     byId('dialog-title').textContent = replace ? '替换' : '查找';
     if (byId('search-dialog').open) constrainSearchDialog();
+  }
+
+  function applyDialogOpacity() {
+    byId('search-dialog').style.opacity = String(dialogOpacity);
+    byId('dialog-opacity').value = String(dialogOpacity);
   }
 
   function constrainSearchDialog(left, top) {
@@ -778,7 +840,7 @@
   let dialogDrag;
   const dialogHeading = byId('dialog-drag');
   dialogHeading.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || event.target.closest('button')) return;
+    if (event.button !== 0 || event.target.closest('button, input, label')) return;
     const bounds = byId('search-dialog').getBoundingClientRect();
     dialogDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: bounds.left, top: bounds.top };
     dialogHeading.setPointerCapture(event.pointerId);
@@ -802,9 +864,11 @@
     byId('dialog-query').value = selection ? (byId('mode-extended').checked ? window.TextEditor.encodeTextEscapes(selection) : selection) : byId('search').value;
     byId('dialog-word').checked = wholeWord;
     setDialogMode(replace);
+    applyDialogOpacity();
+    renderSearchHistory();
     const dialog = byId('search-dialog'); if (!dialog.open) dialog.show();
     constrainSearchDialog();
-    byId('dialog-query').focus(); byId('dialog-query').select();
+    focusDialogInput('query', false); byId('dialog-query').select();
     byId('dialog-message').textContent = 'Enter 查找下一处，Shift + Enter 查找上一处，Esc 关闭。';
   }
 
@@ -813,17 +877,24 @@
     clearTimeout(searchTimer);
     const keyword = byId('dialog-query').value;
     if (!keyword) { byId('dialog-message').textContent = '请输入查找内容。'; return; }
+    writeSearchHistory(keyword, 'query');
+    writeSearchHistory(byId('dialog-replacement').value, 'replace');
     byId('search').value = keyword; wholeWord = byId('dialog-word').checked;
     tab.settings = { ...options(), encoding: byId('encoding').value };
     try {
-      if (action === 'all') { await applyQuery(tab); byId('search-dialog').close(); return; }
+      if (action === 'all') {
+        await applyQuery(tab);
+        tab.resultsOpen = Boolean(tab.settings.keyword || tab.settings.level !== 'ALL');
+        updateControls(); void drawRows(true); schedulePersist(tab);
+        byId('search-dialog').close(); return;
+      }
       await ensureEditor(tab);
       tab.editor.setQuery({ ...tab.settings, replacement: byId('dialog-replacement').value });
       if (action === 'count') byId('dialog-message').textContent = `共找到 ${tab.editor.count().toLocaleString()} 处匹配。`;
       else if (action === 'replace-all') { const count = tab.editor.replaceAll(); byId('dialog-message').textContent = `已替换 ${count.toLocaleString()} 处，修改已暂存；按 Ctrl / ⌘ + S 保存到文件。`; }
       else if (action === 'replace') { tab.editor.replaceOne(); byId('dialog-message').textContent = '已替换当前匹配，或定位到下一处；可继续点击“替换”。'; }
       else { const found = tab.editor.find(action === 'previous'); byId('dialog-message').textContent = found ? `已定位到第 ${tab.selectedLine.toLocaleString()} 行。` : '未找到匹配内容。'; }
-      byId('dialog-query').focus({ preventScroll: true });
+      focusDialogInput('query', false);
     } catch (error) { byId('dialog-message').textContent = error.message; }
   }
 
@@ -832,6 +903,21 @@
   byId('save-as').addEventListener('click', () => void saveFile({ saveAs: true }));
   byId('open-search').addEventListener('click', () => openSearchDialog());
   byId('dialog-close').addEventListener('click', () => byId('search-dialog').close());
+  const showHistoryFor = target => { searchHistoryTarget = target; searchHistoryOpen = true; renderSearchHistory(); };
+  byId('dialog-query').addEventListener('focus', () => { if (!suppressSearchHistoryFocus) showHistoryFor('query'); });
+  byId('dialog-query').addEventListener('click', () => showHistoryFor('query'));
+  byId('dialog-replacement').addEventListener('focus', () => { if (!suppressSearchHistoryFocus) showHistoryFor('replace'); });
+  byId('dialog-replacement').addEventListener('click', () => showHistoryFor('replace'));
+  for (const [id, key] of [['clear-search-history', SEARCH_HISTORY_KEY], ['clear-replace-history', REPLACE_HISTORY_KEY]]) byId(id).addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); try { localStorage.removeItem(key); } catch {} renderSearchHistory(); });
+  byId('dialog-opacity').addEventListener('input', (event) => {
+    dialogOpacity = Math.max(0.65, Math.min(1, Number(event.target.value) || 1));
+    try { localStorage.setItem(DIALOG_OPACITY_KEY, String(dialogOpacity)); } catch {}
+    applyDialogOpacity();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!byId('search-query-wrap').contains(event.target) && !byId('replace-query-wrap').contains(event.target)) { searchHistoryOpen = false; renderSearchHistory(); }
+  });
+  byId('search-dialog').addEventListener('close', () => { searchHistoryOpen = false; renderSearchHistory(); });
   byId('dialog-find-tab').addEventListener('click', () => setDialogMode(false)); byId('dialog-replace-tab').addEventListener('click', () => setDialogMode(true));
   for (const action of ['next', 'previous', 'count', 'all', 'replace', 'replace-all']) byId(`dialog-${action}`).addEventListener('click', () => void dialogAction(action));
   byId('search-dialog').addEventListener('keydown', (event) => {
@@ -896,7 +982,10 @@
     updateTrack(); void drawRows(); void drawRows(true);
   });
   byId('hide-results').addEventListener('click', () => { if (active) { active.resultsOpen = false; updateControls(); schedulePersist(active); } });
-  byId('show-results').addEventListener('click', () => { if (active) { active.resultsOpen = true; updateControls(); void drawRows(true); schedulePersist(active); } });
+  byId('show-results').addEventListener('click', () => {
+    if (active) { active.resultsOpen = true; updateControls(); void drawRows(true); schedulePersist(active); }
+    byId('edit-menu')?.removeAttribute('open');
+  });
   const resultsResizer = byId('results-resizer');
   let resultsDrag;
   function resizeResults(height) {
